@@ -1,0 +1,126 @@
+#!/bin/bash
+# Make a ticket: one question - what are we working on - then the agent opens in that ticket's workspace, already briefed.
+# An answer that names an existing ticket reopens it. Anything else gets a new workspace from the Template,
+# the request in plan.md, and its own working clones of the repos it needs from ~/context/repos.
+set -euo pipefail
+
+# Where the ticket workspaces live, Template/ included
+TICKETS_FOLDER="$HOME/tickets"
+# The reference clones - the menu of repos a ticket can work on
+REFERENCE_REPOS_FOLDER="$HOME/context/repos"
+
+source "$(dirname "$0")/lib.sh"
+reopen_in_terminal_unless_interactive "$0"
+
+# Back to an old ticket, with the agent briefed on where we left off
+open_ticket() {
+    local ticket_name="$1"
+    echo "opening: $ticket_name"
+    cd "$TICKETS_FOLDER/$ticket_name"
+    start_agent "$ticket_name" "We're back on this ticket. Read plan.md and look at what's here: .scratch/, docs/, git log, and the repos in context/ with their branches. In 5 to 10 lines total: what the ticket is, where we left off, then ask me what we want to do. Don't change anything yet."
+}
+
+lowercase() {
+    printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+mkdir -p "$TICKETS_FOLDER"
+
+request=""
+while [ -z "$request" ]; do
+    printf 'What ticket are we working on? '
+    read -r request
+done
+
+# Every existing ticket with the start of its plan - an answer that is one of their names opens it, any capitalization
+existing_tickets=""
+for ticket_folder in "$TICKETS_FOLDER"/*/; do
+    [ -d "$ticket_folder" ] || continue
+    ticket_name=$(basename "$ticket_folder")
+    [ "$ticket_name" = Template ] && continue
+    if [ "$(lowercase "$ticket_name")" = "$(lowercase "$request")" ]; then
+        open_ticket "$ticket_name"
+    fi
+    plan_start=$({ cat "$ticket_folder/plan.md" "$ticket_folder/README.md" 2>/dev/null || true; } | { grep -v '^#' || true; } | tr -s '\n\t ' '   ' | cut -c1-300)
+    existing_tickets="$existing_tickets- $ticket_name: $plan_start
+"
+done
+
+# Each reference repo with its top two folder levels, so the model can tell which repo holds what
+repo_menu=""
+for repo_folder in "$REFERENCE_REPOS_FOLDER"/*/; do
+    [ -d "$repo_folder" ] || continue
+    repo_folders=$({ git -C "$repo_folder" ls-tree -rd --name-only HEAD 2>/dev/null || true; } | awk -F/ 'NF<=2 && !/(^|\/)\./' | tr '\n' ' ')
+    repo_menu="$repo_menu$(basename "$repo_folder"): $repo_folders
+"
+done
+
+# One quick call: line 1 is OPEN <old ticket> or a new name, line 2 the repos a new ticket needs
+echo "thinking..."
+answer=$(ask_quick_model "Route a work ticket request. Reply with EXACTLY two lines, nothing else.
+If the request asks to open, resume or go back to an EXISTING ticket ( like \"open the ticket about X\", \"open ticket 123\", \"open this ticket\" ) and one of the existing tickets below matches it, line 1 is OPEN followed by that ticket's exact folder name, and line 2 is none.
+Otherwise it's a NEW ticket, even when an existing one looks similar:
+Line 1: a folder name for the ticket from the request ( what the work is, never filler like Open-Ticket ): 1 to 4 words, each starting with a capital letter, joined by hyphens, letters, digits and hyphens only, like Fix-Login-Timeout or Speed-Up-Search.
+Line 2: the repos the ticket needs to change code in, by REPO NAME only ( the word before the colon, never a folder path ), space-separated, or none. Each repo is listed as name: its folders.
+$repo_menu
+Existing tickets ( folder: the start of its plan ):
+$existing_tickets
+Request: $request")
+
+first_line=$(printf '%s\n' "$answer" | sed -n 1p)
+case "$first_line" in
+"OPEN "*)
+    old_ticket=$(folder_safe_name "${first_line#OPEN }")
+    if [ -n "$old_ticket" ] && [ "$old_ticket" != Template ] && [ -d "$TICKETS_FOLDER/$old_ticket" ]; then
+        open_ticket "$old_ticket"
+    fi
+    # No such ticket after all, so it's a new one named after the request
+    first_line=""
+    ;;
+esac
+
+# An answer that's already a safe name is the name as is, else the model's, else the request stripped down
+case "$request" in
+*[!A-Za-z0-9_-]*) ticket_name=$(folder_safe_name "$first_line") ;;
+*) ticket_name="$request" ;;
+esac
+[ -n "$ticket_name" ] || ticket_name=$(folder_safe_name "$request")
+[ -n "$ticket_name" ] || ticket_name=Ticket
+ticket_name=$(next_free_name "$TICKETS_FOLDER" "$ticket_name")
+ticket_folder="$TICKETS_FOLDER/$ticket_name"
+
+# Only repos that really are in the reference folder - the model's line is stripped first, so no glob character survives
+needed_repos=""
+for repo_name in $(printf '%s\n' "$answer" | sed -n 2p | tr ',:' '  ' | tr -cd 'A-Za-z0-9_/ -'); do
+    repo_name="${repo_name%%/*}"
+    if [ -n "$repo_name" ] && [ -d "$REFERENCE_REPOS_FOLDER/$repo_name" ]; then
+        needed_repos="$needed_repos $repo_name"
+    fi
+done
+echo "ticket: $ticket_name"
+echo "repos: ${needed_repos:- none}"
+
+if [ -d "$TICKETS_FOLDER/Template" ]; then
+    cp -R "$TICKETS_FOLDER/Template" "$ticket_folder"
+else
+    mkdir -p "$ticket_folder"
+fi
+for agent_file in "$ticket_folder/AGENTS.md" "$ticket_folder/CLAUDE.md"; do
+    if [ -f "$agent_file" ]; then
+        sed -i '' "s/TICKET_NAME/$ticket_name/" "$agent_file"
+    fi
+done
+printf '# Plan\n\n%s\n' "$request" >"$ticket_folder/plan.md"
+git -C "$ticket_folder" init -q
+
+# Fresh reference clones first, so the working clones start from the newest main
+for repo_folder in "$REFERENCE_REPOS_FOLDER"/*/; do
+    [ -d "$repo_folder" ] || continue
+    git -C "$repo_folder" pull -q --ff-only || echo "couldn't update $(basename "$repo_folder"), using it as is"
+done
+for repo_name in $needed_repos; do
+    git clone "$(git -C "$REFERENCE_REPOS_FOLDER/$repo_name" remote get-url origin)" "$ticket_folder/context/$repo_name"
+done
+
+cd "$ticket_folder"
+start_agent "$ticket_name" "Read plan.md and list context/. In 5 to 10 lines total: a short summary of the ticket and the repos in context/, what you think we're going to do, then ask me what we want to do. Don't change anything yet."
