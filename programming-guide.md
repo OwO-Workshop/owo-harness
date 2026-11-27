@@ -2,6 +2,18 @@
 
 This builds on `~/context/AGENTS.md` - its Code and Comments rules hold here, and this guide adds the patterns behind them. Read it before you write or review code. The examples come from a small Solana token-vault program: the on-chain program, an SDK, a CLI, integration tests and a web page.
 
+## TDD - test-driven development
+
+**All code is written test-first. No exceptions.** Red, green, refactor:
+
+1. **Red.** Write the test for the behavior you're about to add, or the bug you're about to fix, and watch it fail - for the reason you expect.
+2. **Green.** Write the least code that makes it pass.
+3. **Refactor.** Clean up with the test staying green.
+
+- A bug fix starts with a regression test that fails on `main` and passes with the fix.
+- Can't write the test first? The design isn't clear yet - settle it before any code.
+- `/mattpocock-skills:tdd` runs the loop, and step 3 of `/ticket-runbook` holds every ticket to it.
+
 ## Stack
 
 **Supply chain first.** Every package we pull in is someone else's code running on our machines and our users' - and a supply-chain attack rides in on an ordinary update. We keep it at bay with core technology, as few packages as possible, and every version pinned. The stack below and the dependency rules after it all follow from that.
