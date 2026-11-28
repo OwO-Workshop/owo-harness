@@ -11,3 +11,6 @@ alias caffeine='system-tui'
 # Start a chat or a ticket from a terminal - the same scripts the macro keys run (tools/macros)
 alias new-chat='~/context/harness/tools/macros/new-chat.sh'
 alias new-ticket='~/context/harness/tools/macros/new-ticket.sh'
+
+# Reopen the newest artifact, or `artifact list` and `artifact <number>` for an older one (tools/artifact)
+alias artifact='~/context/harness/tools/artifact/artifact.sh'

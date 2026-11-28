@@ -12,6 +12,7 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 | `macros/` | Key-bound macros: make a ticket, start a chat |
 | `statusline/` | A spec for the agent's status line: model, context, usage limits and pace |
 | `system-tui/` | A terminal dashboard for the machine and its agent sessions |
+| `artifact/` | Opens an artifact, link or HTML file, on the human's machine, and keeps the list to reopen them |
 
 ## Machine settings
 

@@ -23,6 +23,7 @@ When it's done, the machine looks like this:
 ├── backups/        wipe backups
 ├── secret-access/  scoped secret access scripts written on this machine
 ├── audits/         one markdown audit log per project, from the daily audit
+├── artifacts/      every artifact the helper opened, its log.tsv and latest.html
 ├── cache/          the statusline's usage cache, usage.txt
 ├── harnesses.md    what step 2 found, for each harness on this machine
 └── machine.env     this machine's settings - the wizard's answers, which agent the macros run, what the dashboard watches
@@ -57,13 +58,13 @@ Check: the wizard's Check passes. After a wipe, `ls ~/context` shows only `backu
 If `~/context/harness` already exists, run `git -C ~/context/harness pull` in place of the `mv`, then `rm -rf /tmp/harness-install`.
 
     mkdir -p ~/context && mv /tmp/harness-install ~/context/harness
-    cd ~/context && mkdir -p credentials repos backups secret-access audits cache extensions/skills extensions/hooks
+    cd ~/context && mkdir -p credentials repos backups secret-access audits artifacts cache extensions/skills extensions/hooks
     cp -Rn harness/templates/credentials/. credentials/
     cp -Rn harness/templates/extensions/. extensions/
 
 `cp -n` never overwrites, so a re-run keeps every file already filled in. It exits 1 when it skips one - that's expected.
 
-Check: `git -C ~/context/harness status` is clean, `ls ~/context` shows `audits backups cache credentials extensions harness machine.env repos secret-access`, and `ls ~/context/extensions` shows `README.md aliases.zsh hooks rules.md skills voice.md`.
+Check: `git -C ~/context/harness status` is clean, `ls ~/context` shows `artifacts audits backups cache credentials extensions harness machine.env repos secret-access`, and `ls ~/context/extensions` shows `README.md aliases.zsh hooks rules.md skills voice.md`.
 
 ## 2. Know your harness
 
@@ -181,7 +182,9 @@ System dashboard: an agent writes it from the Rust spec in `~/context/harness/to
 
 Macros: follow `~/context/harness/tools/macros/README.md`. The human binds the keys **(human)**.
 
-Check: a new shell has `ghs`, `caffeine` opens the dashboard, the statusline shows in a new session, and `~/context/cache/usage.txt` holds a row once a session with plan limits has run.
+Artifact helper: nothing to build - the script ships in `~/context/harness/tools/artifact/`, and the `artifact` alias came with the aliases. `~/context/harness/tools/artifact/README.md` says what it does on a local and a remote session.
+
+Check: a new shell has `ghs`, `caffeine` opens the dashboard, the statusline shows in a new session, `~/context/cache/usage.txt` holds a row once a session with plan limits has run, and `bash ~/context/harness/tools/artifact/test.sh` ends with `all checks passed`.
 
 ## 7. Make it yours
 
@@ -228,9 +231,9 @@ For a harness, or a pinned pack:
 
 ## Uninstall
 
-Undo the install in reverse, for each harness in `~/context/harnesses.md` - it says where each piece went. Leave `~/context/`'s data (credentials, extensions, backups, audits, `machine.env`) and the workspace folder alone unless the human asks.
+Undo the install in reverse, for each harness in `~/context/harnesses.md` - it says where each piece went. Leave `~/context/`'s data (credentials, extensions, backups, audits, artifacts, `machine.env`) and the workspace folder alone unless the human asks.
 
-1. Tools: follow Uninstall in the README of each tool step 6 set up, in reverse - macros, system dashboard, statusline, aliases.
+1. Tools: follow Uninstall in the README of each tool step 6 set up, in reverse - artifact helper, macros, system dashboard, statusline, aliases.
 2. Skill packs: remove each with your harness's plugin mechanism, or delete its clone in `packs/` and its skill links. Then run any cleanup the pack's Read first in `extensions.md` names.
 3. Harness wiring: delete the global rules copy, the skill links that point into `~/context/harness/skills/` or `~/context/extensions/skills/`, the hooks wired from `~/context/extensions/hooks/`, and the secret-path deny rules.
 

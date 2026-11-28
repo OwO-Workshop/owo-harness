@@ -143,9 +143,9 @@ A step that doesn't run is `⏭️ Step <n> skipped: <step name>`, with a `Why` 
   Check     ✓ pass  git -C ~/context/harness status
                     nothing to commit, working tree clean
             ✓ pass  ls ~/context
-                    audits backups cache credentials
-                    extensions harness machine.env repos
-                    secret-access
+                    artifacts audits backups cache
+                    credentials extensions harness
+                    machine.env repos secret-access
             ✓ pass  ls ~/context/extensions
                     README.md aliases.zsh hooks rules.md
                     skills voice.md
@@ -234,7 +234,7 @@ Done, and the check that proves it
 ✓ done       0  your 11 answers in ~/context/machine.env
                 wizard's Check: 11
 ✓ done       1  ~/context/, with this repo in harness/
-                ls ~/context: all 9 names
+                ls ~/context: all 10 names
 ✓ done       2  agent-one's facts in ~/context/harnesses.md
                 18 of 18 facts have a value and a source
 ✓ done       3  rules copy at ~/.agent-one/AGENTS.md,
@@ -245,7 +245,8 @@ Done, and the check that proves it
                 ponytail-review
 ✓ done       5  machine.env settings, ~/Documents/workspace
                 ls "$WORKSPACE_FOLDER": chats tickets
-✓ done       6  aliases, system dashboard, macros
+✓ done       6  aliases, system dashboard, macros,
+                artifact helper
                 new shell: type ghs finds it
 ✓ done       7  credentials and voice filled in
                 grep for <placeholders>: nothing

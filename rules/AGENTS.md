@@ -225,11 +225,11 @@ When there is a lot to give me, or you need my feedback on it, make an **artifac
 
 **RULE-047 - Artifact link**
 
-Whenever an artifact exists, show how to open it: its link, or the command that opens it (`open <path>` for an HTML file). Put it in its own block, apart from the text around it and marked the same way every time, and repeat that block at the end of every later message while the artifact is still the thing to read.
+Each time you create or update an artifact, open it on my machine with `~/context/harness/tools/artifact/artifact.sh open "<title>" <link-or-path>`. It prints the block below. Put that block in your message, apart from the text around it, and repeat it at the end of every later message while the artifact is still the thing to read. On a remote session the helper can't open anything, so the block is how I open it.
 
 ```
 📄 Artifact - <title>
-   <link, or: open <path>>
+   <the line the helper printed: the link, or the command that opens it>
 ```
 
 ## Cleanup
