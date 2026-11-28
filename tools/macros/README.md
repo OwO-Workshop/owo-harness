@@ -15,7 +15,7 @@ One key, one script: each macro opens the right folder in a new terminal and sta
 
 A ticket's session is the driver from the Workflow: plan there with `/mattpocock-skills:grill-with-docs` or `/wayfinder`, file tickets with `/mattpocock-skills:to-tickets`, and hand each to a subagent running `/ticket-runbook`.
 
-The folders sit as variables at the top of each script. Change them there. Which agent runs lives in `~/context/machine.env` (Install, step 1).
+The folders sit as variables at the top of each script. Which agent runs lives in `~/context/machine.env` (Install, step 1 below).
 
 ## Install
 

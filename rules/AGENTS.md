@@ -40,6 +40,7 @@ Every piece of code work - a fix, a PR, a greenfield build - runs these steps in
 - **Write it once.** Logic used in more than one place lives in one function that every caller uses.
 - **Explicit code.** Plain functions a reader can follow by reading them, in place of macros, metaprogramming or hidden global state.
 - **Long, plain names.** `pending_withdrawal_amount` over `pwa` or `amt`. Standard short forms are fine: `rpc`, `id`, `url`, `db`, and `i`/`j`/`k` for loop indices.
+- **Test-first, in four tiers.** Every change starts with a failing test (TDD). Tests climb four tiers: **unit**, **integration**, **sim** (scripted runs on recorded or generated data) and **agent fuzzing** (an agent with CLI or program access trying to break it). Every system ships the entry points the last two need.
 - **Everything else** - stack, dependencies, layout, patterns: the programming guide.
 
 ## Comments

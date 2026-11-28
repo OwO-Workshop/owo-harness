@@ -94,17 +94,22 @@ Check: a new shell has `ghs` and `caffeine`, the statusline shows in a new sessi
 
 ## 5. Make it yours
 
-Everything specific to the human or this machine is a blank. Go down the list and ask the human for each one **(human)**.
+Every file a person makes their own holds a spot ready to fill: a heading, table rows or a commented line with `<placeholders>`. Walk this list with the human, one item at a time **(human)**. An item they skip keeps its default.
 
-- **Branch handle:** the `<username>` in the Git rules of `rules/AGENTS.md`. Agents derive it from the GitHub login.
-- **Voice:** paste writing samples under Examples in `~/context/harness/guides/voice.md` and have an agent redo its Code comments and Prose sections. Skip it to keep the defaults.
-- **Credentials:** fill `~/context/credentials/README.md` and `~/context/credentials/boxes/connection-guide.md` - every *Fill:* line, with locations only, never the secrets themselves.
+- **Branch handle:** the `<username>` in the Git rules of `rules/AGENTS.md`. Agents derive it from the GitHub login - confirm it with the human.
+- **Voice:** you can make this your own - add your samples under **Your voice** in `~/context/harness/guides/voice.md`. Otherwise the default voice stands.
+- **Credentials:** replace every `<placeholder>` row in `~/context/credentials/README.md` and `~/context/credentials/boxes/connection-guide.md` with the real setup - one row per box, account, database, RPC, API key and fund-moving key. Delete a placeholder row with nothing to replace it.
+  - A "Where" cell gets a location - an AWS secret name or a file path. The key, password or token stays there.
+  - "Real access" gets what the credential can actually do, found by trying a read, never guessed from its name.
+  - Note a database that's only reachable through a tunnel, and name the box.
+  - Run every command written into the connection guide, read-only, before it goes in.
 - **Access scripts:** the first time an agent needs a key, it writes a scoped script into `~/context/access/`, by `~/context/harness/tools/access/README.md`.
 - **Reference repos:** clone the repos you read often into `~/context/repos/`.
-- **Aliases:** shared ones go in `~/context/harness/tools/aliases/aliases.zsh`; machine-only ones (box names, local paths) in `~/.zshrc`, below the `source` line.
-- **Macros:** the ticket template and folders in `~/context/harness/tools/macros/README.md`.
+- **Aliases:** shared ones go under `YOUR ALIASES` in `~/context/harness/tools/aliases/aliases.zsh`; machine-only ones (box names, local paths) go in `~/.zshrc`, below the `source` line. Each is one line, with a comment above saying what it does. An alias wraps a command that already exists - anything with logic is a function, or a script in its own `tools/` folder once it outgrows a few lines.
+- **Macro folders:** where tickets and chats land - `TICKETS_FOLDER` in `~/context/harness/tools/macros/new-ticket.sh` and `PLAYGROUND_FOLDER` in `new-chat.sh`. Defaults `~/tickets` and `~/playground`.
+- **Ticket template:** anything every ticket should start with goes in `~/tickets/Template/` - its rules file and `.gitignore`.
 
-Check: `grep -rn 'Fill:' ~/context/credentials` finds nothing.
+Check: `grep -rn '<[a-z][a-z /-]*>' ~/context/credentials` finds nothing.
 
 ## 6. Each repo
 

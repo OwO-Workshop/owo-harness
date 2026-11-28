@@ -2,15 +2,9 @@
 
 How anything written as the operator, or for the operator to read, should sound: code comments, docs, PR bodies, tickets, Slack and email. What comments and docstrings cover, and where they go, is in `~/context/harness/guides/programming.md`.
 
-## Set your voice
+The defaults below are distilled from https://constdecimalserrno.dev/ and its author's code. Anything under **Your voice** wins over them.
 
-1. Paste examples of your own writing under **Examples** at the bottom - blog posts, PR descriptions, code comments, messages. A few pages is plenty.
-2. Ask an agent to rewrite the **Code comments** and **Prose** sections from them: what the writing does, with verbatim quotes.
-3. Run step 2 again whenever you add examples.
-
-Until then, the defaults below hold. They're distilled from https://constdecimalserrno.dev/ and its author's code.
-
-## Code comments (default)
+## Code comments
 
 - `// If we did not specify how many tokens to lock, we lock all of them`
 - `// Obviously we can't transfer out more than we have. This would fail in the transfer step, but I like to be explicit with my checks and output a decent error message`
@@ -26,7 +20,7 @@ What they do:
 - **Opinions are owned:** "I like to be explicit with my checks". "We" stands for the code's own choices.
 - **There's no history.** A comment says what's true now. History belongs in commits, ADRs and ledgers.
 
-## Prose (default)
+## Prose
 
 - **It's direct:** "You don't have an edge." "There is always a price to everything you do."
 - **It leads with the answer,** then explains the mechanics through incentives and costs, in plain words.
@@ -42,6 +36,6 @@ What they do:
 
 If you can't tell what a line means, or it disagrees with the code, don't guess. Make it true to the code, and flag it.
 
-## Examples
+## Your voice
 
-Paste your writing below this line. With nothing here, the defaults above come from https://constdecimalserrno.dev/.
+<your writing samples or voice rules>
