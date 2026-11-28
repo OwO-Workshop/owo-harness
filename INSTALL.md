@@ -79,6 +79,7 @@ Every later step needs these facts about the harness you're running in. Find eac
 - **Pin and auto-update:** how to hold its own version, and the setting that turns off auto-update.
 - **Permissions:** whether it can deny reads of a path, and where those rules are set. "None" is an answer.
 - **Hooks:** whether it has them, and where they're set. "None" is an answer.
+- **Artifacts:** whether it has a native artifact, a page it can publish for the human to read and reply on. "None" is an answer - the artifact is then a self-contained HTML file.
 - **Status line:** whether it runs a command for its status line, where that's set, how often it reruns, and the JSON it pipes to stdin.
 - **Session logs:** where they live, as a glob relative to `$HOME`, and their format - where the first user prompt, the context size and the working folder sit.
 - **Agent command:** the command that starts an interactive session, and the flags for its strongest model at medium reasoning effort.
@@ -253,6 +254,7 @@ These are what earlier installs found. Harnesses change, so every cell is a lead
 | Auto-update off | `DISABLE_AUTOUPDATER=1` under `env` in `settings.json` | `check_for_update_on_startup = false` in `config.toml` | - |
 | Permissions | `permissions.deny` in `settings.json`, like `Read(~/.ssh/**)` | - | - |
 | Hooks | `hooks` in `settings.json` | - | - |
+| Artifacts | native artifact | an HTML file | an HTML file |
 | Status line | runs a command - `statusLine` in `settings.json` | built-in items only | runs a command - `statusLine` in the CLI's `settings.json` |
 | Session logs | `.claude/projects/*/*.jsonl` | under `~/.codex/sessions/` | - |
 | Agent command | `claude --model opus --effort medium` | `codex` | `agy` |

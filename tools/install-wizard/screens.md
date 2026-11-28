@@ -236,7 +236,7 @@ Done, and the check that proves it
 ✓ done       1  ~/context/, with this repo in harness/
                 ls ~/context: all 9 names
 ✓ done       2  agent-one's facts in ~/context/harnesses.md
-                17 of 17 facts have a value and a source
+                18 of 18 facts have a value and a source
 ✓ done       3  rules copy at ~/.agent-one/AGENTS.md,
                 25 skills linked, 2 hooks wired
                 diff against the rules: prints nothing

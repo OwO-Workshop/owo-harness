@@ -128,6 +128,8 @@ Every rule in this harness carries an ID: `RULE-` here, `PROG-` in the programmi
 
 **RULE-43.** Anything written as me: my voice, formatted for the medium.
 
+**RULE-45.** **Artifact.** When there is a lot to give me, or you need my feedback on it, make an **artifact**: a page that presents the information and takes my feedback. Use your harness's native artifact where it has one, and a self-contained HTML file where it doesn't.
+
 ## Cleanup
 
 **RULE-44.** When a task or workspace is done, delete what it left behind: worktrees, scratch files, dead-end notes. Ask only when a deletion isn't clearly safe.
