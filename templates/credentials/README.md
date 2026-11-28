@@ -28,7 +28,7 @@ The index of everything an agent can connect to. Each row says where a credentia
 | What | Where |
 |------|-------|
 
-*Fill:* one row per endpoint: chain or network, and any rate limit worth knowing.
+*Fill:* one row per endpoint: the service or network it reaches, and any rate limit worth knowing.
 
 ## APIs
 

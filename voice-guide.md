@@ -12,21 +12,16 @@ Until then, the defaults below hold. They're distilled from https://constdecimal
 
 ## Code comments (default)
 
-- `/// The owner and admin of the vault - the signer that locks and empties their vault`
-- `/// The slot at which the vault was created and the lockup starts`
-- `/// How many decimals the token has - we could just load this from the mint, but it's nice to have around for frontend calculations at the cost of a byte`
-- `// We need to re-derive the PDA here to make sure it matches - else you could pass in an account that does not match`
 - `// If we did not specify how many tokens to lock, we lock all of them`
 - `// Obviously we can't transfer out more than we have. This would fail in the transfer step, but I like to be explicit with my checks and output a decent error message`
 - `// You have to have a 0 token balance before you can close`
-- `/// This function does all of the checks needed for a vault. Checks are probably the biggest part of on-chain programming.`
-- `// Optional admin check - this is like the `has_one` check in anchor`
+- `/// This function does all of the checks needed for a vault.`
 - `// ----------------------- CHECKS -----------------------`, a plain section banner
 
 What they do:
-- **The answer comes in the first words:** what the thing is, or what it does. "The slot at which...", "If we did not specify..., we lock all of them".
-- **Then the why, briefly,** joined with a spaced hyphen: "- else you could pass in an account that does not match". A trade-off is named plainly: "at the cost of a byte".
-- **The words are plain:** "we", "you", "Obviously", "Note:". A term gets one short gloss, or a comparison to something familiar ("like the `has_one` check in anchor").
+- **The answer comes in the first words:** what the thing is, or what it does. "This function does all of the checks...", "If we did not specify..., we lock all of them".
+- **Then the why, briefly,** joined with a spaced hyphen. A trade-off is named plainly, cost and all.
+- **The words are plain:** "we", "you", "Obviously", "Note:". A term gets one short gloss, or a comparison to something familiar.
 - **They're short,** one idea per sentence, and usually one or two lines.
 - **Opinions are owned:** "I like to be explicit with my checks". "We" stands for the code's own choices.
 - **There's no history.** A comment says what's true now. History belongs in commits, ADRs and ledgers.

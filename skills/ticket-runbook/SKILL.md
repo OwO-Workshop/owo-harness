@@ -7,7 +7,7 @@ description: "Ticket runbook: the 12 steps every ticket (a GitHub issue) runs, s
 
 Every ticket is a GitHub issue, and runs these 12 steps in order. The `## Rollout` checklist in its plan comment tracks them: tick a step `- [x]` once its done-line holds, and mark one that can't apply `- [-] … (n/a: why)`, such as no PR for a config change. Every step also gets a log comment on the issue. If the project keeps a living doc, sync it after every step.
 
-**Project settings** are in the project's AGENTS.md or CLAUDE.md, under "Ticket runbook": the service, deploy window, freeze, shared code that needs extra care, and outages confirmed as expected. If that section is missing, settle it with the user and add it before step 9.
+**Project settings** are in the project's agent rules file, under "Ticket runbook": the service, deploy window, freeze, shared code that needs extra care, and outages confirmed as expected. If that section is missing, settle it with the user and add it before step 9.
 
 **Branches** are `<prefix>/<NN-slug>`, where `<prefix>` is the user's `<username>` from `~/context/AGENTS.md`, and `<NN>` is the issue number. If it names no prefix, ask once.
 
@@ -42,7 +42,7 @@ Step 1 names the tier with a one-line reason, and the PR body (for Research, the
 |------|-------|----------|-------------|----------|
 | 1 Research and plan | as written | as written | the plan also holds the exact command, SQL or config diff, its dry-run, its expected result, and its undo (or says "irreversible") | the plan holds the question, the hypotheses, and for each one what evidence would prove or disprove it and how it gets tested |
 | 2 Workspace | as written | as written | n/a, unless a script gets committed | n/a, unless a repro or prototype needs a throwaway worktree |
-| 3 Implement | opus, effort low | opus, effort medium | write the script or SQL, then dry-run it (`BEGIN … ROLLBACK`, `--dry-run`, staging) | one research agent (opus, effort high) gathers evidence, then tests each hypothesis for real: a repro, a query, a replay or a prototype |
+| 3 Implement | strongest model, low reasoning effort | strongest model, medium reasoning effort | write the script or SQL, then dry-run it (`BEGIN … ROLLBACK`, `--dry-run`, staging) | one research agent (strongest model, high reasoning effort) gathers evidence, then tests each hypothesis for real: a repro, a query, a replay or a prototype |
 | 4 Reviews | one agent: correctness, smallest fix, blast radius | all four, in parallel | one agent: does it do only what the plan says, and what else does it touch | one independent agent tries to disprove the conclusion and checks every claim against its evidence |
 | 5 Cleanup | the step 4 agent does it | a separate pass | docs and context only | context only: dead-end notes and throwaway scripts go |
 | 6 Test | skip if the diff is unchanged since step 3 | skip if the diff is unchanged since step 3 | the dry-run output matches the plan's expected result | the hypothesis test is re-run from scratch and gives the same result |
@@ -57,20 +57,20 @@ For any ticket that changes prod, steps 8 to 10 never shrink: the human yes, the
 
 ## Steps
 
-1. **Research and plan.** Read the ticket with `gh issue view <n> --comments` and claim it. Research the issue: read the code, the data and the chain, and find the root cause with evidence. Post the plan comment, covering the problem, the proven cause, what is still inferred, the smallest fix, the blast radius, the test plan, the release and monitoring plan, open questions, and the tier with its reason. Research notes are scratch; what the next agent needs from them goes in the log. Done when every section of the plan is filled, the cause is proven by evidence or marked inferred, and the tier is named.
+1. **Research and plan.** Read the ticket with `gh issue view <n> --comments` and claim it. Research the issue: read the code, the data and the live systems, and find the root cause with evidence. Post the plan comment, covering the problem, the proven cause, what is still inferred, the smallest fix, the blast radius, the test plan, the release and monitoring plan, open questions, and the tier with its reason. Research notes are scratch; what the next agent needs from them goes in the log. Done when every section of the plan is filled, the cause is proven by evidence or marked inferred, and the tier is named.
 2. **Workspace.** Make a fresh worktree on `<prefix>/<NN-slug>` off `origin/main` of the repo the fix lands in. From the repo's root, that's `git fetch origin && git worktree add .worktrees/<NN-slug> -b <prefix>/<NN-slug> origin/main`, with `.worktrees/` listed in `.git/info/exclude`. Done when a log comment names the new worktree.
-3. **Implement.** Brief an implementor subagent on model opus, at the tier's effort. It works test-first with `/mattpocock-skills:tdd`: a regression test that fails on `main` and passes with the fix. It runs the typechecker and single test files as it goes, the full suite once at the end, commits to the ticket branch, and follows the golden rules. Done when the regression test and the full suite pass.
+3. **Implement.** Brief an implementor subagent on the strongest available model, at the tier's reasoning effort. It works test-first with `/mattpocock-skills:tdd`: a regression test that fails on `main` and passes with the fix. It runs the typechecker and single test files as it goes, the full suite once at the end, commits to the ticket branch, and follows the golden rules. Done when the regression test and the full suite pass.
 4. **Reviews.** Run independent agent reviews of the diff and save each to `<scratchpad>/<NN-slug>/reviews/`. The raw reviews stay local; only the answers to their findings reach the log.
-   - Correctness: `/code-review`.
+   - Correctness: a bug hunt over the diff - logic errors, unhandled cases and edge cases, and breaks of the repo's agent rules. Use the harness's built-in code review where it has one.
    - Spec and standards: `/mattpocock-skills:code-review` against the ticket and plan.
    - Smallest fix: `/ponytail:ponytail-review`.
-   - Live data and blast radius: does the fix hold against prod data or chain state, and what else does it touch?
+   - Live data and blast radius: does the fix hold against prod data and live state, and what else does it touch?
 
    Done when every finding is fixed, or answered with a one-line reason in the ticket's log.
 5. **Cleanup.** Run the cleanup pass below. Done when comments, docs and context have each been swept, with a log line saying what went or "nothing stale".
 6. **Test.** On the final diff, prove both things:
-   - **It fixes the issue.** The regression test passes, and it fails with the fix reverted, which proves it tests the bug. Where possible, also check against real prod data or a real chain fixture.
-   - **It breaks nothing else.** The repo's documented checks (its CI config or CLAUDE.md names them: the full test suite and the linter) pass for every crate or package touched, and the blast-radius check from golden rule 3 is written up.
+   - **It fixes the issue.** The regression test passes, and it fails with the fix reverted, which proves it tests the bug. Where possible, also check against real prod data or a real fixture.
+   - **It breaks nothing else.** The repo's documented checks (its CI config or agent rules file names them: the full test suite and the linter) pass for every crate or package touched, and the blast-radius check from golden rule 3 is written up.
 
    If either fails, go back to step 3. When the tier skips this step, step 3's runs and step 4's blast-radius review stand in. Done when both hold.
 7. **PR.** Push `<prefix>/<NN-slug>` and open a PR against `main`. Write the body with `/mattpocock-skills:pr`. The body says `Closes #<n>` and covers the issue, the fix, how it was tested, the blast radius, the release and monitoring plan, the tier, and any other notes. Done when the PR is open and its body says `Closes #<n>`.
@@ -85,7 +85,7 @@ For any ticket that changes prod, steps 8 to 10 never shrink: the human yes, the
 Step 5 sweeps what this ticket made stale or unneeded. It stays inside the ticket, per golden rule 1: anything stale outside its reach goes in Findings, not in the diff.
 
 - **Comments:** ones that describe the old behavior, leftover TODOs and debug notes, and commented-out code from this diff.
-- **Docs:** README, ADRs, `CONTEXT.md` and CLAUDE.md sections the change made wrong.
+- **Docs:** README, ADRs, `CONTEXT.md` and agent rules file sections the change made wrong.
 - **Context:** plan comment sections that are now false, open questions that got superseded, and scratch notes that were dead ends.
 
 ## Teardown

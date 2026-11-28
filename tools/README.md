@@ -7,7 +7,7 @@ Small, common tools every machine gets. Each folder holds one tool and a README:
 | `access/` | Scoped key-access scripts - the worked example below |
 | `aliases/` | Shell aliases and small functions, sourced from `~/.zshrc` |
 | `macros/` | Key-bound macros: make a ticket, start a chat, close a window |
-| `statusline/` | The agent's status line: model, context, usage limits and pace |
+| `statusline/` | A spec for the agent's status line: model, context, usage limits and pace |
 | `system-tui/` | A terminal dashboard for the machine and its agent sessions |
 
 ## A good tool

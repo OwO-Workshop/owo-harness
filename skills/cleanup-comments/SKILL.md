@@ -22,7 +22,7 @@ Done when every comment in the scope has a category and its action taken.
 
 - Add a lint rule that bans comments in the scope and lets docstrings through.
 - Ratchet it: assume this PR leaves some comments, so the ceiling is the count left now, and it only goes down.
-- If the repo has no `.claude/skills/cleanup-comments/SKILL.md`, copy this file there unchanged, so anyone can rerun it.
+- If the repo's skills folder has no `cleanup-comments/SKILL.md`, copy this file there unchanged, so anyone can rerun it.
 - Estimate how many lines deleting every remaining comment would shed, and report it.
 
 On a repeat run the rule exists: widen it to cover the scope, lower the ceiling to the new count, and make sure it lets docstrings through.

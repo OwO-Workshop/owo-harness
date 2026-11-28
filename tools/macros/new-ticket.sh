@@ -11,6 +11,7 @@ REFERENCE_REPOS_FOLDER="$HOME/context/repos"
 
 source "$(dirname "$0")/lib.sh"
 reopen_in_terminal_unless_interactive "$0"
+load_agent_config
 
 # Back to an old ticket, with the agent briefed on where we left off
 open_ticket() {
@@ -105,9 +106,10 @@ if [ -d "$TICKETS_FOLDER/Template" ]; then
 else
     mkdir -p "$ticket_folder"
 fi
-for agent_file in "$ticket_folder/AGENTS.md" "$ticket_folder/CLAUDE.md" "$ticket_folder/GEMINI.md"; do
-    if [ -f "$agent_file" ]; then
-        sed -i '' "s/TICKET_NAME/$ticket_name/" "$agent_file"
+# The rules file carries the name under whatever name the harness reads it, so fill every top-level markdown file
+for markdown_file in "$ticket_folder"/*.md; do
+    if [ -f "$markdown_file" ]; then
+        sed -i '' "s/TICKET_NAME/$ticket_name/" "$markdown_file"
     fi
 done
 printf '# Plan\n\n%s\n' "$request" >"$ticket_folder/plan.md"

@@ -9,6 +9,7 @@ PLAYGROUND_FOLDER="$HOME/playground"
 
 source "$(dirname "$0")/lib.sh"
 reopen_in_terminal_unless_interactive "$0"
+load_agent_config
 
 printf 'What are we talking about? '
 read -r description
@@ -29,8 +30,9 @@ mkdir -p "$chat_folder"
 printf '# %s\n\n%s\n' "$chat_name" "$description" >"$chat_folder/README.md"
 
 # The agent opens already working on what you said, or just waits if you said nothing
+# AGENT_CHAT_FLAGS may be empty, and bash 3.2 calls an empty "${array[@]}" unbound under set -u - the + form expands to nothing instead
 cd "$chat_folder"
 if [ -n "$description" ]; then
-    start_agent "$chat_name" --model opus --effort medium "$description"
+    start_agent "$chat_name" ${AGENT_CHAT_FLAGS[@]+"${AGENT_CHAT_FLAGS[@]}"} "$description"
 fi
-start_agent "$chat_name" --model opus --effort medium
+start_agent "$chat_name" ${AGENT_CHAT_FLAGS[@]+"${AGENT_CHAT_FLAGS[@]}"}

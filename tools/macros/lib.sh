@@ -1,18 +1,38 @@
 #!/bin/bash
 # Shared pieces for the macros - sourced, never run on its own. macOS only, the terminals are driven with AppleScript.
 
-# Starts the interactive agent in the current folder and replaces the macro with it - swap this line to run another agent
-# Takes the session name, then any arguments for the agent ( a model, a first prompt )
+# Which agent the macros run lives outside the repo, since every machine picks its own - README.md, Install, says how to write it
+# A hotkey runs the macros without your shell profile, so a ~/.zshrc export never reaches them
+AGENT_CONFIG_FILE="$HOME/.config/macros/agent.sh"
+
+# Sources the agent config, or stops the macro with what's missing - call it after reopen_in_terminal_unless_interactive so the error shows
+load_agent_config() {
+    if [ ! -f "$AGENT_CONFIG_FILE" ]; then
+        echo "macros: no agent config at $AGENT_CONFIG_FILE - write it as ~/context/tools/macros/README.md says" >&2
+        exit 1
+    fi
+    source "$AGENT_CONFIG_FILE"
+    if [ -z "${AGENT_COMMAND[*]:-}" ] || [ -z "${QUICK_MODEL_COMMAND[*]:-}" ]; then
+        echo "macros: $AGENT_CONFIG_FILE needs AGENT_COMMAND and QUICK_MODEL_COMMAND set" >&2
+        exit 1
+    fi
+}
+
+# Starts the interactive agent in the current folder and replaces the macro with it
+# Takes the session name, then any arguments for the agent ( flags, a first prompt )
 start_agent() {
     local session_name="$1"
     shift
-    exec claude -n "$session_name" "$@"
+    if [ -n "${AGENT_SESSION_NAME_FLAG:-}" ]; then
+        exec "${AGENT_COMMAND[@]}" "$AGENT_SESSION_NAME_FLAG" "$session_name" "$@"
+    fi
+    exec "${AGENT_COMMAND[@]}" "$@"
 }
 
-# Prints a small, fast model's one-shot answer, no tools and no saved session - swap this line to run another agent
+# Prints a small, fast model's one-shot answer, no tools and no saved session
 # Prints nothing when the call fails, so every caller needs a fallback
 ask_quick_model() {
-    claude -p --model haiku --tools "" --no-session-persistence "$1" </dev/null 2>/dev/null || true
+    "${QUICK_MODEL_COMMAND[@]}" "$1" </dev/null 2>/dev/null || true
 }
 
 # True when the app sits in either Applications folder - an app anywhere else isn't found

@@ -2,56 +2,88 @@
 
 One line under the prompt: model, context fill, plan usage, and whether you're burning the week too fast.
 
-    Opus 5.5·xhigh │ ctx 27% 268k │ 5h 32% ⟳3h36m │ 7d 5% ⟳6d8h │ pace +4%
+    <model>·<effort> │ ctx <used%> <tokens> │ 5h <used%> ⟳<reset> │ 7d <used%> ⟳<reset> │ pace <±%>
 
-`statusline.py` sits beside this file. It's Python standard library only - no packages to pin - and it never crashes: bad input prints `statusline`, a missing field drops or dims its segment.
+For example:
+
+    Big-Model 2·high │ ctx 27% 268k │ 5h 32% ⟳3h36m │ 7d 5% ⟳6d8h │ pace +4%
+
+This is a spec, not a copy of the code. Build it as one executable file, `statusline.py`, under `~/context/programming-guide.md`: Python standard library only, so there's nothing to pin. The harness's extension entry says where the file goes and how the harness runs it. A harness that can't run a command for its status line can't use it.
+
+## Input
+
+The harness runs the script on every refresh and pipes one JSON object to stdin. The script reads that object and nothing else, prints one line and exits.
+
+Eight inputs feed the segments. Where each sits in the JSON depends on the harness, so a `FIELDS` dict at the top of the script maps each name to a dotted path, and the install fills it from the harness's extension entry:
+
+| Name | What it is |
+|---|---|
+| `model` | The model's display name |
+| `effort` | The reasoning effort level |
+| `context_used_percentage` | How full the context window is, 0 to 100 |
+| `context_tokens` | The context window's size in tokens |
+| `five_hour_used_percentage` | Share of the 5-hour plan window used, 0 to 100 |
+| `five_hour_resets_at` | When the 5-hour window resets, epoch seconds |
+| `seven_day_used_percentage` | Share of the 7-day plan window used, 0 to 100 |
+| `seven_day_resets_at` | When the 7-day window resets, epoch seconds |
+
+An input is missing when its path is unmapped, isn't in the JSON, or holds a value that won't parse. A percentage is rounded to a whole number.
+
+## Never crash
+
+- A missing input drops or dims its own segment, as each segment below says. It never blanks the line.
+- Empty stdin counts as an empty object, so it prints `? │ ctx -- │ plan n/a`.
+- Anything else that goes wrong - JSON that won't parse, a top level that isn't an object, any exception - prints a dim `statusline` and exits 0.
 
 ## Segments
 
-The harness pipes a JSON object on stdin each refresh. Every segment reads that object and nothing else.
+Segments are joined by a dim ` │ `.
 
-| Segment | Field(s) | Shows |
-|---|---|---|
-| `Opus 5.5·xhigh` | `model.display_name`, `effort.level` | Model, then reasoning effort (dim). Effort is left off when absent. |
-| `ctx 27% 268k` | `context_window.used_percentage`, `context_window.total_input_tokens` | How full the context window is, then its size in tokens. `ctx --` when unknown. |
-| `5h 32% ⟳3h36m` | `rate_limits.five_hour.used_percentage`, `.resets_at` (epoch seconds) | Share of the 5-hour plan window used, then time until it resets. |
-| `7d 5% ⟳6d8h` | `rate_limits.seven_day.*` | The same for the 7-day window. |
-| `pace +4%` | `rate_limits.seven_day.*` | Elapsed share of the 7-day window minus the share used. `+` is room to spend, `-` is burning faster than an even pace. |
+**Model** - `<model>·<effort>`. The model in bold, `?` when missing. Then `·` and the effort, dim, left off when missing.
 
-`rate_limits` only exists on subscription plans (Claude Pro/Max). Without it the three plan segments collapse to a dim `plan n/a`.
+**Context** - `ctx <used%> <tokens>`. How full the context window is, coloured by the context scale, then its size in tokens, dim, left off when missing. With no percentage the whole segment is a dim `ctx --`.
 
-Colours: context goes yellow at 60%, red at 80%, bold red at 90%. The plan windows go yellow at 50%, red at 80%, bold red at 90%. A negative pace goes yellow below -5%, red below -15%. Set `NO_COLOR=1` for plain text.
+**Plan windows** - `5h <used%> ⟳<reset>` and `7d <used%> ⟳<reset>`. The share of each window used, coloured by the window scale, then a dim `⟳` and the time until it resets. The reset is left off when it's missing or already past. A window with no percentage drops out.
+
+**Pace** - `pace <±%>`. Whether the 7-day window is being spent faster than an even burn:
+
+    elapsed = clamp(7 days - (seven_day_resets_at - now), 0, 7 days)
+    pace    = round(elapsed / 7 days × 100 - seven_day_used_percentage)
+
+`+` is room to spend, `-` is burning faster than an even pace, and zero shows as `±0%`. It drops out when either 7-day input is missing.
+
+When both windows and pace drop out - the harness has no plan limits, or the account's plan has none - the three collapse to one dim `plan n/a`.
+
+## Colours
+
+ANSI SGR codes: green, yellow, red and bold red for the scales, bold and dim for the labels above. Any non-empty `NO_COLOR` prints plain text.
+
+| Scale | Green | Yellow | Red | Bold red |
+|---|---|---|---|---|
+| Context % | under 60 | 60 to 79 | 80 to 89 | 90 and up |
+| Plan window % | under 50 | 50 to 79 | 80 to 89 | 90 and up |
+| Pace | above -5 | -5 to -14 | -15 and below | - |
+
+## Formats
+
+- Tokens: under 1,000 as is (`999`), then whole thousands, rounded (`268k`), then millions to one decimal (`1.2M`).
+- Reset countdown: the two largest units, the smaller left off when it's zero - `6d8h`, `6d`, `3h36m`, `3h`, `12m`, `<1m`. A reset already past is `now`.
 
 ## Usage cache
 
-Each refresh that carries `rate_limits` also writes one tab-separated row to `~/.claude/statusline/usage.txt`: `epoch, 5h %, 5h reset, 7d %, 7d reset, pace`. The system-tui CLAUDE panel (`~/context/tools/system-tui/`) reads it. The file is written atomically (temp file plus rename), and a failed write is skipped silently.
+Every refresh where any plan-window input is present also writes one row to `~/.local/state/statusline/usage.txt`. The system dashboard (`~/context/tools/system-tui/`) reads it, and the path names no harness, so it's the same file whichever agent runs.
 
-## Install - Claude Code
+- The row is tab-separated, then a newline: `epoch`, `5h %`, `5h reset`, `7d %`, `7d reset`, `pace`.
+- `epoch` is now in whole seconds. The resets are countdown strings (`3h36m`, `now`), the percentages and pace whole numbers. A missing value is an empty field.
+- Create the folder if it's missing. Write a temp file beside it, then rename it over the old one, so a reader never sees half a row.
+- A failed write is skipped silently - the cache is a side channel, and the line still prints.
 
-1. Copy the script into place:
+The harness should rerun the script about every 10 seconds, even while the session sits idle, so the countdowns and the cache stay current. The extension entry says how.
 
-        mkdir -p ~/.claude/statusline
-        cp ~/context/tools/statusline/statusline.py ~/.claude/statusline/statusline.py
-        chmod +x ~/.claude/statusline/statusline.py
+## Check
 
-2. Read `~/.claude/settings.json`. If it already has a `statusLine`, ask the user before replacing it. Otherwise merge this in, keeping every other key, with the absolute path spelled out (`~` isn't expanded everywhere):
+With `FIELDS` filled in, pipe a sample holding only a model (`Big-Model`), a context percentage (`27`) and context tokens (`268000`), at the harness's paths, through `NO_COLOR=1 statusline.py`. It prints:
 
-    ```json
-    "statusLine": {
-      "type": "command",
-      "command": "/Users/<you>/.claude/statusline/statusline.py",
-      "refreshInterval": 10
-    }
-    ```
+    Big-Model │ ctx 27% 268k │ plan n/a
 
-    `refreshInterval` is in seconds. It keeps the reset countdowns and the usage cache current while the session sits idle.
-
-Check: pipe a sample through it and get the line back.
-
-    echo '{"model":{"display_name":"Opus"},"context_window":{"used_percentage":27,"total_input_tokens":268000}}' | NO_COLOR=1 ~/.claude/statusline/statusline.py
-
-prints `Opus │ ctx 27% 268k │ plan n/a`. Then open a new session and the line shows under the prompt.
-
-## Other harnesses
-
-The script is tied to Claude Code's JSON shape, not to Claude Code. A harness that runs a command for its status line and pipes JSON in can use it, if you map its fields onto the names in the Segments table - a short wrapper that rewrites the JSON is enough. A harness with no command hook can't run it. Segments whose fields don't exist simply drop out.
+Add the four plan-window inputs: the full line prints, and `~/.local/state/statusline/usage.txt` holds a fresh six-field row. Pipe `not json` and get `statusline`. Last, open a new session and the line shows under the prompt.

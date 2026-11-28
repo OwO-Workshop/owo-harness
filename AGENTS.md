@@ -1,6 +1,6 @@
 # Master context
 
-These rules hold in every repo. A repo's own AGENTS.md, CLAUDE.md or linter config wins where it's more specific.
+These rules hold in every repo. A repo's own agent rules file or linter config wins where it's more specific.
 
 ## Files
 
@@ -44,7 +44,7 @@ Every piece of code work - a fix, a PR, a greenfield build - runs these steps in
 Comments are in my voice (`~/context/voice-guide.md`). What to document, and where, is in the programming guide.
 
 - **Rich docstrings** on every struct, trait and function: what it is, what it does, and what it takes, returns and fails with. They change in the same commit as the code they describe.
-- What it is or does first, then the why, joined with a spaced hyphen: `// We need to re-derive the PDA here to make sure it matches - else you could pass in an account that does not match`.
+- What it is or does first, then the why, joined with a spaced hyphen: `// We need to recompute the total here to make sure it matches - else a client could send any price it likes`.
 - Short. One idea per sentence, one or two lines.
 - Only what's true now. History goes in commits and PRs.
 
