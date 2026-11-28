@@ -203,14 +203,17 @@ finish() {
 ANSWER_KEYS=(WIPE_OLD_CONTEXT HARNESSES MACROS_HARNESS WORKSPACE_FOLDER PROJECT_ROOT BRANCH_HANDLE
   VOICE_SAMPLES REFERENCE_REPOS DROP_ALIASES DELETE_SECOND_RULES_FILES REPLACE_STATUS_LINE)
 
-# ask_or_default KEY "Prompt" [DEFAULT] is ask, but it shows the saved answer, and on a first run Enter takes DEFAULT
+# ask_or_default KEY "Prompt" [DEFAULT] is ask, but it shows the saved answer, and on a first run Enter takes DEFAULT.
+# The Saved, Default and Reply rows match the Question card in tools/install-wizard/screens.md
 ask_or_default() {
   local key="$1" prompt="$2" default="${3:-}" current
   current=$(_existing "$key" || true)
-  prompt="${prompt%:}"
-  if [[ -n "$current" ]]; then prompt+=" (now: $current)"
-  elif [[ -n "$default" ]]; then prompt+=" [Enter for $default]"; fi
-  ask "$key" "$prompt:"
+  printf '\n'
+  if [[ -n "$current" ]]; then say "Saved     $current"
+  elif [[ -n "$default" ]]; then say "Default   $default"
+  else say "Default   none - this one needs an answer"; fi
+  [[ -n "$current$default" ]] && say "Reply     Enter keeps it, or type yours"
+  ask "$key" "$prompt"
   [[ -n "${!key}" ]] || printf -v "$key" '%s' "$default"
 }
 
@@ -316,9 +319,16 @@ say "~/context/harness/tools/statusline/ - if the harness runs a status line com
 ask_yes_no REPLACE_STATUS_LINE "Replace a status line that's already set?" "no"
 
 stage "Save"
-for key in "${ANSWER_KEYS[@]}"; do say "$key = ${!key}"; done
+say "Your answers - nothing saved yet"
 printf '\n'
-pause "Press Enter to save these to $ENV_FILE - Ctrl-C quits and saves nothing"
+answer_number=0
+for key in "${ANSWER_KEYS[@]}"; do
+  answer_number=$((answer_number + 1))
+  printf '  %2d  %-25s  %s\n' "$answer_number" "$key" "${!key}"
+done
+printf '\n'
+say "Saves to  $ENV_FILE"
+pause "Press Enter to save - Ctrl-C quits and saves nothing"
 mkdir -p "$(dirname "$ENV_FILE")"
 for key in "${ANSWER_KEYS[@]}"; do write_env "$key" "${!key}"; done
 

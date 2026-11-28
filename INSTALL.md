@@ -4,6 +4,8 @@ This lays down `~/context/` from a fresh clone, then wires in the harness you're
 
 An agent runs this, top to bottom. Run each step's check before moving on.
 
+Everything you show the human, from the first question to the last message, follows What you show the human, below.
+
 Every question for the human comes first: at step 0 you walk them through the install wizard, here in the conversation, and save the answers to `~/context/machine.env`. Later steps read the answers from there. A later step that finds a key missing asks that one question and saves it the same way.
 
 **(human)** marks a hand-over the human does themselves: the wipe's final yes and last delete, commands typed inside a harness, logging in, trusting hooks and binding keys.
@@ -28,11 +30,17 @@ When it's done, the machine looks like this:
 
 Only `harness/` is this repo. The rest belongs to this machine and stays out of it. So does the workspace folder, where the macros make tickets and chats - it sits wherever the wizard's `WORKSPACE_FOLDER` says.
 
+## What you show the human
+
+Every message you send the human during the install opens with the sticky install checklist, then holds the cards for the moment: a wizard question, the answers to confirm, a step report, a hand-over, a failure, or the final summary. The templates and their rules are in `tools/install-wizard/screens.md` - read it right after step 0's clone, before your first question. It's at `/tmp/harness-install/tools/install-wizard/screens.md` until step 1 moves the clone to `~/context/harness/`.
+
 ## 0. Clone, ask, and optionally wipe
 
     git clone https://github.com/constdecimals9/const-decimals-harness.git /tmp/harness-install
 
 Walk the human through the install wizard yourself, in this conversation. Its questions, in order, are the Answers table in `/tmp/harness-install/tools/install-wizard/README.md` - each row's key, question and default.
+
+Show each question as a Question card, and the confirm as the Answers card, by What you show the human.
 
 1. Ask one question at a time. Show its default - or, when `~/context/machine.env` already holds the key, the saved answer - and take an empty reply as that. Done when every key has an answer that fits its What it holds cell.
 2. Show the human every key with its answer, and ask them to confirm. A change re-asks that one question. Done on a clear yes.

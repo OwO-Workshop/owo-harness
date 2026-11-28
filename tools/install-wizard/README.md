@@ -4,6 +4,8 @@ The install wizard is every question `~/context/harness/INSTALL.md` needs from t
 
 `install-wizard.sh` asks the same questions in a terminal, for a human who'd rather answer there, or an install with no agent session. It writes the same file. Change the Answers table and the script together.
 
+How the agent shows each question, and the rest of the install, to the human: `screens.md`, beside this file.
+
 ## Answers
 
 Ask in this order. Paths are relative to the clone, which sits at `/tmp/harness-install` during the install.
