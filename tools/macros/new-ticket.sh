@@ -10,7 +10,7 @@ REFERENCE_REPOS_FOLDER="$HOME/context/repos"
 source "$(dirname "$0")/macro-helpers.sh"
 reopen_in_terminal_unless_interactive "$0"
 load_agent_config
-# Where the ticket workspaces live, Template/ included - set in ~/context/machine.env
+# Where the ticket workspaces live, Template/ included
 : "${TICKETS_FOLDER:?set TICKETS_FOLDER in ~/context/machine.env}"
 
 # Reopens an old ticket, with the agent briefed on where we left off
@@ -18,7 +18,7 @@ open_ticket() {
     local ticket_name="$1"
     echo "opening: $ticket_name"
     cd "$TICKETS_FOLDER/$ticket_name"
-    start_agent "$ticket_name" "We're back on this ticket. Read plan.md and look at what's here: .scratch/, docs/, git log, and the repos in context/ with their branches. In 5 to 10 lines total: what the ticket is, where we left off, then ask me what we want to do. Don't change anything yet."
+    start_agent "$ticket_name" "We're back on this ticket. Read plan.md and look at what's here: .scratch/, docs/, git log, and the repos in context/ with their branches. In 5 to 10 lines total: what the ticket is, where we left off, then ask me what we want to do. Read only until I answer."
 }
 
 lowercase() {
@@ -109,7 +109,7 @@ fi
 # Fills TICKET_NAME in every top-level markdown file - the rules file's own name differs per harness
 for markdown_file in "$ticket_folder"/*.md; do
     if [ -f "$markdown_file" ]; then
-        sed -i '' "s/TICKET_NAME/$ticket_name/" "$markdown_file"
+        sed -i '' "s/TICKET_NAME/$ticket_name/g" "$markdown_file"
     fi
 done
 printf '# Plan\n\n%s\n' "$request" >"$ticket_folder/plan.md"
@@ -125,4 +125,4 @@ for repo_name in $needed_repos; do
 done
 
 cd "$ticket_folder"
-start_agent "$ticket_name" "Read plan.md and list context/. In 5 to 10 lines total: a short summary of the ticket and the repos in context/, what you think we're going to do, then ask me what we want to do. Don't change anything yet."
+start_agent "$ticket_name" "Read plan.md and list context/. In 5 to 10 lines total: a short summary of the ticket and the repos in context/, what you think we're going to do, then ask me what we want to do. Read only until I answer."

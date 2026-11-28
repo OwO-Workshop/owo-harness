@@ -8,7 +8,7 @@ For example:
 
     Big-Model 2·high │ ctx 27% 268k │ 5h 32% ⟳3h36m │ 7d 5% ⟳6d8h │ pace +4%
 
-This is a spec, not a copy of the code. Build it as one executable file, `statusline.py`, following `~/context/harness/guides/programming.md`.
+No script ships: build this spec as one executable file, `statusline.py`, following `~/context/harness/guides/programming.md`.
 
 - **Standard library only:** Python stdlib, so there's nothing to pin.
 - **Install:** step 6 of `~/context/harness/INSTALL.md` says where the file goes and how to wire it, from the status-line facts its Know your harness step found.
@@ -16,16 +16,16 @@ This is a spec, not a copy of the code. Build it as one executable file, `status
 
 ## Input
 
-The harness runs the script on every refresh and pipes one JSON object to stdin. The script reads only that object, prints one line and exits.
+The harness reruns the script about every 10 seconds, even while the session sits idle, so the countdowns and the cache stay current. Each run reads only the one JSON object on stdin, prints one line and exits.
 
-Eight inputs feed the segments. A `FIELDS` dict at the top of the script maps each name to a dotted path in the JSON - the install fills it from the JSON the harness pipes in, found in INSTALL.md's Know your harness step:
+Eight inputs feed the segments. A `FIELDS` dict at the top of the script maps each name to a dotted path in that JSON, and INSTALL.md step 6 fills it:
 
 | Name | What it is |
 |---|---|
 | `model` | The model's display name |
 | `effort` | The reasoning effort level |
 | `context_used_percentage` | How full the context window is, 0 to 100 |
-| `context_tokens` | The context window's size in tokens |
+| `context_tokens` | Tokens in the context window |
 | `five_hour_used_percentage` | Share of the 5-hour plan window used, 0 to 100 |
 | `five_hour_resets_at` | When the 5-hour window resets, epoch seconds |
 | `seven_day_used_percentage` | Share of the 7-day plan window used, 0 to 100 |
@@ -36,7 +36,7 @@ Eight inputs feed the segments. A `FIELDS` dict at the top of the script maps ea
 
 ## Never crash
 
-- A missing input drops or dims its own segment, as each segment below says. It never blanks the line.
+- A missing input drops or dims only its own segment, as each segment below says, and the rest of the line still prints.
 - Empty stdin counts as an empty object, so it prints `? │ ctx -- │ plan n/a`.
 - Anything else that goes wrong - JSON that won't parse, a top level that isn't an object, any exception - prints a dim `statusline` and exits 0.
 
@@ -46,7 +46,7 @@ Segments are joined by a dim ` │ `.
 
 **Model** - `<model>·<effort>`. The model in bold, `?` when missing. Then `·` and the effort, dim, left off when missing.
 
-**Context** - `ctx <used%> <tokens>`. How full the context window is, coloured by the context scale, then its size in tokens, dim, left off when missing. With no percentage the whole segment is a dim `ctx --`.
+**Context** - `ctx <used%> <tokens>`. How full the context window is, coloured by the context scale, then the tokens in it, dim, left off when missing. With no percentage the whole segment is a dim `ctx --`.
 
 **Plan windows** - `5h <used%> ⟳<reset>` and `7d <used%> ⟳<reset>`. The share of each window used, coloured by the window scale, then a dim `⟳` and the time until it resets. The reset is left off when it's missing or already past. A window with no percentage drops out.
 
@@ -76,7 +76,7 @@ ANSI SGR codes: green, yellow, red and bold red for the scales, bold and dim for
 
 ## Usage cache
 
-Every refresh with any plan-window input present also writes one row to `~/context/cache/usage.txt`. The system dashboard (`~/context/harness/tools/system-tui/`) reads it. The path names no harness, so it's the same file whichever agent runs.
+Every run with any plan-window input present also writes one row to `~/context/cache/usage.txt`. The system dashboard (`~/context/harness/tools/system-tui/`) reads it. The path names no harness, so it's the same file whichever agent runs.
 
 - The row is tab-separated, then a newline: `epoch`, `5h %`, `5h reset`, `7d %`, `7d reset`, `pace`.
 - `epoch` is now, in whole seconds.
@@ -86,8 +86,6 @@ Every refresh with any plan-window input present also writes one row to `~/conte
 - Create the folder if it's missing.
 - Write a temp file beside the cache, then rename it over the old one, so a reader never sees half a row.
 - Skip a failed write silently - the cache is a side channel, and the line still prints.
-
-**Refresh:** the harness reruns the script about every 10 seconds, even while the session sits idle, so the countdowns and the cache stay current. How it's set is a fact from INSTALL.md's Know your harness step.
 
 ## Check
 

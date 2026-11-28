@@ -9,8 +9,8 @@ These rules hold in every repo. A repo's own agent rules file or linter config w
 | Voice guide | `~/context/harness/guides/voice.md` | you write anything as me: comments, docs, PRs, Slack, email |
 | Programming guide | `~/context/harness/guides/programming.md` | you write or review code |
 | Connection guide | `~/context/credentials/boxes/connection-guide.md` | you connect to anything |
-| Credentials index | `~/context/credentials/README.md` | you need a database, RPC or API |
-| Secret access scripts | `~/context/secret-access/` | you need a key |
+| Credentials index | `~/context/credentials/README.md` | you need a box, database, RPC, API or fund-moving key |
+| Secret access | `~/context/harness/tools/secret-access/README.md` | you need a key |
 | Reference repos | `~/context/repos/` | you need another repo's code |
 | Audit logs | `~/context/audits/` | you run or pick an audit |
 | Tools | `~/context/harness/tools/` | you need an alias, a macro, the statusline or the system TUI |
@@ -23,15 +23,15 @@ These rules hold in every repo. A repo's own agent rules file or linter config w
 
 Every piece of code work - a fix, a PR, a greenfield build - runs these steps in order.
 
-0. **Setup.** Run `/mattpocock-skills:setup-matt-pocock-skills` once per repo. Done when the repo has a tracker, on GitHub or local markdown.
+0. **Setup.** Run `/mattpocock-skills:setup-matt-pocock-skills` once per repo, and set the repo's `Merge:` line (see Merge policy). Done when the repo has a tracker, on GitHub or local markdown, and a `Merge:` line.
 
-1. **Plan.** Grill the idea with `/mattpocock-skills:grill-with-docs`, or chart it as a `/wayfinder` map. Done when you can cut tickets from it.
+1. **Plan.** Grill the idea with `/mattpocock-skills:grill-with-docs`, or chart it as a `/mattpocock-skills:wayfinder` map. Done when you can cut tickets from it.
 
-2. **Ticket.** File the tickets with `/mattpocock-skills:to-tickets`. Every change is a ticket before any code is written.
+2. **Ticket.** File the tickets with `/mattpocock-skills:to-tickets`. Done when every change in the plan is a ticket - code starts after.
 
-3. **Work.** One subagent per ticket works it end to end with `/ticket-runbook`.
+3. **Work.** One subagent per ticket works it end to end with `/ticket-runbook`. Done when the runbook closes the issue.
 
-4. **Review and PR,** when the work calls for one - `/ticket-runbook` steps 7, 8 and 13 hold it.
+4. **Review and PR,** when the work calls for one - `/ticket-runbook` steps 7, 8 and 13 hold it. The Merge policy says who merges.
 
 The main chat is the **driver**: the thread I talk to. It plans, files tickets and spins up subagents. Subagents do the research and the code.
 
@@ -41,6 +41,18 @@ The main chat is the **driver**: the thread I talk to. It plans, files tickets a
 - **After that:** agents take tickets with no further input until code lands, which a human reviews.
 - **Bias to doing.** Code is cheap. When unsure, make the call, log it, and keep going. Stop a ticket for a human only on a design decision that changes the overall system.
 
+### Merge policy
+
+Each repo's rules file carries one line, set at Setup: `Merge: agent` or `Merge: human`.
+
+- **`Merge: agent`** - a personal project, or a repo with one contributor. The agent merges its own PR into `main` once reviews pass. A merge can be reverted.
+
+- **`Merge: human`** - more than one contributor. The agent opens the PR; a human merges.
+
+- **Branch protection wins.** The host's branch protection outranks the line. Read it at Setup and follow it.
+
+- **Missing line:** count the contributors, pick by the rule above, and write the line.
+
 ### Clean slate
 
 A **clean slate** is a repo with no open PRs and no open issues. Work toward it - open work piles up into messy code.
@@ -49,7 +61,6 @@ A **clean slate** is a repo with no open PRs and no open issues. Work toward it 
 
 ### Audits
 
-The audits:
 - `/clean-slate-audit` - how far the repo is from a clean slate, and the shortest way back.
 - `/mattpocock-skills:improve-codebase-architecture` - where the architecture could be deeper or simpler.
 - `/ponytail:ponytail-audit` - what's over-engineered and can go.
@@ -63,8 +74,6 @@ The audits:
 - **Findings are suggestions.** I pick which become tickets. The code stays as it is until a ticket changes it.
 
 ## Code
-
-The programming guide holds the patterns behind each rule.
 
 - **Functional first.** Pure functions and immutable data, `map`/`filter`/`fold` over mutating loops. Side effects (I/O, network, DB writes) live at the edges.
 
@@ -82,21 +91,17 @@ The programming guide holds the patterns behind each rule.
 
 ## Comments
 
-- **Rich docstrings** on every struct, trait and function: what it is, what it does, and what it takes, returns and fails with. They change in the same commit as the code.
-
-- **Shape and tone** come from the voice guide.
+- **Rich docstrings** on every struct, trait and function, stating its contract - the full rule is step 3 of `~/context/harness/skills/cleanup-comments/SKILL.md`. They change in the same commit as the code.
 
 ## Git
 
 - **Your branches:** `<username>/<feature-or-bug>`, where `<username>` is a short form of your GitHub login (`jd` for `janedoe`). Commit, push and open PRs on them, each in its own worktree inside the repo if you like.
 
-- **Every other branch,** `main` most of all, is read and pull only. A human reviews and merges every PR.
+- **Every other branch,** `main` most of all, is read and pull only. The one write to `main` is a PR merge, and the Merge policy says who makes it.
 
 ## Secrets and outside systems
 
-- **Never see a key.** Write a temp script that loads it from AWS or its file and makes only the calls the task needs. The key stays out of your output, logs and context.
-
-- **Reuse scoped scripts.** Check `~/context/secret-access/` first. Save a script there when its access pattern comes up again - the rules are in `~/context/harness/tools/secret-access/README.md`.
+- **Never see a key.** Reach every key through a scoped script that makes only the calls the task needs, so the key stays out of your output, logs and context. The Secret access README says how to reuse one or write one.
 
 - **Read-only by default.** Reads are free. Ask once per session before any write to a box, database or API, unless that repo's context grants it.
 

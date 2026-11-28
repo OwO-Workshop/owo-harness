@@ -6,22 +6,22 @@ Bind them to spare keys - a macro pad's, or any key combo - and the whole Workfl
 
 macOS only - the terminals are driven with AppleScript.
 
+Run from a terminal, a macro asks its question right there.
+
 ## The macros
 
 | Macro | For | What it does | What it sends the agent |
 |---|---|---|---|
-| `new-ticket.sh` | a ticket | Asks "What ticket are we working on?" An existing ticket's name, or "open the ticket about X", reopens it. Anything else makes `$TICKETS_FOLDER/<Name>/` from `Template`, saves your words in `plan.md`, pulls `~/context/repos/` and clones the repos the ticket needs into its `context/` | A quick-model call picks the name and repos. The first prompt: read `plan.md`, sum up the ticket in 5 to 10 lines, ask what we're doing |
+| `new-ticket.sh` | a ticket | Asks "What ticket are we working on?" An existing ticket's name, or "open the ticket about X", reopens it. Anything else makes `$TICKETS_FOLDER/<Name>/` from `Template`, saves your words in `plan.md`, pulls `~/context/repos/` and clones the repos the ticket needs into its `context/` | A quick-model call picks the name and repos. The first prompt has the agent read `plan.md` and sum up the ticket |
 | `new-chat.sh` | anything that isn't a ticket | Asks "What are we talking about?", makes `$PLAYGROUND_FOLDER/<Name>/` and saves your words in its `README.md` | A quick-model call picks the name. Your words are the first prompt |
 
-- **`macro-helpers.sh`** holds the shared code: loading machine settings, the two agent calls, opening a terminal (iTerm2, else Ghostty 1.3+, else Terminal) and safe folder names.
+- **`macro-helpers.sh`** holds the code every macro shares.
 
 - **`ticket-template/`** seeds `$TICKETS_FOLDER/Template`, which every new ticket copies.
 
-A ticket's session is the Workflow's driver: plan with `/mattpocock-skills:grill-with-docs` or `/wayfinder`, file tickets with `/mattpocock-skills:to-tickets`, and hand each to a subagent running `/ticket-runbook`.
-
 ## Install
 
-Needs macOS, a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
+Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
 
 1. **Machine settings.** A hotkey runs a macro without your shell profile, so the macros source `~/context/machine.env` instead. INSTALL.md's Machine settings step writes it with these keys, from the facts its Know your harness step found:
 
@@ -59,18 +59,18 @@ Needs macOS, a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on y
 
 Done when pressing the `new-chat.sh` key opens a terminal asking "What are we talking about?" and the agent starts in `$PLAYGROUND_FOLDER/<Name>/`.
 
-Run from a terminal, a macro asks its question right there.
-
 ## A new macro
 
 Copy the pattern of `new-chat.sh`:
 
 - **Header:** `#!/bin/bash`, `set -euo pipefail`, and the values a person may change as variables at the top.
 
-- **Terminal:** `source "$(dirname "$0")/macro-helpers.sh"`, then `reopen_in_terminal_unless_interactive "$0"` before the first question. A hotkey runs with no terminal and a bare PATH - this reruns the script in a new window, in the person's own shell.
+- **Terminal:** `source "$(dirname "$0")/macro-helpers.sh"`, then `reopen_in_terminal_unless_interactive "$0"` before the first question.
 
 - **Settings:** `load_agent_config`, so missing settings error in that window. Each folder the macro writes to is a `machine.env` key, checked with `: "${NAME:?set NAME in ~/context/machine.env}"`.
 
 - **Start:** end on `start_agent <session name> <first prompt>`.
 
-- **Bind:** `chmod +x` it and bind a key as in Install.
+- **Bind:** `chmod +x` it, add its row to The macros table and bind a key as in Install.
+
+Done when its key opens a terminal asking its question and the agent starts in the macro's folder.

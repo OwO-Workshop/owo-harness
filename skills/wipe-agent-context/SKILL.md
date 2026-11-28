@@ -1,6 +1,6 @@
 ---
 name: wipe-agent-context
-description: "Wipe agent context: find every agent's old context on this machine, zip it to ~/context/backups, and delete it once the human says yes. Run by INSTALL.md step 0, or when the human asks to wipe agent context."
+description: "Wipe agent context: find every agent's old context on this machine, zip it to ~/context/backups, and delete it once the human says yes. INSTALL.md step 0 runs it."
 disable-model-invocation: true
 ---
 
@@ -10,11 +10,11 @@ Backs up every bit of old agent context on this machine to one zip, then wipes i
 
 **INSTALL.md** sits two folders up from this skill: `<clone>/INSTALL.md`. Its Know your harness step lists the facts a harness has, and its **Examples** table holds what earlier installs found - the **Wipe folders** row, plus the rules-file and skills-folder rows. Treat every cell as a lead to verify, not the answer.
 
-**Your own home** is the set of wipe folders for the harness you're running in. Work them out the way the Know your harness step says - your built-in knowledge, the harness's current docs and `--help` - and ask the human, or spin up a research subagent, for anything you can't settle. You're running out of it, so the human deletes it after you've quit (step 4). It's backed up with everything else.
+**Your own home** is the set of wipe folders for the harness you're running in. Work them out the way the Know your harness step says - your built-in knowledge, the harness's current docs and `--help` - and ask the human, or spin up a research subagent, for anything you can't settle. You're running out of it, so the human deletes it after you've quit (step 4).
 
 ## Rules
 
-Hold every path to these before it goes on the list, and again before the wipe. A path that breaks one comes off the list, and you tell the human why.
+Every path on the list holds to these. A path that breaks one comes off the list, and you tell the human why.
 
 - **Absolute, under `$HOME`, never `$HOME` itself.**
   - Spell `~` out to the real home folder.
@@ -57,7 +57,7 @@ Done when the human has seen every path that exists, with its size and where it 
 
 ## 2. Back up
 
-These commands run in bash or zsh. Name the loop variable anything but `path` - in zsh `path` is tied to `PATH`, and the loop would wipe it.
+These commands run in bash or zsh. Name loop variables like the ones below (`relative_path`, `wipe_path`), never `path` - in zsh `path` is tied to `PATH`, and the loop would wipe it.
 
 Set `paths` to the final list (absolute, no trailing `/`) and zip it from `~`, so every entry is stored relative to home. `-y` keeps links as links, and the exclude keeps old backups out of the new one:
 
@@ -105,7 +105,7 @@ Done when `ls -d "${paths[@]}"` finds nothing but `~/context` and your own home,
 
 ## 4. Your own home (human)
 
-Hand the human one exact command, with your own home's paths spelled out, and say it plainly:
+Hand the human one exact command, with your own home's paths spelled out, in these words:
 
 > Everything else is gone. My own home is backed up but still here, because I'm running out of it. Quit me, run this in a plain terminal, then start a fresh session - it'll ask you to log in again - and pick INSTALL.md back up at step 1:
 >

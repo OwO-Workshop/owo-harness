@@ -6,7 +6,7 @@ This lays down `~/context/` from a fresh clone, then wires in the harness you're
 
 **(human)** marks a hand-over: the wipe's y/N, commands typed inside a harness, logging in, binding keys, and anything only the human knows.
 
-Harnesses move their paths, commands and file names all the time, so this file doesn't spell them out. Step 2 has you work out your own harness's specifics, and every later step reads them from there.
+Harnesses move their paths, commands and file names all the time, so this file doesn't spell them out. Step 2 has you work them out for your own harness.
 
 When it's done, the machine looks like this:
 
@@ -44,12 +44,12 @@ Check: `ls ~/context` shows only `backups/` (plus `credentials/` and `repos/` if
 
 ## 1. Lay down ~/context
 
+If `~/context/harness` already exists, run `git -C ~/context/harness pull` in place of the `mv`, then `rm -rf /tmp/harness-install`.
+
     mkdir -p ~/context && mv /tmp/harness-install ~/context/harness
     cd ~/context && mkdir -p credentials/boxes repos backups secret-access audits cache
     cp -n harness/templates/credentials/README.md credentials/README.md
     cp -n harness/templates/credentials/boxes/connection-guide.md credentials/boxes/connection-guide.md
-
-If `~/context/harness` already exists, run `git -C ~/context/harness pull` in place of the `mv`, then `rm -rf /tmp/harness-install`.
 
 Check: `git -C ~/context/harness status` is clean, and `ls ~/context` shows `audits backups cache credentials harness repos secret-access`.
 
@@ -122,23 +122,25 @@ Check, in a fresh session:
 
 - Its version command prints the pinned version, and auto-update reads as off.
 
+- The only global rules loaded are the copy, plus any second rules file the human chose to keep.
+
 ## 4. Skill packs
 
-The two packs are listed in `~/context/harness/guides/extensions.md`: Matt Pocock's skills and Ponytail. Read each pack's repo before installing - its manifest, and every hook it runs - by the supply-chain rules in that file.
+Every pack is listed in `~/context/harness/guides/extensions.md`, with its Version line saying `live` or `pinned`. Read each pack's repo before installing - its manifest, and every hook it runs - by the supply-chain rules in that file.
 
 Install each with your harness's plugin mechanism, from the pack's own repo or marketplace. A pack that ships hooks may need the human to trust them **(human)**.
 
 No plugin mechanism? Clone each pack into a `packs/` folder in your harness's global home, and link every folder holding a `SKILL.md` into your user skills folder, the same way as step 3.
 
-Both packs track upstream (`live`):
+A `live` pack tracks upstream:
 
 - **Plugins:** turn on each pack's auto-update if your harness leaves it off.
 
 - **Clones:** `git pull` each one on Updating.
 
-- **A skill that's missing:** your harness's copy of a pack can trail its repo. If a skill the Workflow calls isn't there yet, copy that skill's folder from the pack's repo into your user skills folder, and delete the copy once the pack ships it.
+- **A skill that's missing:** your harness's copy of a pack can trail its repo. If a skill the Workflow calls isn't there yet, copy that skill's folder from the pack's repo into your user skills folder, and delete the copy once the pack ships it. Until then the copy answers to its bare name, without the pack prefix - the files keep the pack spelling, since that's what lasts.
 
-To freeze a pack, pin it with your harness's pin mechanism, or `git checkout <tag>` in its clone, then write the ref on its Version line in `extensions.md`.
+To freeze a pack, pin it with your harness's pin mechanism, or `git checkout <tag>` in its clone, then update its Version line by Pin by default in `extensions.md`.
 
 Check: `tdd`, `wayfinder` and `ponytail-review` exist in a fresh session, spelled the way your harness calls a skill.
 
@@ -174,7 +176,7 @@ Check: `bash -n ~/context/machine.env` passes, and `bash -c 'source ~/context/ma
 
 ## 6. Tools
 
-- **Aliases:** `grep -qxF 'source ~/context/harness/tools/aliases/aliases.zsh' ~/.zshrc || echo 'source ~/context/harness/tools/aliases/aliases.zsh' >> ~/.zshrc`
+- **Aliases:** follow Install in `~/context/harness/tools/aliases/README.md`.
 
 - **Statusline:** only if your harness runs a command for its status line. Build `statusline.py` in your harness's global home from `~/context/harness/tools/statusline/README.md`, and `chmod +x` it.
   - Fill its `FIELDS` map from the JSON your harness pipes in. Thin docs? Point the status line at `/bin/sh -c 'cat > ~/context/cache/statusline-sample.json'`, open a session, and read the real thing.
@@ -186,7 +188,7 @@ Check: `bash -n ~/context/machine.env` passes, and `bash -c 'source ~/context/ma
 
 - **Macros (human binds the keys):** follow `~/context/harness/tools/macros/README.md`.
 
-Check: a new shell has `ghs` and `caffeine`, the statusline shows in a new session, and `~/context/cache/usage.txt` holds a row once a session with plan limits has run.
+Check: a new shell has `ghs`, `caffeine` opens the dashboard, the statusline shows in a new session, and `~/context/cache/usage.txt` holds a row once a session with plan limits has run.
 
 ## 7. Make it yours
 
@@ -197,8 +199,7 @@ Every file a person makes their own holds a spot ready to fill: a heading, an em
 - **Voice:** add samples under **Your voice** in `~/context/harness/guides/voice.md`, or keep the default voice.
 
 - **Credentials:** fill the empty tables and sections in `~/context/credentials/README.md` and `~/context/credentials/boxes/connection-guide.md` - one row per box, account, database, RPC, API key and fund-moving key.
-  - **Where:** a location - an AWS secret name or a file path. The key, password or token stays there.
-  - **Real access:** what the credential can actually do, found by trying a read.
+  - **Columns:** the top of the credentials README says what each holds.
   - **Tunnels:** note a database reachable only through a tunnel, and name the box.
   - **Commands:** run each one read-only before it goes in the connection guide.
 
@@ -206,7 +207,7 @@ Every file a person makes their own holds a spot ready to fill: a heading, an em
 
 - **Reference repos:** clone the repos you read often into `~/context/repos/`.
 
-- **Aliases:** the ones in `aliases.zsh` are suggestions - keep `caffeine`, which the system dashboard needs, and drop any others.
+- **Aliases:** the ones in `aliases.zsh` are suggestions - keep `caffeine`, which opens the system dashboard, and drop any others.
   - Shared ones go under `YOUR ALIASES` in `~/context/harness/tools/aliases/aliases.zsh`.
   - Machine-only ones (box names, local paths) go in `~/.zshrc`, below the `source` line.
   - Each is one line, with a comment above saying what it does.
@@ -220,9 +221,13 @@ Check: `grep -rn '<[a-z][a-z /-]*>' ~/context/credentials` finds nothing.
 
 ## 8. Each repo
 
-Before a repo's first ticket, run `/mattpocock-skills:setup-matt-pocock-skills` in it, spelled the way your harness calls a skill. It sets up the repo's tracker and labels - step 0 of the Workflow in `rules/AGENTS.md`.
+Before a repo's first ticket:
 
-Check: the repo has `docs/agents/`.
+- **Setup:** run `/mattpocock-skills:setup-matt-pocock-skills` in it, spelled the way your harness calls a skill. It sets up the repo's tracker and labels - step 0 of the Workflow in `rules/AGENTS.md`.
+
+- **Merge line:** write the repo's `Merge:` line into its rules file, by Merge policy in `~/context/harness/rules/AGENTS.md`. Count the contributors and read the host's branch protection; ask the human only if the two disagree **(human)**.
+
+Check: the repo has `docs/agents/`, and `grep -n '^Merge:' <repo rules file>` prints one line.
 
 ## Updating
 
@@ -244,7 +249,7 @@ To take a harness off the machine, undo what steps 3, 4 and 6 wired - `~/context
 
 ## Examples
 
-**Examples - verify against current docs.** These are what earlier installs found. Harnesses change, so every cell is a lead for step 2, not the answer.
+These are what earlier installs found. Harnesses change, so every cell is a lead for step 2, not the answer.
 
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|

@@ -33,9 +33,9 @@ What they do:
 ## Rewriting a comment, or any line
 
 1. **Does this make sense?** Read it cold. Done when you know whether it answers directly and is still true of the code under it.
-2. **Drop what isn't relevant:** history, ticket narratives, restatements of the next line, hedges and filler.
-3. **Rewrite it:** what, then why, in short plain sentences. Define a domain term once, where it's used.
-4. **Read the whole file once more.** Done when every line adds something and nothing is said twice.
+2. **Drop what isn't relevant:** history, ticket narratives, restatements of the next line, hedges and filler. Done when every line left bears on the code or the reader.
+3. **Rewrite it:** what, then why, in short plain sentences. Define a domain term once, where it's used. Done when it reads what-then-why, one idea per sentence.
+4. **Read the whole piece once more.** Done when every line adds something and nothing is said twice.
 
 A line you can't parse, or one that disagrees with the code: make it true to the code, and flag it.
 

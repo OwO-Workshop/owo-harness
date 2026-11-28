@@ -1,8 +1,8 @@
 # Aliases
 
-`aliases.zsh` holds the shell aliases and small functions every machine gets. `~/.zshrc` sources it, so one edit changes them everywhere.
+`~/.zshrc` sources `aliases.zsh` on every machine, so one edit to it changes them all.
 
-`caffeine` opens the system dashboard, so it stays. Which others to keep, and where your own go, is in INSTALL.md's "Make it yours".
+Which aliases to keep, and where your own go, is in INSTALL.md's "Make it yours".
 
 ## Install
 

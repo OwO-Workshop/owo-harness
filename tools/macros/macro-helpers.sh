@@ -37,7 +37,7 @@ ask_quick_model() {
     "${QUICK_MODEL_COMMAND[@]}" "$1" </dev/null 2>/dev/null || true
 }
 
-# True when the app sits in either Applications folder - an app anywhere else isn't found
+# True when the app sits in /Applications or ~/Applications - the only two folders it checks
 has_app() {
     [ -d "/Applications/$1.app" ] || [ -d "$HOME/Applications/$1.app" ]
 }
@@ -96,7 +96,7 @@ folder_safe_name() {
     printf '%s' "$1" | tr -cd 'A-Za-z0-9_-' | cut -c1-40
 }
 
-# Prints the name, or the first free <name>-2, <name>-3... in the parent folder - so a macro never writes into an existing folder
+# Prints the name, or the first free <name>-2, <name>-3... in the parent folder - so each macro starts in a fresh folder
 next_free_name() {
     local parent_folder="$1"
     local base_name="$2"

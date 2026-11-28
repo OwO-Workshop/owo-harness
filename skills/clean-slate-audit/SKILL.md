@@ -1,6 +1,6 @@
 ---
 name: clean-slate-audit
-description: "Clean slate audit: measure how far a repo is from a clean slate (no open PRs, no open issues), sort every open issue and PR into one bucket with evidence, and propose the shortest way back. Use for a clean slate audit, when asked how far a repo is from a clean slate, or to triage open issues and PRs."
+description: "Clean slate audit: measure how far a repo is from a clean slate, sort every open issue and PR into one bucket with evidence, and propose the shortest way back. Use for a clean slate audit, daily or manual, or to triage open issues and PRs."
 ---
 
 # Clean slate audit
@@ -36,6 +36,7 @@ For each item, note:
 - labels - the `runbook:NN-name` step label and `ready-for-agent` / `ready-for-human` most of all
 - assignee
 - linked PRs
+- open blockers
 
 Done when every open issue and PR has a row in your scratch notes with those fields filled.
 
@@ -71,17 +72,12 @@ Hand the report back in three parts:
 
 The order runs:
 
-1. Closes and merges - one human yes each.
+1. Closes, merge-intos, stale PRs and needs-human calls - one human yes or answer each.
 2. PRs ready for review.
-3. Finishes.
+3. Finishes and PRs that need changes.
 4. Implements, smallest tier first.
 
-Then log the run. Append a dated entry to `~/context/audits/<project>.md` - one log per project, meaning one per distinct ticketing system. Create the file if it's missing. The entry holds:
-
-- the date and `clean-slate-audit`
-- daily or manual
-- the distance: open issues, open PRs, oldest item
-- the suggestions the human acted on - filled in at step 4
+Then log the run: append a dated entry to `~/context/audits/<project>.md`, creating it if it's missing. The entry format lives under Audits in `~/context/harness/rules/AGENTS.md`. Here the headline is the distance, and what the human acted on gets filled in at step 4.
 
 Done when the item count in the report matches step 1's, each item has a place in the order, and the log entry is appended.
 
@@ -89,6 +85,6 @@ Done when the item count in the report matches step 1's, each item has a place i
 
 Wait for the human. For each item they approve, do exactly what was approved - close, comment, label, or hand to `/ticket-runbook`.
 
-A PR merge stays with the human (`/ticket-runbook` golden rule 7). Opening a new issue needs its own yes.
+Who merges a PR follows Merge policy in `~/context/harness/rules/AGENTS.md`. Opening a new issue needs its own yes.
 
 Done when every approved action is taken, reported back one line each, and listed in the run's log entry.

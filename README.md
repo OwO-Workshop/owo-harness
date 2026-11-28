@@ -2,7 +2,7 @@
 
 A base harness for any coding agent: the rules every agent follows, the programming and voice guides, the skills and the tools.
 
-It's cloned to `~/context/harness/`. This machine's own data - credentials, reference repos, backups, access scripts and settings - sits beside it in `~/context/`, outside git.
+It's cloned to `~/context/harness/`. This machine's own data sits beside it in `~/context/`, outside git - `INSTALL.md` maps the layout.
 
 ## What's here
 

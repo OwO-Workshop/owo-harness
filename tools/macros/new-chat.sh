@@ -7,7 +7,6 @@ set -euo pipefail
 source "$(dirname "$0")/macro-helpers.sh"
 reopen_in_terminal_unless_interactive "$0"
 load_agent_config
-# Every chat folder lives here
 : "${PLAYGROUND_FOLDER:?set PLAYGROUND_FOLDER in ~/context/machine.env}"
 
 printf 'What are we talking about? '

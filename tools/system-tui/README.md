@@ -4,7 +4,7 @@ A full-screen terminal dashboard for a macOS dev machine: CPU, memory, memory by
 
 It holds the Mac awake while it runs. The binary is `monitor`, symlinked as `system-tui`.
 
-This is a spec, not a copy of the code. Build it as one Rust crate with one `src/main.rs`, under `~/context/harness/guides/programming.md`.
+This is a spec, not a copy of the code. Build it as one Rust crate with one `src/main.rs`. Stack, pinning, lockfile and test rules: `~/context/harness/guides/programming.md`.
 
 ## Crate
 
@@ -20,9 +20,9 @@ ratatui = "=0.30.2"
 sysinfo = "=0.39.6"
 ```
 
-`rust-toolchain.toml`: `[toolchain]` with `channel = "1.99.0"`. Commit `Cargo.lock`.
+`rust-toolchain.toml`: `[toolchain]` with `channel = "1.99.0"`.
 
-Those three crates are the whole tree. Everything else goes through the standard library or a shell command:
+Beyond those three crates, everything goes through the standard library or a shell command:
 
 - Session logs are parsed by an embedded `python3 -c` script that prints tab-separated rows, so the crate carries no JSON dependency.
 - Network bytes come from `nettop`, project sizes from `du`, the timezone from `date +%z`, and keep-awake from `caffeinate`.
@@ -137,7 +137,7 @@ Rust drops any row with fewer than 4 fields or a number that doesn't parse. With
 
 ## Tests
 
-One `#[cfg(test)] mod tests` in `main.rs`, covering every parser and formatter:
+Unit tests cover every parser and formatter:
 
 - `nettop` rows: header and junk skipped.
 - `du` rows: paths relative to the root.
@@ -147,7 +147,7 @@ One `#[cfg(test)] mod tests` in `main.rs`, covering every parser and formatter:
 - The project walk on a temp tree: projects found, their insides not.
 - The usage row: 6 fields parse; 3 fields or blanks are rejected.
 - The machine settings: quoted lines read, arrays and comments skipped, missing keys default.
-- Session rows.
+- Session rows: short rows and unparseable numbers dropped.
 - The duration and token formats.
 
 ## Build and install

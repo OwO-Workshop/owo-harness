@@ -14,7 +14,7 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 
 ## Machine settings
 
-Tools read this machine's settings from `~/context/machine.env`, which INSTALL.md writes. That covers which agent to run and where its session logs live.
+Tools read this machine's settings from `~/context/machine.env`, which INSTALL.md writes. That covers which agent the macros run, their folders, and what the dashboard watches - `macros/` and `system-tui/` explain each key.
 
 Keep machine-only values in that file, out of this repo.
 
@@ -22,6 +22,6 @@ Keep machine-only values in that file, out of this repo.
 
 - **One job:** it does one thing, and its name says what.
 
-- **House stack:** it follows `~/context/harness/guides/programming.md`. Bash for easy, Python for hard, Rust for anything compiled. Standard library first, every version pinned.
+- **House stack:** it follows the stack and dependency rules in `~/context/harness/guides/programming.md`.
 
 - **A README:** what it does, how to build it, how to install it, and a check.

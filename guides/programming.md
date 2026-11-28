@@ -1,20 +1,16 @@
 # Programming guide
 
-Read this before you write or review code. It adds the patterns behind the Code and Comments rules in `~/context/harness/rules/AGENTS.md`.
+The patterns behind the Code and Comments rules in `~/context/harness/rules/AGENTS.md`.
 
 ## TDD - test-driven development
 
-**All code is written test-first.** Red, green, refactor:
+**All code is written test-first:** red, green, refactor, run by `/mattpocock-skills:tdd`.
 
-1. **Red.** Write the test for the behavior or bug, and watch it fail for the reason you expect.
-2. **Green.** Write the least code that makes it pass.
-3. **Refactor.** Clean up while the test stays green.
+- **Red means the reason you expect.** Watch the new test fail, and check it fails for that reason.
 
 - **A bug fix starts with a regression test.** It fails on `main` and passes with the fix.
 
-- **No test yet means no design yet.** Settle the design before any code.
-
-- **`/mattpocock-skills:tdd` runs the loop.** Step 3 of `/ticket-runbook` holds every ticket to it.
+- **Can't write the test yet? The design isn't settled.** Settle it before any code.
 
 ## Test tiers
 
@@ -27,7 +23,7 @@ Four tiers, each a step up. A lower tier proves the parts; a higher one proves t
 | 3 Sim | the whole system holds up on sim adapters, through faults and recorded or generated data | saved cases every PR, long runs before every release |
 | 4 Agent fuzzing | the system survives someone trying to break it | before every release |
 
-1. **Unit.** No I/O. Tests sit in the same file under `#[cfg(test)] mod tests`, table-driven where the cases are data (codec round-trips).
+1. **Unit.** In memory, with a sim value at every seam. Tests sit in the same file under `#[cfg(test)] mod tests`, table-driven where the cases are data (codec round-trips).
 
 2. **Integration.** Run the compiled release artifact - you test what you ship. This tier is also the drift check: here's where a sim adapter that no longer matches the real system shows.
 
@@ -37,7 +33,7 @@ Four tiers, each a step up. A lower tier proves the parts; a higher one proves t
    - **Scripted scenarios stop at the first divergence** and report expected, then actual.
 
 4. **Agent fuzzing.** An agent with CLI or program access to everything tries to break it, unscripted.
-   - **It goes in through the seams.** Every input a unit reads is named, so the agent can mutate it.
+   - **It goes in through the seams.** Every input a unit reads is named, so the agent can mutate it. A test fails when a new outbound call isn't registered as a fuzzable input.
    - **A panic is a finding; a returned error isn't.**
    - **Every real failure becomes a saved case** in the lowest tier that reproduces it, so nothing gets found twice.
 
@@ -63,7 +59,7 @@ orders health --json
 
 ### Every test
 
-- **A fresh fixture per test.** No shared state, no ordering between tests.
+- **A fresh fixture per test,** so each test runs alone, in any order.
 
 - **Tests go through the public API.** They build requests and read state with the functions callers use, so that API gets tested for free.
 
@@ -71,7 +67,7 @@ orders health --json
 
 - **Names say flow and outcome:** `test_cancel_order`, `test_cancel_shipped_order_error_still_shipped`.
 
-- **A failure test asserts the exact error and the unchanged state.** `is_err()` passes on the wrong failure too. Keep the harness error typed so the code survives to the assert:
+- **A failure test asserts the exact error and the unchanged state.** `is_err()` passes on the wrong failure too. Keep the harness error typed so the error code survives to the assert:
 
 ```rust
 let cancel_result = cancel_order(&mut fixture, order_id);
@@ -85,7 +81,7 @@ assert_eq!(stock_on_hand(&fixture, item_id)?, stock_before - quantity_ordered);
 
 ## Stack
 
-**Supply chain first.** Every package is someone else's code on our machines, and an attack rides in on an ordinary update. So: core technology, as few packages as possible, every version pinned.
+**Supply chain first.** Every package is someone else's code on our machines, and an attack rides in on an ordinary update. So: core technology, with every package held to AFCAP below.
 
 - **Rust whenever it can do the job.** All compiled code is Rust - one toolchain, one dependency tree to audit.
 
@@ -107,7 +103,7 @@ tokio = { workspace = true }
 
 - **Hand-roll when a few lines do the job.** We write our own fixed-point types and zero-copy loaders in place of a decimal crate or `bytemuck`.
 
-- **Take the crate when hand-rolling is riskier** - crypto, TLS, parsing untrusted input - and it's well audited. When in doubt, ask.
+- **Take the crate when hand-rolling is riskier** - crypto, TLS, parsing untrusted input - and it's well audited. When in doubt, ask - a new dependency is a supply-chain call, a system decision worth stopping a ticket for.
 
 - **Pin every dependency to an exact version:** `"=1.0.100"` in Cargo, `"1.98.4"` in `package.json`, `==2.32.3` for pip. An update is then a reviewed diff.
   - That covers CI tools (`cargo-sort`, `cargo-nextest`, installer scripts) and the toolchain (`rust-toolchain.toml`).
@@ -166,8 +162,6 @@ pub trait Http: Send + Sync {
 - **Recordings are write-once.** Open with `create_new`; a refresh is a new file. Record only finalized data.
 
 - **A guard scrubs every recording** on write and on read: no keys, no real addresses or emails, and a size cap. Only scrubbed recordings get committed.
-
-**The seams are where tiers 3 and 4 get in.** Sim swaps an adapter at each one; agent fuzzing feeds hostile input through each one. A test fails when a new outbound call isn't registered as a fuzzable input.
 
 ## Constants
 
@@ -237,7 +231,7 @@ pub fn check(
 ) -> Result<&Order, OrderError>
 ```
 
-- **Checks before effects.** A `// ----------------------- CHECKS -----------------------` banner opens the checks, and the first write, send or delete comes after the last one.
+- **Checks before effects.** The checks open under their section banner (see Comments), and the first write, send or delete comes after the last one.
 
 - **Re-derive everything the caller hands you.** Recompute an ID, owner, price or total from what you trust, and compare.
 
@@ -309,7 +303,7 @@ Every service logs the same way, so one query reads them all.
 
 ## Comments and docstrings
 
-AGENTS.md owns the docstring rule; `~/context/harness/guides/voice.md` owns comment shape and tone. This is what to document, and where.
+Step 3 of `~/context/harness/skills/cleanup-comments/SKILL.md` owns the docstring rule; `~/context/harness/guides/voice.md` owns comment shape and tone. This is what to document, and where.
 
 - **Every struct field gets a `///`:** what it is, then the cost or reason. `/// How many decimals the currency has - we could just look this up, but it's nice to have around for frontend calculations at the cost of a byte`.
 
