@@ -1,13 +1,13 @@
 #!/bin/bash
 # Starts a chat for anything that isn't a ticket - research, questions, cleanup.
-# It asks what we're talking about, a quick model names a folder under $PLAYGROUND_FOLDER,
-# your answer goes in its README.md, and the agent starts there, already working on it.
+# It asks what we're talking about, a quick model names a folder under $WORKSPACE_FOLDER/chats,
+# and once you press Enter your answer goes in its README.md and the agent starts there, already working on it.
 set -euo pipefail
 
 source "$(dirname "$0")/macro-helpers.sh"
 reopen_in_terminal_unless_interactive "$0"
 load_agent_config
-: "${PLAYGROUND_FOLDER:?set PLAYGROUND_FOLDER in ~/context/machine.env}"
+chats_folder="$WORKSPACE_FOLDER/chats"
 
 printf 'What are we talking about? '
 read -r description
@@ -21,9 +21,10 @@ Description: $description" | head -n 1)")
 fi
 [ -n "$chat_name" ] || chat_name=$(date +%Y-%m-%d-%H%M)
 
-mkdir -p "$PLAYGROUND_FOLDER"
-chat_name=$(next_free_name "$PLAYGROUND_FOLDER" "$chat_name")
-chat_folder="$PLAYGROUND_FOLDER/$chat_name"
+chat_name=$(next_free_name "$chats_folder" "$chat_name")
+chat_folder="$chats_folder/$chat_name"
+wait_for_enter_to_start "Make $chat_folder and start the agent there"
+
 mkdir -p "$chat_folder"
 printf '# %s\n\n%s\n' "$chat_name" "$description" >"$chat_folder/README.md"
 

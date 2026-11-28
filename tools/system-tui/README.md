@@ -29,13 +29,13 @@ Beyond those three crates, everything goes through the standard library or a she
 
 ## Machine settings
 
-The values that differ per machine come from `~/context/machine.env`, which INSTALL.md writes. Read it once at start-up. The file is bash, so take only lines of the form `NAME="value"`, strip the quotes, and skip every other line. A missing file or key falls back to the default.
+The values that differ per machine come from `~/context/machine.env`, which INSTALL.md writes. Read it once at start-up. The file is bash, so take only lines of the form `NAME="value"` or `NAME='value'`, strip the quotes, and skip every other line. A missing file or key falls back to the default.
 
 | Key | What it holds | Default |
 |---|---|---|
 | `SESSION_LOGS_GLOB` | Where the agent's session logs live, relative to `$HOME` | empty |
 | `AI_PROCESS_KEYWORDS` | Space-separated process names of the agents and AI apps on the machine | empty |
-| `PROJECT_ROOT` | Where the code lives, relative to `$HOME` | `code` |
+| `PROJECT_ROOT` | Where the code lives, relative to `$HOME` - the install wizard asks | `code` |
 
 ## Layout
 
@@ -146,7 +146,7 @@ Unit tests cover every parser and formatter:
 - The bounce: positions and period (14 frames).
 - The project walk on a temp tree: projects found, their insides not.
 - The usage row: 6 fields parse; 3 fields or blanks are rejected.
-- The machine settings: quoted lines read, arrays and comments skipped, missing keys default.
+- The machine settings: double- and single-quoted lines read, arrays and comments skipped, missing keys default.
 - Session rows: short rows and unparseable numbers dropped.
 - The duration and token formats.
 

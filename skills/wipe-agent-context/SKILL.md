@@ -23,7 +23,7 @@ Every path on the list holds to these. A path that breaks one comes off the list
 
   That's what lets the restore command put everything back where it was.
 
-- **`~/context/backups` survives.** Every path sits outside it. The one exception is `~/context` itself, which is wiped around it.
+- **`~/context/backups` and `~/context/machine.env` survive** - the backups, and the install wizard's answers that the rest of INSTALL.md reads. Every path sits outside them. The one exception is `~/context` itself, which is wiped around them.
 
 - **The smallest folder that's only agent context.** Take `~/.config/<tool>`, never `~/.config`. A folder that also holds the human's other things stays off the list.
 
@@ -81,16 +81,16 @@ Done when zip exits 0, `unzip -tq` says `No errors detected`, nothing prints `MI
 
 ## 3. Wipe (human)
 
-Ask the human, in plain words: "Delete everything listed above? `~/context/backups` stays, and your own home waits until you quit me."
+Ask the human, in plain words: "Delete everything listed above? `~/context/backups` and `~/context/machine.env` stay, and your own home waits until you quit me."
 
 Go on only on a clear yes. Anything else stops here, and the backup stays.
 
-On a yes, hold every path to the Rules once more, then delete every path but your own home. `~/context` goes around its backups:
+On a yes, hold every path to the Rules once more, then delete every path but your own home. `~/context` goes around its backups and `machine.env`:
 
     for wipe_path in "${paths[@]}"; do
       case "$wipe_path" in
         <your own home's paths, as "$HOME/..." joined with |>) ;;
-        "$HOME/context") find "$wipe_path" -mindepth 1 -maxdepth 1 ! -name backups -exec rm -rf {} + ;;
+        "$HOME/context") find "$wipe_path" -mindepth 1 -maxdepth 1 ! -name backups ! -name machine.env -exec rm -rf {} + ;;
         *) rm -rf "$wipe_path" ;;
       esac
     done
@@ -101,7 +101,7 @@ If the old `~/context` held this machine's data, offer it back - the human picks
 
 On Linux: `cd ~ && unzip <backup_zip> 'context/credentials/*' 'context/repos/*'`.
 
-Done when `ls -d "${paths[@]}"` finds nothing but `~/context` and your own home, and `ls ~/context` shows `backups/` (plus anything restored).
+Done when `ls -d "${paths[@]}"` finds nothing but `~/context` and your own home, and `ls ~/context` shows `backups/` and `machine.env` (plus anything restored).
 
 ## 4. Your own home (human)
 

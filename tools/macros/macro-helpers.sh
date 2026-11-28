@@ -14,10 +14,17 @@ load_agent_config() {
         exit 1
     fi
     source "$MACHINE_SETTINGS_FILE"
-    if [ -z "${AGENT_COMMAND[*]:-}" ] || [ -z "${QUICK_MODEL_COMMAND[*]:-}" ]; then
-        echo "macros: $MACHINE_SETTINGS_FILE needs AGENT_COMMAND and QUICK_MODEL_COMMAND set" >&2
+    if [ -z "${AGENT_COMMAND[*]:-}" ] || [ -z "${QUICK_MODEL_COMMAND[*]:-}" ] || [ -z "${WORKSPACE_FOLDER:-}" ]; then
+        echo "macros: $MACHINE_SETTINGS_FILE needs AGENT_COMMAND, QUICK_MODEL_COMMAND and WORKSPACE_FOLDER set" >&2
         exit 1
     fi
+}
+
+# Says what the macro is about to do and waits for Enter - call it after the last question, before anything is made
+# It reads a whole line, so dictated text sits there until you press Enter, and Ctrl-C here leaves nothing behind
+wait_for_enter_to_start() {
+    printf '%s - Enter to start, Ctrl-C to cancel ' "$1"
+    read -r _
 }
 
 # Starts the interactive agent in the current folder and replaces the macro with it

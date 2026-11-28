@@ -4,7 +4,9 @@ This lays down `~/context/` from a fresh clone, then wires in the harness you're
 
 **An agent runs this.** Go top to bottom, and run each step's check before moving on.
 
-**(human)** marks a hand-over: the wipe's y/N, commands typed inside a harness, logging in, binding keys, and anything only the human knows.
+**Every question for the human comes first,** in the install wizard at step 0. Later steps read its answers from `~/context/machine.env` and never ask again.
+
+**(human)** marks a hand-over the human does themselves: the wizard, the wipe's final yes, commands typed inside a harness, logging in, trusting hooks and binding keys.
 
 Harnesses move their paths, commands and file names all the time, so this file doesn't spell them out. Step 2 has you work them out for your own harness.
 
@@ -20,20 +22,24 @@ When it's done, the machine looks like this:
 ├── audits/         one markdown audit log per project, from the daily audit
 ├── cache/          the statusline's usage cache, usage.txt
 ├── harnesses.md    what step 2 found, for each harness on this machine
-└── machine.env     this machine's settings - which agent the macros run, what the dashboard watches
+└── machine.env     this machine's settings - the wizard's answers, which agent the macros run, what the dashboard watches
 ```
 
-Only `harness/` is git. The rest belongs to this machine and stays out of the repo.
+Only `harness/` is git. The rest belongs to this machine and stays out of the repo. So does the workspace folder, where the macros make tickets and chats - it sits wherever the wizard's `WORKSPACE_FOLDER` says.
 
-## 0. Clone, and optionally wipe
+## 0. Clone, ask, and optionally wipe
 
     git clone https://github.com/constdecimals9/const-decimals-harness.git /tmp/harness-install
 
-Ask the human whether to wipe every agent's old context first **(human)**.
+**The wizard (human).** Hand the human this line to run in a plain terminal - it blocks on their answers, so it can't run inside your session:
 
-On a yes, read `/tmp/harness-install/skills/wipe-agent-context/SKILL.md` and run it from that clone - skills aren't installed yet. It ends with the human quitting you, deleting your own home, and picking this file back up at step 1 **(human)**.
+    bash /tmp/harness-install/tools/install-wizard/install-wizard.sh
 
-Check: `ls ~/context` shows only `backups/` (plus `credentials/` and `repos/` if the skill restored them), or nothing if the human skipped the wipe.
+It asks every question the install needs, one at a time, then saves the answers to `~/context/machine.env`. Its README says what each key holds. Wait until the human says it's done, then run the Check in `/tmp/harness-install/tools/install-wizard/README.md`. A later step that finds its answer missing has the human re-run the wizard.
+
+**The wipe.** When `WIPE_OLD_CONTEXT` is `yes`, read `/tmp/harness-install/skills/wipe-agent-context/SKILL.md` and run it from that clone - skills aren't installed yet. It ends with the human quitting you, deleting your own home, and picking this file back up at step 1 **(human)**.
+
+Check: the wizard's Check passes. After a wipe, `ls ~/context` shows only `backups/` and `machine.env` (plus `credentials/` and `repos/` if the skill restored them).
 
 ## 1. Lay down ~/context
 
@@ -44,7 +50,7 @@ If `~/context/harness` already exists, run `git -C ~/context/harness pull` in pl
     cp -n harness/templates/credentials/README.md credentials/README.md
     cp -n harness/templates/credentials/boxes/connection-guide.md credentials/boxes/connection-guide.md
 
-Check: `git -C ~/context/harness status` is clean, and `ls ~/context` shows `audits backups cache credentials harness repos secret-access`.
+Check: `git -C ~/context/harness status` is clean, and `ls ~/context` shows `audits backups cache credentials harness machine.env repos secret-access`.
 
 ## 2. Know your harness
 
@@ -90,7 +96,7 @@ Write the facts into `~/context/harnesses.md`, under a heading with your harness
 
 Check: every fact above has a value (or "none") and a source in `~/context/harnesses.md`. Show the section to the human **(human)**.
 
-**More than one harness?** Finish the install here, then open each other harness in `~/context/harness` and have it run steps 2, 3 and 4, and the statusline item of step 6.
+**More than one harness?** `HARNESSES` in `~/context/machine.env` lists them. Finish the install here, then open each other harness in `~/context/harness` and have it run steps 2, 3 and 4, and the statusline item of step 6.
 
 ## 3. Harness wiring
 
@@ -105,7 +111,7 @@ With `rules_file` and `skills_folder` set from `~/context/harnesses.md`, that's:
 
 Wire it your own way if your harness wants something else - the check is what counts.
 
-**Second rules files:** show the human any you found in step 2 **(human)**. One left in place loads a second rule set beside ours, so delete it on a yes.
+**Second rules files:** one left in place loads a second rule set beside ours. When `DELETE_SECOND_RULES_FILES` is `yes`, delete any you found in step 2. Either way, tell the human which you found and what you did.
 
 **Secret paths:** if your harness can deny reads of a path, deny the machine's secret paths - cloud credentials (`~/.aws/`), SSH keys (`~/.ssh/`), `.env` files, and every key file `~/context/credentials/README.md` names. It's a backstop to Never see a key in `~/context/harness/rules/AGENTS.md`, not a wall - a shell command can still read them.
 
@@ -145,9 +151,9 @@ Check: `tdd`, `wayfinder` and `ponytail-review` exist in a fresh session, spelle
 
 ## 5. Machine settings
 
-Ask the human which harness the macros start and the dashboard watches - one per machine **(human)**. If it's not yours, have that harness run this step.
+`MACROS_HARNESS` in `~/context/machine.env` names the harness the macros start and the dashboard watches - one per machine. If it's not yours, have that harness run this step.
 
-Write `~/context/machine.env` from that harness's facts in `~/context/harnesses.md`:
+Add these lines to `~/context/machine.env`, below the wizard's answers, from that harness's facts in `~/context/harnesses.md`:
 
 ```bash
 AGENT_COMMAND=(<agent command>)
@@ -156,22 +162,19 @@ AGENT_CHAT_FLAGS=(<flags for the strongest model at medium effort>)
 QUICK_MODEL_COMMAND=(<quick answer command>)
 SESSION_LOGS_GLOB="<session logs glob, or empty>"
 AI_PROCESS_KEYWORDS="<process names>"
-PROJECT_ROOT="code"
-TICKETS_FOLDER="$HOME/tickets"
-PLAYGROUND_FOLDER="$HOME/playground"
 ```
-
-Then, with the human:
-
-- **`PROJECT_ROOT`:** where they keep code, relative to `~`. Ask; default `code`.
-
-- **`TICKETS_FOLDER` and `PLAYGROUND_FOLDER`:** where the macros make tickets and chats. Ask; defaults as shown.
 
 - **`AI_PROCESS_KEYWORDS`:** append the process names of any other AI apps on the machine, from `chatgpt copilot cursor perplexity codeium tabnine aider`.
 
-The file is bash: the macros source it, and the dashboard reads its `NAME="value"` lines. Each key is explained in `~/context/harness/tools/macros/README.md` and `~/context/harness/tools/system-tui/README.md`.
+- **Old lines:** keep the wizard's keys and these, and delete every other line - it's left from an older install.
 
-Check: `bash -n ~/context/machine.env` passes, and `bash -c 'source ~/context/machine.env && "${QUICK_MODEL_COMMAND[@]}" "say hi"'` prints an answer.
+The file is bash: the macros source it, and the dashboard reads its quoted `NAME=value` lines. Each key is explained in `~/context/harness/tools/install-wizard/README.md`, `~/context/harness/tools/macros/README.md` and `~/context/harness/tools/system-tui/README.md`.
+
+Then make the workspace folder:
+
+    source ~/context/machine.env && mkdir -p "$WORKSPACE_FOLDER/tickets" "$WORKSPACE_FOLDER/chats"
+
+Check: `bash -n ~/context/machine.env` passes, `bash -c 'source ~/context/machine.env && "${QUICK_MODEL_COMMAND[@]}" "say hi"'` prints an answer, and `bash -c 'source ~/context/machine.env && ls "$WORKSPACE_FOLDER"'` shows `chats tickets`.
 
 ## 6. Tools
 
@@ -179,7 +182,7 @@ Check: `bash -n ~/context/machine.env` passes, and `bash -c 'source ~/context/ma
 
 - **Statusline:** only if your harness runs a command for its status line. Build `statusline.py` in your harness's global home from `~/context/harness/tools/statusline/README.md`, and `chmod +x` it.
   - Fill its `FIELDS` map from the JSON your harness pipes in. Thin docs? Point the status line at `/bin/sh -c 'cat > ~/context/cache/statusline-sample.json'`, open a session, and read the real thing.
-  - If a status line is already set, ask the human before replacing it **(human)**.
+  - If a status line is already set, replace it only when `REPLACE_STATUS_LINE` is `yes`.
   - Wire it by its absolute path - `~` isn't expanded everywhere - rerunning as often as Input in its README asks.
   - Delete the sample file once it's wired.
 
@@ -191,28 +194,28 @@ Check: a new shell has `ghs`, `caffeine` opens the dashboard, the statusline sho
 
 ## 7. Make it yours
 
-Every file a person makes their own holds a spot ready to fill: a heading, an empty table, or a commented line with `<placeholders>`. Walk this list with the human, one item at a time **(human)**. A skipped item keeps its default.
+Every file a person makes their own holds a spot ready to fill: a heading, an empty table, or a commented line with `<placeholders>`. Fill each from the wizard's answers in `~/context/machine.env`. Credentials is the one item you work through with the human.
 
-- **Branch handle:** the `<username>` in the Git rules of `rules/AGENTS.md`. Agents derive it from the GitHub login - confirm it with the human.
+- **Branch handle:** write `BRANCH_HANDLE` over the `<username>` in the Git rules of `rules/AGENTS.md`, then re-copy the rules as in Harness wiring.
 
-- **Voice:** add samples under **Your voice** in `~/context/harness/guides/voice.md`, or keep the default voice.
+- **Voice:** when `VOICE_SAMPLES` points at samples, read them and add them under **Your voice** in `~/context/harness/guides/voice.md`. `default` keeps the default voice.
 
-- **Credentials:** fill the empty tables and sections in `~/context/credentials/README.md` and `~/context/credentials/boxes/connection-guide.md` - one row per box, account, database, RPC, API key and fund-moving key.
+- **Credentials (human):** fill the empty tables and sections in `~/context/credentials/README.md` and `~/context/credentials/boxes/connection-guide.md` - one row per box, account, database, RPC, API key and fund-moving key.
   - **Columns:** the top of the credentials README says what each holds.
   - **Tunnels:** note a database reachable only through a tunnel, and name the box.
   - **Commands:** run each one read-only before it goes in the connection guide.
 
 - **Secret access scripts:** the first time an agent needs a key, it writes a scoped script into `~/context/secret-access/`, by `~/context/harness/tools/secret-access/README.md`.
 
-- **Reference repos:** clone the repos you read often into `~/context/repos/`.
+- **Reference repos:** clone each URL in `REFERENCE_REPOS` into `~/context/repos/`. `none` skips it.
 
-- **Aliases:** the ones in `aliases.zsh` are suggestions - keep `caffeine`, which opens the system dashboard, and drop any others.
+- **Aliases:** the ones in `aliases.zsh` are suggestions. Delete each one `DROP_ALIASES` names, with its comment line.
   - Shared ones go under `YOUR ALIASES` in `~/context/harness/tools/aliases/aliases.zsh`.
   - Machine-only ones (box names, local paths) go in `~/.zshrc`, below the `source` line.
   - Each is one line, with a comment above saying what it does.
   - An alias wraps a command that already exists. Logic goes in a function, or a script in its own `tools/` folder once it outgrows a few lines.
 
-- **Ticket template:** anything every ticket should start with goes in `Template/` inside the tickets folder - its rules file and `.gitignore`.
+- **Ticket template:** anything every ticket should start with goes in `$WORKSPACE_FOLDER/tickets/Template/` - its rules file and `.gitignore`.
 
 Check: `grep -rn '<[a-z][a-z /-]*>' ~/context/credentials` finds nothing.
 
@@ -250,7 +253,7 @@ Check: `diff ~/context/harness/rules/AGENTS.md <each global rules file>` prints 
 
 ## Uninstall
 
-Undo the install in reverse, for each harness in `~/context/harnesses.md` - it says where each piece went. Leave `~/context/`'s data (credentials, backups, audits, `machine.env`) alone unless the human asks.
+Undo the install in reverse, for each harness in `~/context/harnesses.md` - it says where each piece went. Leave `~/context/`'s data (credentials, backups, audits, `machine.env`) and the workspace folder alone unless the human asks.
 
 1. **Tools:** follow Uninstall in the README of each tool step 6 set up, in reverse - macros, system dashboard, statusline, aliases.
 2. **Skill packs:** remove each with your harness's plugin mechanism, or delete its clone in `packs/` and its skill links. Then run any cleanup the pack's Read first in `extensions.md` names.

@@ -8,6 +8,10 @@ ghs() { gh auth switch --user "$1"; }
 # The system dashboard (tools/system-tui) - it keeps the machine awake while it's open
 alias caffeine='system-tui'
 
+# Start a chat or a ticket from a terminal - the same scripts the macro keys run (tools/macros)
+alias new-chat='~/context/harness/tools/macros/new-chat.sh'
+alias new-ticket='~/context/harness/tools/macros/new-ticket.sh'
+
 # ----------------------- YOUR ALIASES -----------------------
 # <what it does>
 # alias <name>='<command>'

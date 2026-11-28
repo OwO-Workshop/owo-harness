@@ -1,5 +1,5 @@
 #!/bin/bash
-# Make a ticket: asks what we're working on, then opens the agent in that ticket's workspace, already briefed.
+# Make a ticket: asks what we're working on, then, once you press Enter, opens the agent in that ticket's workspace, already briefed.
 # An answer that names an existing ticket reopens it. Anything else gets a new workspace from Template/,
 # the request in plan.md, and working clones of the repos it needs from ~/context/repos.
 set -euo pipefail
@@ -11,21 +11,19 @@ source "$(dirname "$0")/macro-helpers.sh"
 reopen_in_terminal_unless_interactive "$0"
 load_agent_config
 # Where the ticket workspaces live, Template/ included
-: "${TICKETS_FOLDER:?set TICKETS_FOLDER in ~/context/machine.env}"
+tickets_folder="$WORKSPACE_FOLDER/tickets"
 
 # Reopens an old ticket, with the agent briefed on where we left off
 open_ticket() {
     local ticket_name="$1"
-    echo "opening: $ticket_name"
-    cd "$TICKETS_FOLDER/$ticket_name"
+    wait_for_enter_to_start "Reopen $tickets_folder/$ticket_name and start the agent there"
+    cd "$tickets_folder/$ticket_name"
     start_agent "$ticket_name" "We're back on this ticket. Read plan.md and look at what's here: .scratch/, docs/, git log, and the repos in context/ with their branches. In 5 to 10 lines total: what the ticket is, where we left off, then ask me what we want to do. Read only until I answer."
 }
 
 lowercase() {
     printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
 }
-
-mkdir -p "$TICKETS_FOLDER"
 
 request=""
 while [ -z "$request" ]; do
@@ -35,7 +33,7 @@ done
 
 # Lists every existing ticket with the start of its plan. A request that matches a ticket's name, any case, opens it
 existing_tickets=""
-for ticket_folder in "$TICKETS_FOLDER"/*/; do
+for ticket_folder in "$tickets_folder"/*/; do
     [ -d "$ticket_folder" ] || continue
     ticket_name=$(basename "$ticket_folder")
     [ "$ticket_name" = Template ] && continue
@@ -72,7 +70,7 @@ first_line=$(printf '%s\n' "$answer" | sed -n 1p)
 case "$first_line" in
 "OPEN "*)
     old_ticket=$(folder_safe_name "${first_line#OPEN }")
-    if [ -n "$old_ticket" ] && [ "$old_ticket" != Template ] && [ -d "$TICKETS_FOLDER/$old_ticket" ]; then
+    if [ -n "$old_ticket" ] && [ "$old_ticket" != Template ] && [ -d "$tickets_folder/$old_ticket" ]; then
         open_ticket "$old_ticket"
     fi
     # No such ticket after all, so it's a new one
@@ -87,8 +85,8 @@ case "$request" in
 esac
 [ -n "$ticket_name" ] || ticket_name=$(folder_safe_name "$request")
 [ -n "$ticket_name" ] || ticket_name=Ticket
-ticket_name=$(next_free_name "$TICKETS_FOLDER" "$ticket_name")
-ticket_folder="$TICKETS_FOLDER/$ticket_name"
+ticket_name=$(next_free_name "$tickets_folder" "$ticket_name")
+ticket_folder="$tickets_folder/$ticket_name"
 
 # Keeps only repos that really are in the reference folder - the model's line is stripped first, so no glob character survives
 needed_repos=""
@@ -98,11 +96,11 @@ for repo_name in $(printf '%s\n' "$answer" | sed -n 2p | tr ',:' '  ' | tr -cd '
         needed_repos="$needed_repos $repo_name"
     fi
 done
-echo "ticket: $ticket_name"
-echo "repos: ${needed_repos:- none}"
+wait_for_enter_to_start "Make $ticket_folder with repos:${needed_repos:- none} and start the agent there"
 
-if [ -d "$TICKETS_FOLDER/Template" ]; then
-    cp -R "$TICKETS_FOLDER/Template" "$ticket_folder"
+mkdir -p "$tickets_folder"
+if [ -d "$tickets_folder/Template" ]; then
+    cp -R "$tickets_folder/Template" "$ticket_folder"
 else
     mkdir -p "$ticket_folder"
 fi
