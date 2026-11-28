@@ -199,7 +199,7 @@ finish() {
 # ──────────────────────────────────────────────────────────────────────────
 
 
-# Every answer this wizard saves, in the order it asks - tools/install-wizard/README.md says what each holds
+# Every answer this wizard saves, in the order it asks - the Answers table in tools/install-wizard/README.md is the question list, so change both together
 ANSWER_KEYS=(WIPE_OLD_CONTEXT HARNESSES MACROS_HARNESS WORKSPACE_FOLDER PROJECT_ROOT BRANCH_HANDLE
   VOICE_SAMPLES REFERENCE_REPOS DROP_ALIASES DELETE_SECOND_RULES_FILES REPLACE_STATUS_LINE)
 
@@ -302,7 +302,7 @@ stage "Aliases"
 say "The suggested shell aliases, each explained in"
 say "~/context/harness/tools/aliases/aliases.zsh:"
 say "$({ grep -oE '^(alias [A-Za-z0-9_-]+|[A-Za-z0-9_-]+\(\))' "$aliases_file" 2>/dev/null || true; } | sed -e 's/^alias //' -e 's/()$//' | tr '\n' ' ')"
-ask_or_default DROP_ALIASES "Any to drop, space-separated, or none:" "none"
+ask_or_default DROP_ALIASES "Any to turn off, space-separated, or none:" "none"
 
 stage "Second rules files"
 say "Some harnesses load a second global rules file beside the one this install"

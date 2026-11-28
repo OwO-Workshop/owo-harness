@@ -1,10 +1,38 @@
 # Install wizard
 
-`install-wizard.sh` asks the human every question `~/context/harness/INSTALL.md` needs, one at a time, and saves the answers to `~/context/machine.env`. INSTALL.md step 0 hands it over; every later step reads the answers from the file.
+The install wizard is every question `~/context/harness/INSTALL.md` needs from the human, saved to `~/context/machine.env`. At INSTALL.md step 0 the agent asks them in the conversation; every later step reads the answers from the file.
 
-Every answer is a whole line that waits for Enter, so dictated text sits there until the human sends it. Nothing is written until the last screen, so Ctrl-C leaves `machine.env` as it was.
+`install-wizard.sh` asks the same questions in a terminal, for a human who'd rather answer there, or an install with no agent session. It writes the same file. Change the Answers table and the script together.
 
-## Run
+## Answers
+
+Ask in this order. Paths are relative to the clone, which sits at `/tmp/harness-install` during the install.
+
+| Key | Question | What it holds | Default |
+|---|---|---|---|
+| `WIPE_OLD_CONTEXT` | Wipe every agent's old context on this machine before the install? It's zipped to `~/context/backups/` first, and you get one last yes before anything's deleted. | `yes` or `no` | `no`, every run - never the saved answer |
+| `HARNESSES` | Which agent CLIs do you run on this machine? Give the command that starts each. | Commands, space-separated | none - ask until answered |
+| `MACROS_HARNESS` | Which one should the new-ticket and new-chat macros start, and the system dashboard watch? | One of `HARNESSES` | the first in `HARNESSES` |
+| `WORKSPACE_FOLDER` | Where should the workspace folder go? Ticket workspaces go in its `tickets/`, every other chat in its `chats/`. | An absolute path: expand `~`, put a relative path under `$HOME`, drop a trailing `/` | `~/Documents/workspace` |
+| `PROJECT_ROOT` | Where do you keep your code? The system dashboard sizes the projects in it. | A path relative to `$HOME`, with no leading `~/` or trailing `/` | `code` |
+| `BRANCH_HANDLE` | What should every branch an agent makes for you start with? A short form of your GitHub login, like `jd` for `janedoe`. | The handle | none - ask until answered |
+| `VOICE_SAMPLES` | Agents write comments, docs and messages in your voice. Point me at samples of your writing - a file, folder or URL - or keep the default voice. | A path or URL, or `default` | `default` |
+| `REFERENCE_REPOS` | Which repos should agents keep read-only clones of, for context? New tickets make their working clones from them too. | Clone URLs, space-separated, or `none` | `none` |
+| `DROP_ALIASES` | Any of the suggested shell aliases to turn off? | Names from `tools/aliases/aliases.zsh` - list them for the human - space-separated, or `none` | `none` |
+| `DELETE_SECOND_RULES_FILES` | Some harnesses load a second global rules file beside the one this install writes, and two rule sets can disagree. Delete any the install finds? | `yes` or `no` | `no` |
+| `REPLACE_STATUS_LINE` | Replace a status line a harness already has with the one in `tools/statusline/`? | `yes` or `no` | `no` |
+
+## Saving
+
+Nothing is saved until the human confirms the summary.
+
+1. Create the file if it's missing, readable only by its owner: `mkdir -p ~/context && (umask 077 && touch ~/context/machine.env)`. An existing file keeps its mode.
+2. Delete every line that starts with one of the keys above and `=`, and keep every other line.
+3. Append one `KEY='value'` line per key, in table order. A `'` inside a value is written `'\''`.
+
+Done when the Check passes.
+
+## Run the script
 
 In a plain terminal, from the clone it ships in:
 
@@ -12,23 +40,7 @@ In a plain terminal, from the clone it ships in:
 
 At install the clone is still at `/tmp/harness-install`, so the path starts there. Needs bash 3.2 or newer and runs in place.
 
-## Answers
-
-| Key | What it holds | Default |
-|---|---|---|
-| `WIPE_OLD_CONTEXT` | `yes` to wipe every agent's old context before the install | `no`, every run |
-| `HARNESSES` | The command that starts each harness on this machine, space-separated | none - asked until answered |
-| `MACROS_HARNESS` | The one of those the macros start and the system dashboard watches | the first in `HARNESSES` |
-| `WORKSPACE_FOLDER` | The workspace folder, as an absolute path: ticket workspaces in its `tickets/`, every other chat in its `chats/` | `~/Documents/workspace` |
-| `PROJECT_ROOT` | Where the code lives, relative to `$HOME` | `code` |
-| `BRANCH_HANDLE` | The short form of the GitHub login every branch starts with | none - asked until answered |
-| `VOICE_SAMPLES` | A file, folder or URL of the human's writing, or `default` for the default voice | `default` |
-| `REFERENCE_REPOS` | Clone URLs for `~/context/repos/`, space-separated, or `none` | `none` |
-| `DROP_ALIASES` | Names in `~/context/harness/tools/aliases/aliases.zsh` to delete, or `none` | `none` |
-| `DELETE_SECOND_RULES_FILES` | `yes` to delete any second global rules file a harness loads | `no` |
-| `REPLACE_STATUS_LINE` | `yes` to replace a status line a harness already has | `no` |
-
-Lines are `KEY='value'`. Re-running rewrites only these keys and keeps every other line.
+Every answer is a whole line that waits for Enter, so dictated text sits there until the human sends it. Nothing is written until the last screen, so Ctrl-C leaves `machine.env` as it was.
 
 ## Check
 

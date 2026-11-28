@@ -68,7 +68,7 @@ assert_eq!(stock_on_hand(&fixture, item_id)?, stock_before - quantity_ordered);
 
 ## Stack
 
-Supply chain first. Every package is someone else's code on our machines, and an attack rides in on an ordinary update. So: core technology, with every package held to AFCAP below.
+Supply chain first. Every package is someone else's code on our machines, and an attack rides in on an ordinary update. So: core technology, with as few packages as possible - see Dependencies below.
 
 - **Rust whenever it can do the job.** All compiled code is Rust - one toolchain, one dependency tree to audit.
 
@@ -76,9 +76,9 @@ Supply chain first. Every package is someone else's code on our machines, and an
 
 - **Websites are plain HTML, CSS and JS,** with no framework. The server behind them is Rust.
 
-## Dependencies - AFCAP
+## Dependencies - as few as possible
 
-**As Few Crates As Possible** - crates, npm and pip packages alike. A service crate shows the target:
+**Take as few packages as possible** - crates, npm and pip packages alike. A service crate shows the target:
 
 ```toml
 # Three crates: an async runtime, TLS and a hash - std and our own code do the rest

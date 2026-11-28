@@ -4,7 +4,7 @@ How anything written as the operator should sound: code comments, docs, PR bodie
 
 Which comments and docstrings to write lives in `~/context/harness/skills/cleanup-comments/SKILL.md`: the Keep list in step 1, and step 3.
 
-The defaults below come from https://constdecimalserrno.dev/ and its author's code. Anything under **Your voice** wins over them.
+The defaults below come from https://constdecimalserrno.dev/ and its author's code. `~/context/extensions/voice.md`, when it holds samples, wins over them.
 
 ## Code comments
 
@@ -37,7 +37,3 @@ What they do:
 4. Read the whole piece once more. Done when every line adds something and nothing is said twice.
 
 A line you can't parse, or one that disagrees with the code: make it true to the code, and flag it.
-
-## Your voice
-
-<your writing samples or voice rules>

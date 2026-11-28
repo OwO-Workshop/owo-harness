@@ -39,7 +39,7 @@ Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PAT
 
    Rename `$WORKSPACE_FOLDER/tickets/Template/AGENTS.md` to the name your harness reads as a repo's rules file - a fact from INSTALL.md's Know your harness step, kept in `~/context/harnesses.md`.
 
-   Start the agent in `$WORKSPACE_FOLDER/tickets/Template` and run `/mattpocock-skills:setup-matt-pocock-skills`, picking the local markdown tracker. Every ticket copies this tracker setup.
+   Run `/mattpocock-skills:setup-matt-pocock-skills` yourself, with `$WORKSPACE_FOLDER/tickets/Template` as the working folder, and pick the local markdown tracker. Every ticket copies this tracker setup.
 
    Done when `ls "$WORKSPACE_FOLDER/tickets/Template"` shows your rules file and `docs/agents/`.
 

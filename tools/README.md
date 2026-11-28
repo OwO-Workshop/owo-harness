@@ -6,7 +6,7 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 
 | Folder | What it is |
 |--------|------------|
-| `install-wizard/` | The install's questions for the human, asked one at a time and saved to `~/context/machine.env` |
+| `install-wizard/` | The install's questions for the human, saved to `~/context/machine.env`, and a script that asks them in a terminal |
 | `secret-access/` | The rules for scoped secret access scripts, which live in `~/context/secret-access/` |
 | `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` |
 | `macros/` | Key-bound macros: make a ticket, start a chat |
@@ -15,7 +15,7 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 
 ## Machine settings
 
-Tools read this machine's settings from `~/context/machine.env`. The install wizard writes the human's answers, and INSTALL.md's Machine settings step writes the harness facts. The settings cover which agent the macros run, the workspace folder they write to, and what the dashboard watches. `install-wizard/`, `macros/` and `system-tui/` explain each key.
+Tools read this machine's settings from `~/context/machine.env`. INSTALL.md step 0 writes the human's answers, and INSTALL.md's Machine settings step writes the harness facts. The settings cover which agent the macros run, the workspace folder they write to, and what the dashboard watches. `install-wizard/`, `macros/` and `system-tui/` explain each key.
 
 Keep machine-only values in that file, out of this repo.
 

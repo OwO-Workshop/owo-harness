@@ -15,7 +15,8 @@ These rules hold in every repo. A repo's own agent rules file or linter config w
 | Audit logs | `~/context/audits/` | you run or pick an audit |
 | Tools | `~/context/harness/tools/` | you need an alias, a macro, the statusline or the system TUI |
 | Install | `~/context/harness/INSTALL.md` | you set up, update or uninstall a machine, or set up a new repo |
-| Extensions | `~/context/harness/guides/extensions.md` | you add a harness, skill pack or workflow |
+| Extensions | `~/context/harness/guides/extensions.md` | you add a harness, skill pack, or extension of my own |
+| My extensions | `~/context/extensions/README.md` | you look for one of my own skills, workflows or hooks |
 
 `~/context/harness/` is a git clone - pull only. Everything else in `~/context/` belongs to this machine, outside git.
 

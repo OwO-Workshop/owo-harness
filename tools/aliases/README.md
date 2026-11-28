@@ -1,15 +1,15 @@
 # Aliases
 
-`~/.zshrc` sources `aliases.zsh` on every machine, so one edit to it changes them all.
+`~/.zshrc` sources `aliases.zsh` on every machine, so one edit to it changes them all. Then it sources `~/context/extensions/aliases.zsh`, so your own aliases, and `unalias` lines for shipped ones, win.
 
-Which aliases to keep, and where your own go, is in INSTALL.md's "Make it yours".
+Turning shipped aliases off is step 7 (Make it yours) of `~/context/harness/INSTALL.md`. Adding your own is Add your own in `~/context/harness/guides/extensions.md`.
 
 ## Install
 
-    grep -qxF 'source ~/context/harness/tools/aliases/aliases.zsh' ~/.zshrc || echo 'source ~/context/harness/tools/aliases/aliases.zsh' >> ~/.zshrc
+    for line in 'source ~/context/harness/tools/aliases/aliases.zsh' '[[ -f ~/context/extensions/aliases.zsh ]] && source ~/context/extensions/aliases.zsh'; do grep -qxF "$line" ~/.zshrc || echo "$line" >> ~/.zshrc; done
 
 Done when `type ghs` in a new shell prints a function.
 
 ## Uninstall
 
-Delete the `source ~/context/harness/tools/aliases/aliases.zsh` line from `~/.zshrc`. Done when `type ghs` in a new shell finds nothing.
+Delete both lines the install added to `~/.zshrc`. Done when `type ghs` in a new shell finds nothing.
