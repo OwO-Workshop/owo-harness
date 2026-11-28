@@ -105,7 +105,7 @@ Done when every finding has a suggested ticket, a drop reason, or an unresearche
 
 Merge suggested tickets that share a root cause - the same cause at the same `file:line`, not the same stack trace - and drop any an open issue already covers. Remove every worktree the run made.
 
-Hand the report back in four parts:
+Hand the report back as an artifact (RULE-46 in `~/context/harness/rules/AGENTS.md`), in four parts:
 
 1. **Headline:** seed, commit, tier, layout, and suggested tickets by rank.
 2. **Suggested tickets**, ranked: money, safety and leaks; then panics, hangs and lost data; then wrong answers and nondeterminism; then missing doors and contract breaks.

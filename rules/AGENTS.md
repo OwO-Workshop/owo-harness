@@ -76,6 +76,8 @@ Every rule in this harness carries an ID: `RULE-` here, `PROG-` in the programmi
 
 **RULE-22.** Log every run, daily or manual. Append a dated entry to that project's log: the date, the audit, daily or manual, the headline (distance to a clean slate, top findings) and what I chose to act on.
 
+**RULE-46.** Every audit's report is an artifact (RULE-45): the findings and suggestions, each with its evidence, so I have one thing to open, review and answer on. The log entry carries its link or path.
+
 **RULE-23.** Findings are suggestions. I pick which become tickets. The code stays as it is until a ticket changes it.
 
 ## Code

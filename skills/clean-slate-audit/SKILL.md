@@ -60,7 +60,7 @@ Done when every item from step 1 has one bucket and a piece of evidence you coul
 
 ## 3. Report
 
-Hand the report back in three parts:
+Hand the report back as an artifact (RULE-46 in `~/context/harness/rules/AGENTS.md`), in three parts:
 
 1. **Distance:** open issues, open PRs, and the oldest open item with its age.
 2. **Items:** one line each - `#N <title> - <bucket> - <evidence>`.
