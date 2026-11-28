@@ -45,7 +45,7 @@ A **clean slate** is a repo with no open PRs and no open issues. Work toward it 
 
 The audits:
 - `/clean-slate-audit` - how far the repo is from a clean slate, and the shortest way back.
-- `/mattpocock-skills:codebase-design` - where the architecture could be deeper or simpler.
+- `/mattpocock-skills:improve-codebase-architecture` - where the architecture could be deeper or simpler.
 - `/ponytail:ponytail-audit` - what's over-engineered and can go.
 
 `~/context/audits/` holds one markdown log per project - one per ticketing system (a GitHub repo, or a project with its own local tracker).

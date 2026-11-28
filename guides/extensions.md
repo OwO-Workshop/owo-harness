@@ -71,7 +71,7 @@ Engineering skills - grilling, tickets, TDD, code review, PRs, wayfinder maps.
 
 - **Called by:**
   - The Workflow in `rules/AGENTS.md`: `/mattpocock-skills:setup-matt-pocock-skills` (once per repo), `/mattpocock-skills:grill-with-docs`, `/wayfinder` and `/mattpocock-skills:to-tickets`.
-  - The clean slate audits in `rules/AGENTS.md`: `/mattpocock-skills:codebase-design`.
+  - The clean slate audits in `rules/AGENTS.md`: `/mattpocock-skills:improve-codebase-architecture`.
   - `/ticket-runbook`: `/mattpocock-skills:tdd`, `/mattpocock-skills:code-review` and `/mattpocock-skills:pr`.
 
 ### Ponytail
