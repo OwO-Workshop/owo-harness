@@ -11,14 +11,14 @@ For example:
 This is a spec, not a copy of the code. Build it as one executable file, `statusline.py`, following `~/context/harness/guides/programming.md`.
 
 - **Standard library only:** Python stdlib, so there's nothing to pin.
-- **Install:** the harness's section in `~/context/harness/INSTALL.md` says where the file goes, how the harness runs it, and its `FIELDS` map.
+- **Install:** step 6 of `~/context/harness/INSTALL.md` says where the file goes and how to wire it, from the status-line facts its Know your harness step found.
 - **Requirement:** the harness must run a command for its status line.
 
 ## Input
 
 The harness runs the script on every refresh and pipes one JSON object to stdin. The script reads only that object, prints one line and exits.
 
-Eight inputs feed the segments. A `FIELDS` dict at the top of the script maps each name to a dotted path in the JSON - the install fills it from the harness's section in INSTALL.md:
+Eight inputs feed the segments. A `FIELDS` dict at the top of the script maps each name to a dotted path in the JSON - the install fills it from the JSON the harness pipes in, found in INSTALL.md's Know your harness step:
 
 | Name | What it is |
 |---|---|
@@ -87,7 +87,7 @@ Every refresh with any plan-window input present also writes one row to `~/conte
 - Write a temp file beside the cache, then rename it over the old one, so a reader never sees half a row.
 - Skip a failed write silently - the cache is a side channel, and the line still prints.
 
-**Refresh:** the harness reruns the script about every 10 seconds, even while the session sits idle, so the countdowns and the cache stay current. Its section in INSTALL.md says how.
+**Refresh:** the harness reruns the script about every 10 seconds, even while the session sits idle, so the countdowns and the cache stay current. How it's set is a fact from INSTALL.md's Know your harness step.
 
 ## Check
 

@@ -4,9 +4,9 @@ An extension is anything from outside this harness that it takes on. Each kind h
 
 ## Kinds
 
-- **Harness** - an agent CLI that runs the work. It gets a section in `~/context/harness/INSTALL.md`, the one file that names harnesses.
+- **Harness** - an agent CLI that runs the work. It needs no entry: the Know your harness step of `~/context/harness/INSTALL.md` works out its specifics at install, and INSTALL.md's Examples table - the one place that names harnesses - can gain a column for it.
 
-- **Skill pack** - a set of skills someone else maintains. Its entry lives below. Its install, check, pin and uninstall lines live in each harness's section of INSTALL.md.
+- **Skill pack** - a set of skills someone else maintains. Its entry lives below. INSTALL.md's Skill packs step installs every pack the same way, with each harness's own plugin mechanism.
 
 - **Workflow** - a process built from skills, such as the Workflow in `rules/AGENTS.md`. It names the skills it runs, in order, and the packs they come from.
 
@@ -20,19 +20,6 @@ An extension is anything from outside this harness that it takes on. Each kind h
 4. **Called by** - which of our skills and Workflow steps call it.
 5. **Read first** - anything it runs or writes on the machine, if it does.
 
-**A harness section** in INSTALL.md has:
-
-- source and pinned version
-- install
-- rules and skills
-- skill packs - install, check, pin and uninstall for each pack below
-- statusline
-- `machine.env` values
-- dashboard values
-- check and uninstall
-
-**Unconfirmed facts:** where the docs can't confirm a fact, mark it **unconfirmed**, say how to check it (the CLI's `--help`, a test run), and leave the claim out.
-
 ## Supply-chain rules
 
 An extension is someone else's code running with our access. Before adding one:
@@ -45,7 +32,7 @@ An extension is someone else's code running with our access. Before adding one:
 
 - **Pin by default.** Write an exact version, tag or commit into the entry. `live` needs a written reason on the Version line.
 
-- **Freeze a live pack** with the pin line in each harness's section of INSTALL.md, then write the pinned ref and the date on the Version line.
+- **Freeze a live pack** with your harness's pin mechanism (INSTALL.md's Skill packs step), then write the pinned ref and the date on the Version line.
 
 - **Keys stay out.** An entry holds no keys or tokens. A key an extension needs goes through a scoped script in `~/context/secret-access/`.
 
@@ -53,13 +40,13 @@ An extension is someone else's code running with our access. Before adding one:
 
 ## Add an extension
 
-1. **Copy the closest entry** - a pack below, or a harness section in INSTALL.md - and rewrite every part of the shape. Done when no line still describes the old one.
-2. **Wire a pack into every harness** by adding its lines to each harness section in INSTALL.md.
+1. **Copy the closest entry** below and rewrite every part of the shape. Done when no line still describes the old one.
+2. **Add its check** to INSTALL.md's Skill packs step - a skill from it that a fresh session should list.
 3. **Install it on one machine,** top to bottom. Done when its checks pass.
 
 ## Skill packs
 
-Packs live outside `skills/` - each harness's own plugin or skill system owns them. Names below use the `pack:skill` spelling; INSTALL.md says how each harness calls a skill.
+Packs live outside `skills/` - each harness's own plugin or skill system owns them. Names below use the `pack:skill` spelling; each harness spells a skill its own way, found in INSTALL.md's Know your harness step.
 
 ### Matt Pocock's skills
 

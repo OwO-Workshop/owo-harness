@@ -8,9 +8,9 @@ disable-model-invocation: true
 
 Backs up every bit of old agent context on this machine to one zip, then wipes it, so INSTALL.md can lay the harness down on a bare machine.
 
-**INSTALL.md** sits two folders up from this skill: `<clone>/INSTALL.md`. Its harness table holds the paths - the **Wipe paths** row, plus the rules-file and skills-folder rows. Read every harness path from there.
+**INSTALL.md** sits two folders up from this skill: `<clone>/INSTALL.md`. Its Know your harness step lists the facts a harness has, and its **Examples** table holds what earlier installs found - the **Wipe folders** row, plus the rules-file and skills-folder rows. Treat every cell as a lead to verify, not the answer.
 
-**Your own home** is the Wipe paths cell for the harness you're running in. You're running out of it, so the human deletes it after you've quit (step 4). It's backed up with everything else.
+**Your own home** is the set of wipe folders for the harness you're running in. Work them out the way the Know your harness step says - your built-in knowledge, the harness's current docs and `--help` - and ask the human, or spin up a research subagent, for anything you can't settle. You're running out of it, so the human deletes it after you've quit (step 4). It's backed up with everything else.
 
 ## Rules
 
@@ -37,13 +37,13 @@ Hold every path to these before it goes on the list, and again before the wipe. 
 
 Ask the human to quit every other agent app and session first, so nothing writes to these folders mid-zip.
 
-Start the list with `~/context` and every path in INSTALL.md's Wipe paths row, for every harness - not just yours. Then look for anything else that's clearly agent context:
+Start the list with `~/context`, your own home, every path in the Examples table's Wipe folders row, and the wipe folders an earlier install wrote to `~/context/harnesses.md` - for every harness, not just yours. Then look for anything else that's clearly agent context:
 
-- **Rules files and skills folders** in your home's dot-folders. Fill in every file name from the table's rules-file rows:
+- **Rules files and skills folders** in your home's dot-folders. Fill in every rules file name you know - yours, and the ones in the Examples table and `~/context/harnesses.md`:
 
       find ~/.[!.]* -maxdepth 4 \( -name SKILL.md -o -name '<rules file name>' \) -not -path '*/node_modules/*' 2>/dev/null
 
-- **Folders named after an AI tool:** `ls -d ~/.* ~/.config/*`. Match against the harness names in the table and the app list in INSTALL.md step 3 (`AI_PROCESS_KEYWORDS`).
+- **Folders named after an AI tool:** `ls -d ~/.* ~/.config/*`. Match against the harness names in the Examples table and the app list in INSTALL.md's Machine settings step (`AI_PROCESS_KEYWORDS`).
 
 - **An old `~/context` layout:** a `~/context/.git`, or a `~/context` with no `harness/`, is an old clone of this repo. It's already on the list - say so, and note whether it holds `credentials/` or `repos/` (step 3 offers them back).
 

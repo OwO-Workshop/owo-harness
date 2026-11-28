@@ -23,7 +23,7 @@ A ticket's session is the Workflow's driver: plan with `/mattpocock-skills:grill
 
 Needs macOS, a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
 
-1. **Machine settings.** A hotkey runs a macro without your shell profile, so the macros source `~/context/machine.env` instead. INSTALL.md writes it with these keys:
+1. **Machine settings.** A hotkey runs a macro without your shell profile, so the macros source `~/context/machine.env` instead. INSTALL.md's Machine settings step writes it with these keys, from the facts its Know your harness step found:
 
    | Key | What it holds |
    |---|---|
@@ -42,7 +42,7 @@ Needs macOS, a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on y
 
        source ~/context/machine.env && mkdir -p "$TICKETS_FOLDER" && cp -R ~/context/harness/tools/macros/ticket-template "$TICKETS_FOLDER/Template"
 
-   Rename `$TICKETS_FOLDER/Template/AGENTS.md` to your harness's rules file - "A repo's rules file" in INSTALL.md's table.
+   Rename `$TICKETS_FOLDER/Template/AGENTS.md` to the name your harness reads as a repo's rules file - a fact from INSTALL.md's Know your harness step, kept in `~/context/harnesses.md`.
 
    Start the agent in `$TICKETS_FOLDER/Template` and run `/mattpocock-skills:setup-matt-pocock-skills`, picking the local markdown tracker. Every ticket copies this tracker setup.
 

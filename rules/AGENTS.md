@@ -35,6 +35,12 @@ Every piece of code work - a fix, a PR, a greenfield build - runs these steps in
 
 The main chat is the **driver**: the thread I talk to. It plans, files tickets and spins up subagents. Subagents do the research and the code.
 
+**Humans shape tickets; agents finish them.**
+
+- **At ticket time:** the human agrees on what each ticket is before it's filed. Each one is small enough that an agent can run every step alone.
+- **After that:** agents take tickets with no further input until code lands, which a human reviews.
+- **Bias to doing.** Code is cheap. When unsure, make the call, log it, and keep going. Stop a ticket for a human only on a design decision that changes the overall system.
+
 ### Clean slate
 
 A **clean slate** is a repo with no open PRs and no open issues. Work toward it - open work piles up into messy code.
