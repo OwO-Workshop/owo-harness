@@ -68,10 +68,11 @@ Every rule in this harness carries an ID: `RULE-` here, `PROG-` in the programmi
 - `/clean-slate-audit` - how far the repo is from a clean slate, and the shortest way back.
 - `/mattpocock-skills:improve-codebase-architecture` - where the architecture could be deeper or simpler.
 - `/ponytail:ponytail-audit` - what's over-engineered and can go.
+- `/agent-fuzzing` - what breaks when a team of agents tries to break it.
 
 **RULE-20.** `~/context/audits/` holds one markdown log per project - one per ticketing system (a GitHub repo, or a project with its own local tracker).
 
-**RULE-21.** Once a day, at the start of the day's first session, if no log has an entry dated today, the driver picks the least recently audited project and the audit it ran longest ago there, and runs it in a subagent.
+**RULE-21.** Once a day, at the start of the day's first session, if no log has an entry dated today, the driver picks the least recently audited project and the audit it ran longest ago there, and runs it in a subagent - or itself, for an audit that dispatches subagents of its own.
 
 **RULE-22.** Log every run, daily or manual. Append a dated entry to that project's log: the date, the audit, daily or manual, the headline (distance to a clean slate, top findings) and what I chose to act on.
 

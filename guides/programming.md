@@ -24,7 +24,7 @@ Four tiers, each a step up. A lower tier proves the parts; a higher one proves t
 
 3. **PROG-07.** **Sim** proves the whole system holds up on sim adapters, through faults and recorded or generated data. Saved cases run every PR, long runs before every release. A sim adapter sits at every seam (see Layout), driven through the entry points. One seed drives every random choice and the sim clock; every run prints it, and seed plus commit replays the run exactly. Each run injects faults from the seed, runs a calm phase with faults off, then checks invariants: each event lands once, nothing private leaks, the system is healthy once calm. Scripted scenarios stop at the first divergence and report expected, then actual.
 
-4. **PROG-08.** **Agent fuzzing** proves the system survives someone trying to break it, and runs before every release. An agent with CLI or program access to everything tries to break it, unscripted. It goes in through the seams: every input a unit reads is named, so the agent can mutate it, and a test fails when a new outbound call isn't registered as a fuzzable input. A panic is a finding; a returned error isn't. Every real failure becomes a saved case in the lowest tier that reproduces it, so nothing gets found twice.
+4. **PROG-08.** **Agent fuzzing,** run by `/agent-fuzzing`, proves the system survives someone trying to break it, and runs before every release. An agent with CLI or program access to everything tries to break it, unscripted. It goes in through the seams: every input a unit reads is named, so the agent can mutate it, and a test fails when a new outbound call isn't registered as a fuzzable input. A panic is a finding; a returned error isn't. Every real failure becomes a saved case in the lowest tier that reproduces it, so nothing gets found twice.
 
 **PROG-09.** CI replays, people explore. CI runs every saved case and a few fixed seeds. Long generated runs stay local, and the PR states the commit, the seed and the result.
 
@@ -73,6 +73,8 @@ assert_eq!(stock_on_hand(&fixture, item_id)?, stock_before - quantity_ordered);
 **PROG-22.** Supply chain first. Every package is someone else's code on our machines, and an attack rides in on an ordinary update. So: core technology, with as few packages as possible - see Dependencies below.
 
 - **PROG-23.** **Rust whenever it can do the job.** All compiled code is Rust - one toolchain, one dependency tree to audit.
+
+- **PROG-95.** **Write assembly by hand when performance needs it** - inline in Rust with `core::arch::asm!` or `global_asm!`, or a standalone assembly file for the target. A multi-platform app carries a version for every system it targets. It's `unsafe`, so each block carries its `// SAFETY:` comment (the Keep list in `/cleanup-comments`) and falls under Handle every error (RULE-25). A unit test (PROG-05) holds every target's version to the same answers as a plain Rust one.
 
 - **PROG-24.** **Bash for easy things, Python for hard things.** Bash glues commands. Python takes over once the logic outgrows bash, standard library first.
 
