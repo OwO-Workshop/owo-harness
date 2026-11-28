@@ -10,10 +10,12 @@ Run from a terminal, a macro asks its question right there.
 
 ## The macros
 
-| Macro | For | What it does | What it sends the agent |
-|---|---|---|---|
-| `new-ticket.sh` | a ticket | Asks "What ticket are we working on?" An existing ticket's name, or "open the ticket about X", reopens it. Anything else makes `$TICKETS_FOLDER/<Name>/` from `Template`, saves your words in `plan.md`, pulls `~/context/repos/` and clones the repos the ticket needs into its `context/` | A quick-model call picks the name and repos. The first prompt has the agent read `plan.md` and sum up the ticket |
-| `new-chat.sh` | anything that isn't a ticket | Asks "What are we talking about?", makes `$PLAYGROUND_FOLDER/<Name>/` and saves your words in its `README.md` | A quick-model call picks the name. Your words are the first prompt |
+| Macro | For | What it does |
+|---|---|---|
+| `new-ticket.sh` | a ticket | Asks what ticket we're on, then reopens a matching one or makes `$TICKETS_FOLDER/<Name>/` from `Template` with working clones of the repos it needs |
+| `new-chat.sh` | anything that isn't a ticket | Asks what we're talking about, makes `$PLAYGROUND_FOLDER/<Name>/` and starts the agent there |
+
+Each script's header says the rest.
 
 - **`macro-helpers.sh`** holds the code every macro shares.
 
@@ -23,7 +25,7 @@ Run from a terminal, a macro asks its question right there.
 
 Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
 
-1. **Machine settings.** A hotkey runs a macro without your shell profile, so the macros source `~/context/machine.env` instead. INSTALL.md's Machine settings step writes it with these keys, from the facts its Know your harness step found:
+1. **Machine settings.** The macros source `~/context/machine.env`. INSTALL.md's Machine settings step writes it with these keys, from the facts its Know your harness step found:
 
    | Key | What it holds |
    |---|---|
@@ -31,10 +33,8 @@ Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PAT
    | `AGENT_SESSION_NAME_FLAG` | The flag that names a session, or empty |
    | `AGENT_CHAT_FLAGS` | Extra flags for `new-chat.sh` (a model, an effort), or `()` |
    | `QUICK_MODEL_COMMAND` | A small fast model, no tools, no saved session - the prompt goes last |
-   | `TICKETS_FOLDER` | Where tickets land - default `$HOME/tickets` |
-   | `PLAYGROUND_FOLDER` | Where chats land - default `$HOME/playground` |
-
-   A missing file, empty command or unset folder stops the macro with an error naming it.
+   | `TICKETS_FOLDER` | Where tickets land |
+   | `PLAYGROUND_FOLDER` | Where chats land |
 
    Done when `bash -c 'source ~/context/machine.env && "${QUICK_MODEL_COMMAND[@]}" "say hi"'` prints an answer.
 
@@ -63,11 +63,11 @@ Done when pressing the `new-chat.sh` key opens a terminal asking "What are we ta
 
 Copy the pattern of `new-chat.sh`:
 
-- **Header:** `#!/bin/bash`, `set -euo pipefail`, and the values a person may change as variables at the top.
+- **Header:** the values a person may change, as variables at the top.
 
 - **Terminal:** `source "$(dirname "$0")/macro-helpers.sh"`, then `reopen_in_terminal_unless_interactive "$0"` before the first question.
 
-- **Settings:** `load_agent_config`, so missing settings error in that window. Each folder the macro writes to is a `machine.env` key, checked with `: "${NAME:?set NAME in ~/context/machine.env}"`.
+- **Settings:** `load_agent_config`. Each folder the macro writes to is a `machine.env` key, checked with `: "${NAME:?set NAME in ~/context/machine.env}"`.
 
 - **Start:** end on `start_agent <session name> <first prompt>`.
 

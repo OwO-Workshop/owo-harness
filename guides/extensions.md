@@ -25,7 +25,7 @@ An extension is anything from outside this harness that it takes on. Each kind h
 
 An extension is someone else's code running with our access. Before adding one:
 
-- **Earn the slot.** Core tech, fewest packages. An extension replaces something we'd otherwise write - a nice-to-have stays out.
+- **Earn the slot.** Stack and Dependencies - AFCAP in `~/context/harness/guides/programming.md` hold for extensions too: one replaces something we'd otherwise write - a nice-to-have stays out.
 
 - **Read before you run.** Read the installer, the plugin manifest, and every hook or MCP server it starts. Download an installer to a file and read it - entries install from that file, never `curl | sh`, `npx <installer>` or a skill copier like `skills.sh`.
 

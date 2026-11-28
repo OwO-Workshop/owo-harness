@@ -19,7 +19,21 @@ Step 3 owns docstrings. Put every other comment in the scope in one category, an
 - **Stale**: describes code or behaviour that has since changed. Delete it.
 - **Excuse**: lets a hack slide, so the hack spreads. Delete it and file an issue to fix the hack.
 - **Decision record**: records an important, non-obvious decision. Move it into an ADR.
-- **Keep**: a comment `~/context/harness/guides/programming.md` requires - most sit under its "Comments and docstrings". Leave it, made true to the code.
+- **Keep**: a comment on the Keep list below. Leave it, made true to the code.
+
+**The Keep list:**
+
+- **Why on a guard**: the reason sits on the check it explains, and a security check names its attack - `// Fail initialization if already initialized - this stops re-init attacks`.
+- **`// SAFETY:`** on every `unsafe` block, saying why the caller's duty is met.
+- **Section banner**, one style in every language: `// ----------------------- CHECKS -----------------------`. Banners split a long handler into Checks, then each effect.
+- **Mirrored source**: a codec in another language has the struct it mirrors pasted above it.
+- **Named rule**: a comment naming a rule ("we always use checked arithmetic") above the code that keeps it.
+- **Float reason**: where a float is declared, why it's a float - `// f64 - a fill ratio for the dashboard, never summed or compared`.
+- **Clamp on purpose**: a `saturating_*` call, where clamping is the behaviour wanted.
+- **Repetition on purpose**: plain repeated code kept because no generic or plain function fits, said once.
+- **`ponytail:` marker**: a deliberate shortcut naming its ceiling and upgrade path - `/ponytail:ponytail-debt` harvests these.
+
+This list stands alone, so the skill runs in any repo. In the harness, `~/context/harness/guides/programming.md` holds the patterns behind it.
 
 Done when every comment in the scope has a category and its action taken.
 
@@ -36,9 +50,9 @@ Done when the rule passes at the new ceiling, lets docstrings through, and the e
 
 ## 3. Docstrings
 
-Walk the scope item by item: every struct, trait, function and method. Every run does this pass.
+Walk the scope item by item: every struct, field, trait, constant, function and method. Every run does this pass.
 
-**Who needs one:** every struct, trait and function, methods included, public or private.
+**Who needs one:** every struct, trait and function, methods included, public or private, plus every struct field and every constant.
 
 **What it states:** the item's **contract**.
 
@@ -50,6 +64,8 @@ Walk the scope item by item: every struct, trait, function and method. Every run
 - Any invariant it keeps.
 
 Read the body first. Write one summary line, then a line for each part of the contract the name and signature leave out.
+
+A struct field's docstring says what it is, then its cost or reason - `/// How many decimals the currency has - we could look this up, but it's handy for frontend calculations at the cost of a byte`. A constant's says what it is, then why it's that number. An `unsafe fn` adds a `# Safety` section: the caller's duty.
 
 Rewrite every docstring that has drifted from the code or only restates the name.
 

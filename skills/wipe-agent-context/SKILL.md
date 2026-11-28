@@ -10,7 +10,7 @@ Backs up every bit of old agent context on this machine to one zip, then wipes i
 
 **INSTALL.md** sits two folders up from this skill: `<clone>/INSTALL.md`. Its Know your harness step lists the facts a harness has, and its **Examples** table holds what earlier installs found - the **Wipe folders** row, plus the rules-file and skills-folder rows. Treat every cell as a lead to verify, not the answer.
 
-**Your own home** is the set of wipe folders for the harness you're running in. Work them out the way the Know your harness step says - your built-in knowledge, the harness's current docs and `--help` - and ask the human, or spin up a research subagent, for anything you can't settle. You're running out of it, so the human deletes it after you've quit (step 4).
+**Your own home** is the set of wipe folders for the harness you're running in. Work them out by the Know your harness step. You're running out of it, so the human deletes it after you've quit (step 4).
 
 ## Rules
 

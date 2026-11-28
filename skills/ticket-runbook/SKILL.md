@@ -27,7 +27,7 @@ Everything about the ticket lives on GitHub, so one read gives the next agent al
 - **Needs human:** when a step needs a human, comment `**Needs human:** <what, in plain words>` and swap `ready-for-agent` for `ready-for-human`. Swap back once it's handled.
 - **Research before asking a human.** Before flagging **Needs human** or posting an open question, try to answer it from the code, data, docs and earlier logs - up to three rounds, each logged on the issue.
   - Flag a human if it's still open after three rounds, or if it's inherently human: approvals, deploys, prod writes, spend, a merge the merge policy gives a human, or a requester's intent no data shows.
-  - Otherwise make the call, log it with its evidence, and move on.
+  - Otherwise, **bias to doing**: log the call with its evidence, and move on.
 - **Blocked:** use GitHub's native dependencies. Start a ticket only once every blocker is closed. To add an edge:
   - get the blocker's database id: `gh api repos/{owner}/{repo}/issues/<blocker> --jq .id`
   - link it: `gh api -X POST repos/{owner}/{repo}/issues/<n>/dependencies/blocked_by -F issue_id=<id>`
@@ -112,7 +112,7 @@ Done when a log comment names the new worktree.
 
 Brief an implementor subagent on the strongest available model, at the tier's reasoning effort. It:
 
-- works test-first with `/mattpocock-skills:tdd`: a regression test that fails on `main` and passes with the fix
+- works test-first by TDD - test-driven development in `~/context/harness/guides/programming.md`, regression test first
 - runs the typechecker and single test files as it goes, and the full suite once at the end
 - commits to the ticket branch, under the golden rules
 
@@ -187,7 +187,7 @@ Done when the requester is told and none of the ticket's files are left on disk.
 
 ### 12. Comment cleanup - `runbook:12-comment-cleanup`
 
-Run `/cleanup-comments` on the files the ticket's diff touched, in a fresh worktree on `<prefix>/<NN-slug>-comments` off `origin/main`. It clears the comments and brings every docstring up to date.
+Run `/cleanup-comments` on the files the ticket's diff touched, in a fresh worktree on `<prefix>/<NN-slug>-comments` off `origin/main`.
 
 It ships as its own PR, so the ticket's fix stays one fix (golden rule 1). Remove the worktree once the PR is open.
 
@@ -226,4 +226,4 @@ Every ticket ships under these rules. Exceptions need my say-so.
    - **After the deploy:** every system runs as well as before, or better. Anything below baseline or down blocks step 10 until it's restored (restart, rollback or fix).
    - **Old problems count too.** Only the outages the project settings list as confirmed expected are exempt.
 
-7. **Prod writes are human-approved.** Agents commit and push only their own `<prefix>/<NN-slug>` branch, and who merges it follows the merge policy. DB writes are dry-run in `BEGIN … ROLLBACK` first and need my yes. So do prod config, deploys and prod one-off jobs.
+7. **Prod writes are human-approved.** DB writes are dry-run in `BEGIN … ROLLBACK` first and need my yes. So do prod config, deploys and prod one-off jobs.

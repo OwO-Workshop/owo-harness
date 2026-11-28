@@ -5,7 +5,7 @@ description: "Clean slate audit: measure how far a repo is from a clean slate, s
 
 # Clean slate audit
 
-A **clean slate** is a repo with no open PRs and no open issues. We always work toward it - finishing or closing what's open comes before opening anything new, because open work piles up into a messy codebase.
+**Clean slate** is defined, with the rule to work toward it, under Clean slate in `~/context/harness/rules/AGENTS.md`.
 
 This audit measures the distance and proposes the shortest way back. It's a report of suggestions, and GitHub stays untouched until the human says yes to a specific item (step 4).
 

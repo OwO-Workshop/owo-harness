@@ -14,7 +14,7 @@ These rules hold in every repo. A repo's own agent rules file or linter config w
 | Reference repos | `~/context/repos/` | you need another repo's code |
 | Audit logs | `~/context/audits/` | you run or pick an audit |
 | Tools | `~/context/harness/tools/` | you need an alias, a macro, the statusline or the system TUI |
-| Install | `~/context/harness/INSTALL.md` | you set up a new machine |
+| Install | `~/context/harness/INSTALL.md` | you set up a new machine or a new repo |
 | Extensions | `~/context/harness/guides/extensions.md` | you add a harness, skill pack or workflow |
 
 `~/context/harness/` is a git clone - pull only. Everything else in `~/context/` belongs to this machine, outside git.
@@ -23,7 +23,7 @@ These rules hold in every repo. A repo's own agent rules file or linter config w
 
 Every piece of code work - a fix, a PR, a greenfield build - runs these steps in order.
 
-0. **Setup.** Run `/mattpocock-skills:setup-matt-pocock-skills` once per repo, and set the repo's `Merge:` line (see Merge policy). Done when the repo has a tracker, on GitHub or local markdown, and a `Merge:` line.
+0. **Setup.** Once per repo, by step 8 (Each repo) of `~/context/harness/INSTALL.md`. Done when the repo has a tracker, on GitHub or local markdown, and a `Merge:` line.
 
 1. **Plan.** Grill the idea with `/mattpocock-skills:grill-with-docs`, or chart it as a `/mattpocock-skills:wayfinder` map. Done when you can cut tickets from it.
 
@@ -87,11 +87,11 @@ A **clean slate** is a repo with no open PRs and no open issues. Work toward it 
 
 - **Long, plain names.** `pending_withdrawal_amount` over `pwa`. Standard short forms are fine: `rpc`, `id`, `url`, `db`, and `i`/`j`/`k`.
 
-- **Test-first, always (TDD).** Tests climb four tiers: unit, integration, sim and agent fuzzing.
+- **Test-first, always (TDD).** Tests climb four tiers - unit, integration, sim and agent fuzzing - each defined under Test tiers in `~/context/harness/guides/programming.md`.
 
 ## Comments
 
-- **Rich docstrings** on every struct, trait and function, stating its contract - the full rule is step 3 of `~/context/harness/skills/cleanup-comments/SKILL.md`. They change in the same commit as the code.
+- **Rich docstrings,** each stating its item's contract - who needs one and what it states is step 3 of `~/context/harness/skills/cleanup-comments/SKILL.md`. They change in the same commit as the code.
 
 ## Git
 
@@ -101,7 +101,7 @@ A **clean slate** is a repo with no open PRs and no open issues. Work toward it 
 
 ## Secrets and outside systems
 
-- **Never see a key.** Reach every key through a scoped script that makes only the calls the task needs, so the key stays out of your output, logs and context. The Secret access README says how to reuse one or write one.
+- **Never see a key.** Reach every key through a scoped script - the Secret access README says how to reuse one or write one.
 
 - **Read-only by default.** Reads are free. Ask once per session before any write to a box, database or API, unless that repo's context grants it.
 

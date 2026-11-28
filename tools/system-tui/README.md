@@ -109,7 +109,7 @@ Rust drops any row with fewer than 4 fields or a number that doesn't parse. With
 - **Project:** a folder holding `.git`, `context`, `docs` or `AGENTS.md`. The walk stops there, so a repo's own `docs/` stays inside it. Other folders are walked through.
 - **Sizing:** one `du -s -k <paths…>` call for all projects. Rescan every 30 minutes - a cold scan of a large tree takes minutes.
 
-**AGENT USAGE** - plan usage read from `~/context/cache/usage.txt`, which the statusline writes (`~/context/harness/tools/statusline/`). The row is `epoch\t5h %\t5h reset\t7d %\t7d reset\tpace`.
+**AGENT USAGE** - plan usage read from `~/context/cache/usage.txt`, which the statusline writes - row format under Usage cache in `~/context/harness/tools/statusline/README.md`.
 
 - Re-read at most every 10 s and keep the last good row. A row needs all 6 fields, and the numeric ones must parse.
 - Two gauges, `5h  32%   ↺3h36m` and `7d  5%   ↺6d8h`, then a blank line and `pace <±n%>  <mood>`.

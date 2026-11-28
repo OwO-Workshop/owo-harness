@@ -4,7 +4,7 @@ The patterns behind the Code and Comments rules in `~/context/harness/rules/AGEN
 
 ## TDD - test-driven development
 
-**All code is written test-first:** red, green, refactor, run by `/mattpocock-skills:tdd`.
+**Red, green, refactor,** run by `/mattpocock-skills:tdd`.
 
 - **Red means the reason you expect.** Watch the new test fail, and check it fails for that reason.
 
@@ -63,7 +63,7 @@ orders health --json
 
 - **Tests go through the public API.** They build requests and read state with the functions callers use, so that API gets tested for free.
 
-- **Tests return `Result<()>` and use `?`.** Setup, helpers and fixtures follow the same error rules as shipped code.
+- **Tests return `Result<()>` and use `?`.**
 
 - **Names say flow and outcome:** `test_cancel_order`, `test_cancel_shipped_order_error_still_shipped`.
 
@@ -127,7 +127,7 @@ We design the system: its units, the seams between them, an adapter for every ou
 
 - **A seam is anywhere the code reaches something it doesn't control:** the network, storage, time, randomness, another unit. The code reaches it through an argument or a trait.
 
-- **Every seam has a sim, landed in the same PR.** Take the smallest seam that works: a value (`now_ms: u64`), then a closure, then a trait. A value's sim is just the value a test passes in.
+- **The sim lands in the same PR as its seam.** Take the smallest seam that works: a value (`now_ms: u64`), then a closure, then a trait. A value's sim is just the value a test passes in.
 
 - **Time, sleep and randomness come through one clock seam.** The sim clock moves only when something sleeps, and its randomness comes from the run's seed.
 
@@ -210,7 +210,7 @@ impl Price {
 
 - **A float states its reason where it's declared** - a statistic, a display ratio, a math library's input: `// f64 - a fill ratio for the dashboard, never summed or compared`. Money, quantities and anything compared for equality stay fixed-point.
 
-- **Fixed-size, explicit layout.** Stored and wire structs have a known size, a known field order and no padding. A codec in another language matches that layout byte for byte.
+- **Fixed-size, explicit layout.** Stored and wire structs have a known size, a known field order and no padding. A codec in another language matches that layout byte for byte, with a test that fails when the sizes drift.
 
 - **The first byte is the type tag.** Every message struct holds it as its first field.
 
@@ -231,7 +231,7 @@ pub fn check(
 ) -> Result<&Order, OrderError>
 ```
 
-- **Checks before effects.** The checks open under their section banner (see Comments), and the first write, send or delete comes after the last one.
+- **Checks before effects.** The checks open under their section banner (see Comments and docstrings), and the first write, send or delete comes after the last one.
 
 - **Re-derive everything the caller hands you.** Recompute an ID, owner, price or total from what you trust, and compare.
 
@@ -303,19 +303,7 @@ Every service logs the same way, so one query reads them all.
 
 ## Comments and docstrings
 
-Step 3 of `~/context/harness/skills/cleanup-comments/SKILL.md` owns the docstring rule; `~/context/harness/guides/voice.md` owns comment shape and tone. This is what to document, and where.
-
-- **Every struct field gets a `///`:** what it is, then the cost or reason. `/// How many decimals the currency has - we could just look this up, but it's nice to have around for frontend calculations at the cost of a byte`.
-
-- **The why sits on the guard it explains.** A security check names its attack: `// Fail initialization if already initialized - this stops re-init attacks`.
-
-- **`unsafe` is documented twice.** Every `unsafe fn` gets a `/// # Safety` section with the caller's duty. Every `unsafe` block gets a `// SAFETY:` line saying why the duty is met.
-
-- **Section banners, one style in every language:** `// ----------------------- CHECKS -----------------------`. They split long handlers into Checks, then each effect (Reserve Stock, Charge Card, Send Receipt).
-
-- **A mirrored layout carries its source.** A JS codec for a Rust struct has the struct pasted above it, plus a test that fails when the sizes drift.
-
-- **A comment that names a rule sits above code that keeps it.** "We always use checked arithmetic" goes above checked arithmetic.
+Which comments stay, and what every docstring states, live in `~/context/harness/skills/cleanup-comments/SKILL.md` - the Keep list in step 1, and step 3. It's copied into other repos, so it holds them in full. `~/context/harness/guides/voice.md` owns comment shape and tone.
 
 ## Tooling and CI
 

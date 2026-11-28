@@ -7,7 +7,7 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 | Folder | What it is |
 |--------|------------|
 | `secret-access/` | The rules for scoped secret access scripts, which live in `~/context/secret-access/` |
-| `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` - all optional except `caffeine` |
+| `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` |
 | `macros/` | Key-bound macros: make a ticket, start a chat |
 | `statusline/` | A spec for the agent's status line: model, context, usage limits and pace |
 | `system-tui/` | A terminal dashboard for the machine and its agent sessions |

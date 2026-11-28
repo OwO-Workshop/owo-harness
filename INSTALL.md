@@ -31,14 +31,7 @@ Only `harness/` is git. The rest belongs to this machine and stays out of the re
 
 Ask the human whether to wipe every agent's old context first **(human)**.
 
-On a yes, read `/tmp/harness-install/skills/wipe-agent-context/SKILL.md` and run it from that clone - skills aren't installed yet. The skill:
-
-- finds the old context, for your harness and every other
-- zips it to `~/context/backups/<date>.zip`, which survives the wipe
-- deletes it only once the human says yes **(human)**
-- hands back the restore command
-
-Your own home goes last, since you're running out of it. The human quits you, runs the one `rm -rf` the skill hands over, starts a fresh session (logging in again), and picks this file back up at step 1 **(human)**.
+On a yes, read `/tmp/harness-install/skills/wipe-agent-context/SKILL.md` and run it from that clone - skills aren't installed yet. It ends with the human quitting you, deleting your own home, and picking this file back up at step 1 **(human)**.
 
 Check: `ls ~/context` shows only `backups/` (plus `credentials/` and `repos/` if the skill restored them), or nothing if the human skipped the wipe.
 
@@ -181,10 +174,10 @@ Check: `bash -n ~/context/machine.env` passes, and `bash -c 'source ~/context/ma
 - **Statusline:** only if your harness runs a command for its status line. Build `statusline.py` in your harness's global home from `~/context/harness/tools/statusline/README.md`, and `chmod +x` it.
   - Fill its `FIELDS` map from the JSON your harness pipes in. Thin docs? Point the status line at `/bin/sh -c 'cat > ~/context/cache/statusline-sample.json'`, open a session, and read the real thing.
   - If a status line is already set, ask the human before replacing it **(human)**.
-  - Wire it by its absolute path - `~` isn't expanded everywhere - rerunning about every 10 seconds.
+  - Wire it by its absolute path - `~` isn't expanded everywhere - rerunning as often as Input in its README asks.
   - Delete the sample file once it's wired.
 
-- **System dashboard:** an agent writes it from the Rust spec in `~/context/harness/tools/system-tui/README.md`. Write `SESSION_READER_PY` from the session-log format of the harness picked in step 5, or leave it empty if that harness has none. `caffeine` opens it and keeps the machine awake while it's up.
+- **System dashboard:** an agent writes it from the Rust spec in `~/context/harness/tools/system-tui/README.md`. Write `SESSION_READER_PY` from the session-log format of the harness picked in step 5, or leave it empty if that harness has none. `caffeine` opens it.
 
 - **Macros (human binds the keys):** follow `~/context/harness/tools/macros/README.md`.
 
@@ -213,8 +206,6 @@ Every file a person makes their own holds a spot ready to fill: a heading, an em
   - Each is one line, with a comment above saying what it does.
   - An alias wraps a command that already exists. Logic goes in a function, or a script in its own `tools/` folder once it outgrows a few lines.
 
-- **Macro folders:** `TICKETS_FOLDER` and `PLAYGROUND_FOLDER` in `~/context/machine.env`, set in step 5.
-
 - **Ticket template:** anything every ticket should start with goes in `Template/` inside the tickets folder - its rules file and `.gitignore`.
 
 Check: `grep -rn '<[a-z][a-z /-]*>' ~/context/credentials` finds nothing.
@@ -225,7 +216,7 @@ Before a repo's first ticket:
 
 - **Setup:** run `/mattpocock-skills:setup-matt-pocock-skills` in it, spelled the way your harness calls a skill. It sets up the repo's tracker and labels - step 0 of the Workflow in `rules/AGENTS.md`.
 
-- **Merge line:** write the repo's `Merge:` line into its rules file, by Merge policy in `~/context/harness/rules/AGENTS.md`. Count the contributors and read the host's branch protection; ask the human only if the two disagree **(human)**.
+- **Merge line:** write the repo's `Merge:` line into its rules file, by Merge policy in `~/context/harness/rules/AGENTS.md`.
 
 Check: the repo has `docs/agents/`, and `grep -n '^Merge:' <repo rules file>` prints one line.
 

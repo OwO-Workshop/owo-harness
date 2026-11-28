@@ -1,8 +1,8 @@
 # Voice
 
-How anything written as the operator, or for the operator to read, should sound: code comments, docs, PR bodies, tickets, Slack and email.
+How anything written as the operator should sound: code comments, docs, PR bodies, tickets, Slack and email.
 
-What comments and docstrings cover, and where they go, lives in `~/context/harness/guides/programming.md`.
+Which comments and docstrings to write lives in `~/context/harness/skills/cleanup-comments/SKILL.md`: the Keep list in step 1, and step 3.
 
 The defaults below come from https://constdecimalserrno.dev/ and its author's code. Anything under **Your voice** wins over them.
 
@@ -12,7 +12,6 @@ The defaults below come from https://constdecimalserrno.dev/ and its author's co
 - `// Obviously we can't transfer out more than we have. This would fail in the transfer step, but I like to be explicit with my checks and output a decent error message`
 - `// You have to have a 0 token balance before you can close`
 - `/// This function does all of the checks needed for a vault.`
-- `// ----------------------- CHECKS -----------------------`, a plain section banner
 
 What they do:
 
