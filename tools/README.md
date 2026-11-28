@@ -24,4 +24,4 @@ Keep machine-only values in that file, out of this repo.
 
 - **House stack:** it follows the stack and dependency rules in `~/context/harness/guides/programming.md`.
 
-- **A README:** what it does, how to build it, how to install it, and a check.
+- **A README:** what it does, how to build it, how to install and uninstall it, and a check.

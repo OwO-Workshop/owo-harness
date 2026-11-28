@@ -53,7 +53,7 @@ orders health --json
 
 - **Output is machine-readable.** JSON out; on failure, a typed error and a nonzero exit code. A sim run prints one JSON line: seed, scenario, invariants checked, then `pass` or the first failure and how to replay it.
 
-- **Health answers from memory.** It never calls the dependency it reports on, so a slow dependency can't hang the check.
+- **Health is read-only, from stored state.** A long-running service answers with one of a fixed set of states - `ok`, `failing`, `stalled`, `misconfigured`, `disabled` - plus its lag and error count. It reads what the service wrote to the shared store, never the service's memory or the dependency it reports on, so a hung process or a slow dependency can't hang the check. It holds a read-only credential, behind the same auth as everything else.
 
 - **The contract is versioned.** A test fails when a command or output shape changes without a version bump.
 
@@ -280,6 +280,8 @@ pub enum OrderError {
 Every service logs the same way, so one query reads them all.
 
 - **One shared `init` per system,** called first by every binary: one JSON object per line on stdout, the level filter from one env var, `info` by default.
+
+- **Every long-running service heartbeats** from that shared code, and a no-data alert outside the service fires when the heartbeat stops - a dead process can't report its own death. A heartbeat says alive, not delivering, so lag and error count get watched too.
 
 - **Each level has one job:**
 

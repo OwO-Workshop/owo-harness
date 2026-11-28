@@ -175,7 +175,7 @@ Done when the deploy has finished.
 
 ### 10. Monitor - `runbook:10-monitor`
 
-Monitor under golden rule 6, against the baseline.
+Monitor under golden rule 6, against the baseline. Check the service's heartbeat is still flowing - heartbeats under Logging in `~/context/harness/guides/programming.md`.
 
 Done when the service is verified healthy with the change in it.
 

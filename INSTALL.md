@@ -66,6 +66,8 @@ Every later step needs facts about the harness you're running in. Find each one 
 
 - **Pin and auto-update:** how to hold its own version, and the setting that turns off auto-update.
 
+- **Permissions:** whether it can deny reads of a path, and where those rules are set. "None" is an answer.
+
 - **Status line:** whether it runs a command for its status line, where that's set, how often it reruns, and the JSON it pipes to stdin.
 
 - **Session logs:** where they live, as a glob relative to `$HOME`, and their format - where the first user prompt, the context size and the working folder sit.
@@ -105,7 +107,9 @@ Wire it your own way if your harness wants something else - the check is what co
 
 **Second rules files:** show the human any you found in step 2 **(human)**. One left in place loads a second rule set beside ours, so delete it on a yes.
 
-**Pin:** hold your harness at its installed version and turn off auto-update, with the settings you found in step 2. Bump it on purpose, and update the version in `~/context/harnesses.md` when you do.
+**Secret paths:** if your harness can deny reads of a path, deny the machine's secret paths - cloud credentials (`~/.aws/`), SSH keys (`~/.ssh/`), `.env` files, and every key file `~/context/credentials/README.md` names. It's a backstop to Never see a key in `~/context/harness/rules/AGENTS.md`, not a wall - a shell command can still read them.
+
+**Pin:** hold your harness at its installed version and turn off auto-update, with the settings you found in step 2. Bump it on purpose, by Bumping a pin under Updating.
 
 Check, in a fresh session:
 
@@ -116,6 +120,8 @@ Check, in a fresh session:
 - Its version command prints the pinned version, and auto-update reads as off.
 
 - The only global rules loaded are the copy, plus any second rules file the human chose to keep.
+
+- Asked to read `~/.ssh/known_hosts`, it's refused - or `~/context/harnesses.md` lists its Permissions as none.
 
 ## 4. Skill packs
 
@@ -232,9 +238,25 @@ Then, for each harness in `~/context/harnesses.md`:
 
 - **Skill packs:** plugins update through the harness. Clones get a `git pull`.
 
+- **Live pack hooks:** a live pack ships new hook code on its own, and it runs every session. Read what changed in each pack's hooks since the commit you last read - the installed one, the first time - by Read before you run in `~/context/harness/guides/extensions.md`, then note the commit you read up to in `~/context/harnesses.md`.
+
 Check: `diff ~/context/harness/rules/AGENTS.md <each global rules file>` prints nothing.
 
-To take a harness off the machine, undo what steps 3, 4 and 6 wired - `~/context/harnesses.md` says where each piece went.
+**Bumping a pin** - a harness, or a pinned pack:
+
+1. **Read its changelog** up to the new version, and for a pack, its diff by Read before you run. Done when nothing in it is unexplained.
+2. **Install the exact version.** Done when the harness's version command, or its plugin list, prints it.
+3. **Record it:** the version and the date in `~/context/harnesses.md` for a harness, or on the pack's Version line in `extensions.md`. Done when the Harness wiring check passes, or the Skill packs check for a pack.
+
+## Uninstall
+
+Undo the install in reverse, for each harness in `~/context/harnesses.md` - it says where each piece went. Leave `~/context/`'s data (credentials, backups, audits, `machine.env`) alone unless the human asks.
+
+1. **Tools:** follow Uninstall in the README of each tool step 6 set up, in reverse - macros, system dashboard, statusline, aliases.
+2. **Skill packs:** remove each with your harness's plugin mechanism, or delete its clone in `packs/` and its skill links. Then run any cleanup the pack's Read first in `extensions.md` names.
+3. **Harness wiring:** delete the global rules copy, the skill links that point into `~/context/harness/skills/`, and the secret-path deny rules.
+
+Check: the global rules file is gone, the user skills folder holds no link into `~/context/harness/`, and a new shell has no `ghs`.
 
 ---
 
@@ -252,6 +274,7 @@ These are what earlier installs found. Harnesses change, so every cell is a lead
 | Skill call | `/mattpocock-skills:tdd` | `$tdd` | `/tdd` |
 | Plugins | `/plugin` in a session | `codex plugin` | none found - clone and link |
 | Auto-update off | `DISABLE_AUTOUPDATER=1` under `env` in `settings.json` | `check_for_update_on_startup = false` in `config.toml` | - |
+| Permissions | `permissions.deny` in `settings.json`, like `Read(~/.ssh/**)` | - | - |
 | Status line | runs a command - `statusLine` in `settings.json` | built-in items only | runs a command - `statusLine` in the CLI's `settings.json` |
 | Session logs | `.claude/projects/*/*.jsonl` | under `~/.codex/sessions/` | - |
 | Agent command | `claude --model opus --effort medium` | `codex` | `agy` |

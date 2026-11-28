@@ -59,6 +59,10 @@ Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PAT
 
 Done when pressing the `new-chat.sh` key opens a terminal asking "What are we talking about?" and the agent starts in `$PLAYGROUND_FOLDER/<Name>/`.
 
+## Uninstall
+
+Remove each key binding - the shortcut, and any macro pad mapping - then `source ~/context/machine.env && rm -rf "$TICKETS_FOLDER/Template"`. Your tickets and chats stay. Done when no macro key opens a terminal.
+
 ## A new macro
 
 Copy the pattern of `new-chat.sh`:

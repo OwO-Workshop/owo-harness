@@ -167,3 +167,9 @@ Done when:
 - `q` quits.
 
 AGENT SESSIONS fills once a session is open. AGENT USAGE fills once the statusline is installed too.
+
+## Uninstall
+
+    cargo uninstall monitor && rm -f ~/.cargo/bin/system-tui
+
+Done when `command -v system-tui` finds nothing.

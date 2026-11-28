@@ -98,3 +98,7 @@ Then:
 1. **Plan windows:** add the four plan-window inputs. Done when the full line prints and `~/context/cache/usage.txt` holds a fresh six-field row.
 2. **Bad input:** pipe `not json`. Done when it prints `statusline` and exits 0.
 3. **Live:** open a new session. Done when the line shows under the prompt.
+
+## Uninstall
+
+Remove the status line setting that points at `statusline.py`, then delete the file from your harness's global home. Done when a new session shows no status line.

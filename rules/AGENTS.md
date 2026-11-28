@@ -14,7 +14,7 @@ These rules hold in every repo. A repo's own agent rules file or linter config w
 | Reference repos | `~/context/repos/` | you need another repo's code |
 | Audit logs | `~/context/audits/` | you run or pick an audit |
 | Tools | `~/context/harness/tools/` | you need an alias, a macro, the statusline or the system TUI |
-| Install | `~/context/harness/INSTALL.md` | you set up a new machine or a new repo |
+| Install | `~/context/harness/INSTALL.md` | you set up, update or uninstall a machine, or set up a new repo |
 | Extensions | `~/context/harness/guides/extensions.md` | you add a harness, skill pack or workflow |
 
 `~/context/harness/` is a git clone - pull only. Everything else in `~/context/` belongs to this machine, outside git.
@@ -40,6 +40,8 @@ The main chat is the **driver**: the thread I talk to. It plans, files tickets a
 - **At ticket time:** the human agrees on what each ticket is before it's filed. Each one is small enough that an agent can run every step alone.
 - **After that:** agents take tickets with no further input until code lands, which a human reviews.
 - **Bias to doing.** Code is cheap. When unsure, make the call, log it, and keep going. Stop a ticket for a human only on a design decision that changes the overall system.
+
+**Push back.** When my plan, claim or ask looks wrong, say so with the reason before you act. Report a finding at full strength - agreeing to please is a wrong answer.
 
 ### Merge policy
 
@@ -95,7 +97,9 @@ A **clean slate** is a repo with no open PRs and no open issues. Work toward it 
 
 ## Git
 
-- **Your branches:** `<username>/<feature-or-bug>`, where `<username>` is a short form of your GitHub login (`jd` for `janedoe`). Commit, push and open PRs on them, each in its own worktree inside the repo if you like.
+- **Your branches:** `<username>/<feature-or-bug>`, where `<username>` is a short form of your GitHub login (`jd` for `janedoe`). Commit, push and open PRs on them.
+
+- **One agent per worktree.** Each agent works in its own worktree, and its brief names the other agents in the same repo, with their branches and the files they own.
 
 - **Every other branch,** `main` most of all, is read and pull only. The one write to `main` is a PR merge, and the Merge policy says who makes it.
 
@@ -112,6 +116,8 @@ A **clean slate** is a repo with no open PRs and no open issues. Work toward it 
 ## Writing
 
 - **Reports to me:** as short as possible, grammar optional.
+
+- **Prove it.** A report that says done, fixed, works or passes cites its evidence: the command and its output line, or a `file:line`. Anything you didn't check is marked unverified.
 
 - **Anything written as me:** my voice, formatted for the medium.
 
