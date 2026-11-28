@@ -67,7 +67,7 @@ The surfaces from the survey.
 | relations | library | Metamorphic relations: scale, permute, split and merge, round trip, replay to the same state. Each relation a property test. |
 | fuzz target | library | A coverage-guided target on a function that takes bytes, with invariant checks inside it, seeded with a few hand-written valid inputs. |
 | suite mutation | library | Mutate the code in the worktree - flip a rounding direction, swap `<` for `<=`, drop a check. A mutant the suite misses is an unguarded invariant. |
-| static panic hunt | source | Indexing, arithmetic, casts and `unwrap` against Errors in `~/context/harness/guides/programming.md` (PROG-68 to PROG-75). Each suspect gets the test that would catch it. |
+| static panic hunt | source | Indexing, arithmetic, casts and `unwrap` against Errors in `~/context/harness/guides/programming.md` (PROG-068 to PROG-075). Each suspect gets the test that would catch it. |
 
 A technique runs at its rung and every rung above it on the ladder in step 1 of `SKILL.md`: one that needs `library` also runs at `doors` and `sim`.
 
