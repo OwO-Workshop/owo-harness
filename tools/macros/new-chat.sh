@@ -1,15 +1,14 @@
 #!/bin/bash
-# Start a chat: one question - what are we talking about - then a quick model names it, it gets <playground>/<Name>/
+# Start a chat: one question - what are we talking about - then a quick model names it, it gets $PLAYGROUND_FOLDER/<Name>/
 # with what you said in README.md, and the agent starts in it, already working on it.
 # For research, questions, cleanup, anything that isn't a ticket.
 set -euo pipefail
 
-# Where the chats pile up
-PLAYGROUND_FOLDER="$HOME/playground"
-
-source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/macro-helpers.sh"
 reopen_in_terminal_unless_interactive "$0"
 load_agent_config
+# Where the chats pile up, from the machine settings
+: "${PLAYGROUND_FOLDER:?set PLAYGROUND_FOLDER in ~/context/machine.env}"
 
 printf 'What are we talking about? '
 read -r description

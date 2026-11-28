@@ -4,14 +4,14 @@
 # the request in plan.md, and its own working clones of the repos it needs from ~/context/repos.
 set -euo pipefail
 
-# Where the ticket workspaces live, Template/ included
-TICKETS_FOLDER="$HOME/tickets"
 # The reference clones - the menu of repos a ticket can work on
 REFERENCE_REPOS_FOLDER="$HOME/context/repos"
 
-source "$(dirname "$0")/lib.sh"
+source "$(dirname "$0")/macro-helpers.sh"
 reopen_in_terminal_unless_interactive "$0"
 load_agent_config
+# Where the ticket workspaces live, Template/ included, from the machine settings
+: "${TICKETS_FOLDER:?set TICKETS_FOLDER in ~/context/machine.env}"
 
 # Back to an old ticket, with the agent briefed on where we left off
 open_ticket() {

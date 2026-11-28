@@ -1,13 +1,13 @@
 ---
 name: ticket-runbook
-description: "Ticket runbook: the 12 steps every ticket (a GitHub issue) runs, sized by tier (Small, Standard, Operational, Research), under the golden rules for code. Use whenever you work a ticket, or need to know how cleanup is done."
+description: "Ticket runbook: the 13 steps every ticket (a GitHub issue) runs, sized by tier (Small, Standard, Operational, Research), under the golden rules for code. Use whenever you work a ticket, or need to know how cleanup is done."
 ---
 
 # Ticket runbook
 
-Every ticket is a GitHub issue, and runs these 12 steps in order. The `## Rollout` checklist in its plan comment tracks them: tick a step `- [x]` once its done-line holds, and mark one that can't apply `- [-] … (n/a: why)`, such as no PR for a config change. Every step also gets a log comment on the issue. If the project keeps a living doc, sync it after every step.
+Every ticket is a GitHub issue, and runs these 13 steps in order. The `## Rollout` checklist in its plan comment tracks them: tick a step `- [x]` once its done-line holds, and mark one that can't apply `- [-] … (n/a: why)`, such as no PR for a config change. Every step also gets a log comment on the issue. If the project keeps a living doc, sync it after every step.
 
-**Project settings** are in the project's agent rules file, under "Ticket runbook": the service, deploy window, freeze, shared code that needs extra care, and outages confirmed as expected. If that section is missing, settle it with the user and add it before step 9.
+**Project settings** are in the project's agent rules file, under "Ticket runbook": the service, deploy window, freeze, shared code that needs extra care, outages confirmed as expected, and any change to step 13's human review. If that section is missing, settle it with the user and add it before step 9.
 
 **Branches** are `<prefix>/<NN-slug>`, where `<prefix>` is the user's `<username>` from `~/context/harness/rules/AGENTS.md`, and `<NN>` is the issue number. If it names no prefix, ask once.
 
@@ -15,14 +15,24 @@ Every ticket is a GitHub issue, and runs these 12 steps in order. The `## Rollou
 
 The ticket is a GitHub issue among the repo's GitHub issues, handed over as a number or a URL. Handed anything else, such as a file or a pasted description, ask for the issue or for a go-ahead to open one. Everything about the ticket lives on GitHub, so one read gives the next agent all of it: `gh issue view <n> --comments`.
 
-- **Plan:** one comment on the issue that starts `## Plan` and ends with the `## Rollout` checklist of the 12 steps. As the plan changes, edit that comment (`gh api -X PATCH repos/{owner}/{repo}/issues/comments/<comment-id> -f body=…`), so there is always one plan.
+- **Plan:** one comment on the issue that starts `## Plan` and ends with the `## Rollout` checklist of the 13 steps. As the plan changes, edit that comment (`gh api -X PATCH repos/{owner}/{repo}/issues/comments/<comment-id> -f body=…`), so there is always one plan.
 - **Log:** one dated comment on the issue per step: `YYYY-MM-DD step N: <what happened>`.
 - **Open questions:** each is its own comment starting `**Open question:**`, so anyone can answer it in a reply.
 - **Status:** the issue's assignee, labels and state. Claim the ticket before any other write: `gh issue edit <n> --add-assignee @me`. Open means in progress; closed means resolved.
+- **Step label:** the issue carries one `runbook:<NN>-<step>` label, the step it's on, so the issue list shows where every ticket stands. Add `runbook:01-plan` when you claim it. Each time a step's done-line holds, swap its label for the next step's that applies (`gh issue edit <n> --remove-label runbook:03-implement --add-label runbook:04-reviews`), skipping steps marked `- [-]`. Remove the last label once step 13 is done, so a closed issue still wearing one has work left. The label only points at the first unticked Rollout step; the checklist stays the record, and `ready-for-agent` / `ready-for-human` say whose turn it is.
 - **Needs human:** whenever a step needs a human, comment `**Needs human:** <what, in plain words>` and swap the `ready-for-agent` label for `ready-for-human`. Swap the labels back once it's handled.
 - **Blocked:** GitHub's native dependencies. Add an edge with `gh api -X POST repos/{owner}/{repo}/issues/<n>/dependencies/blocked_by -F issue_id=<id>`, where `<id>` is the blocker's database id (`gh api repos/{owner}/{repo}/issues/<blocker> --jq .id`). Start a ticket only once every blocker is closed.
-- **Closing:** the PR body says `Closes #<n>`, so the human's merge closes the issue. A ticket with no PR is closed with `gh issue close <n>` once step 8's human yes is in the log.
+- **Closing:** the issue closes in step 13, after the human's final review - never earlier. The PR body says `Refs #<n>`, not `Closes #<n>`, so merging the fix doesn't close the ticket early.
 - **Local files are scratch.** They live under `<scratchpad>/<NN-slug>/` and teardown deletes them.
+
+**Labels are created once per repo**, before its first ticket. If `gh label list --search runbook:` comes back empty, run:
+
+```sh
+for step in 01-plan 02-workspace 03-implement 04-reviews 05-cleanup 06-test 07-pr \
+            08-sign-off 09-deploy 10-monitor 11-teardown 12-comment-cleanup 13-human-review; do
+  gh label create "runbook:$step" --color ededed --force
+done
+```
 
 If the repo has `docs/agents/issue-tracker.md` or `docs/agents/triage-labels.md`, its commands and label names win.
 
@@ -50,8 +60,9 @@ Step 1 names the tier with a one-line reason, and the PR body (for Research, the
 | 8 Human sign-off | as written | as written | a human yes on the exact command and its dry-run output | a human reads the findings and decides which follow-ups get opened |
 | 9 Deploy | as written | as written | run it: baseline first, inside the window, alone | n/a |
 | 10 Monitor | as written | as written | also verify the intended effect: rows, state, config live | n/a |
-| 11 Close and teardown | as written | as written | teardown also deletes the one-off scripts | as written |
+| 11 Teardown | as written | as written | teardown also deletes the one-off scripts | as written |
 | 12 Comment cleanup | as written | as written | n/a, unless a script got committed | n/a |
+| 13 Human review | as written | as written | as written | n/a: step 8's read of the findings is the review |
 
 For any ticket that changes prod, steps 8 to 10 never shrink: the human yes, the baseline, the window and the monitoring always happen.
 
@@ -73,12 +84,13 @@ For any ticket that changes prod, steps 8 to 10 never shrink: the human yes, the
    - **It breaks nothing else.** The repo's documented checks (its CI config or agent rules file names them: the full test suite and the linter) pass for every crate or package touched, and the blast-radius check from golden rule 3 is written up.
 
    If either fails, go back to step 3. When the tier skips this step, step 3's runs and step 4's blast-radius review stand in. Done when both hold.
-7. **PR.** Push `<prefix>/<NN-slug>` and open a PR against `main`. Write the body with `/mattpocock-skills:pr`. The body says `Closes #<n>` and covers the issue, the fix, how it was tested, the blast radius, the release and monitoring plan, the tier, and any other notes. Done when the PR is open and its body says `Closes #<n>`.
-8. **Human sign-off and merge.** Flag **Needs human** on the ticket. The review is due within 2 working days of the PR opening and never past 3; chase the reviewer on day 2. A human approves and merges the PR; agents never merge. Change requests go back to step 3. Done when the PR is on `main`, for Operational, when the human yes is in the log, or for Research, when the human's choice of follow-ups is in the log.
+7. **PR.** Push `<prefix>/<NN-slug>` and open a PR against `main`. Write the body with `/mattpocock-skills:pr`. The body says `Refs #<n>` and covers the issue, the fix, how it was tested, the blast radius, the release and monitoring plan, the tier, and any other notes. Done when the PR is open and its body says `Refs #<n>`.
+8. **Human sign-off and merge.** Flag **Needs human** on the ticket. The review is due within 2 working days of the PR opening and never past 3; chase the reviewer on day 2. A human approves and merges the PR; agents never merge. This sign-off is on the fix alone; step 13 reviews the rest. Change requests go back to step 3. Done when the PR is on `main`, for Operational, when the human yes is in the log, or for Research, when the human's choice of follow-ups is in the log.
 9. **Deploy.** Deploy under golden rules 4 to 6: rollback target and baseline first, then alone, inside the window. Done when the deploy has finished.
 10. **Monitor.** Monitor under golden rule 6, against the baseline. Done when the service is verified healthy with the change in it.
-11. **Close and teardown.** Tell the requester in a comment on the issue, confirm the issue is closed (see **Closing**), then run the teardown below. Done when the requester is told, the issue is closed, and none of the ticket's files are left on disk.
-12. **Comment cleanup.** Run `/cleanup-comments` on the files the ticket's diff touched, in a fresh worktree on `<prefix>/<NN-slug>-comments` off `origin/main`: it clears the comments and brings every docstring up to date. It ships as its own PR, which keeps the ticket's fix one fix (golden rule 1), and a human merges it. Remove the worktree once the PR is open. Done when the ticket's log links that PR, or says the scope needed no change.
+11. **Teardown.** Tell the requester in a comment on the issue, then run the teardown below. The issue stays open for step 13. Done when the requester is told and none of the ticket's files are left on disk.
+12. **Comment cleanup.** Run `/cleanup-comments` on the files the ticket's diff touched, in a fresh worktree on `<prefix>/<NN-slug>-comments` off `origin/main`: it clears the comments and brings every docstring up to date. It ships as its own PR, which keeps the ticket's fix one fix (golden rule 1). Remove the worktree once the PR is open. Done when the ticket's log links that PR, or says the scope needed no change.
+13. **Human review.** Unless the project settings say otherwise, flag **Needs human** for the final review of everything the ticket left behind: the comment-cleanup PR, the issue's log and plan, and nothing left on disk. The human merges the comment-cleanup PR, and fixes anything else they want changed in their own PR or a new ticket. Then close the issue with `gh issue close <n>` and remove the step label. Done when the comment-cleanup PR is merged or closed, the human's review is in the log, and the issue is closed with no step label.
 
 ## Cleanup
 

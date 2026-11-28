@@ -4,10 +4,9 @@ Small, common tools every machine gets. Each folder holds one tool and a README:
 
 | Folder | What it is |
 |--------|------------|
-| `access/` | The rules for scoped key-access scripts, which live in `~/context/access/` |
-| `aliases/` | Shell aliases and small functions, sourced from `~/.zshrc` |
-| `clean-slate/` | Backs up and wipes the paths you pass it, so a machine can start clean |
-| `macros/` | Key-bound macros: make a ticket, start a chat, close a window |
+| `secret-access/` | The rules for scoped secret access scripts, which live in `~/context/secret-access/` |
+| `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` - keep or drop any, except `caffeine` |
+| `macros/` | Key-bound macros: make a ticket, start a chat |
 | `statusline/` | A spec for the agent's status line: model, context, usage limits and pace |
 | `system-tui/` | A terminal dashboard for the machine and its agent sessions |
 

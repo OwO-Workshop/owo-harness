@@ -1,5 +1,6 @@
 #!/bin/bash
-# Shared pieces for the macros - sourced, never run on its own. macOS only, the terminals are driven with AppleScript.
+# The code every macro shares, written once here so each macro stays short - sourced, never run on its own.
+# macOS only, the terminals are driven with AppleScript.
 
 # Which agent the macros run lives in this machine's settings, outside the repo - INSTALL.md writes the file
 # A hotkey runs the macros without your shell profile, so a ~/.zshrc export never reaches them

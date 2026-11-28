@@ -11,8 +11,8 @@ When it's done, the machine looks like this:
 ├── harness/        this repo - pull only
 ├── credentials/    filled from harness/templates/credentials
 ├── repos/          read-only reference clones
-├── backups/        clean-slate zips
-├── access/         scoped key scripts written on this machine
+├── backups/        wipe backups
+├── secret-access/ scoped secret access scripts written on this machine
 ├── cache/          the statusline's usage cache, usage.txt
 └── machine.env     this machine's settings - which agent the macros run, what the dashboard watches
 ```
@@ -32,34 +32,30 @@ Only `harness/` is git. The rest is this machine's and never goes in the repo.
 | Strongest model, effort | `opus`; the subagent `effort` setting (`low`/`medium`/`high`) | **unconfirmed** | **unconfirmed** |
 | Built-in code review | `/code-review` | **unconfirmed** | **unconfirmed** |
 | Status line | runs `statusline.py` | built-in items only | runs `statusline.py` |
-| Clean-slate paths | `~/.claude ~/.claude.json` | `~/.codex ~/.agents` | `~/.gemini` |
+| Wipe paths | `~/.claude ~/.claude.json` | `~/.codex ~/.agents` | `~/.gemini` |
 
 The middle rows fill the generic terms in the rules and skills: "the repo's agent rules file", "the repo's skills folder", "the strongest available model", "the harness's built-in code review".
 
-## 0. Clone, and optionally start clean
+## 0. Clone, and optionally wipe
 
     git clone https://github.com/constdecimals9/const-decimals-harness.git /tmp/harness-install
 
-To start from a clean slate, run the wipe from that clone, in a plain terminal with no agent open **(human)**. Pass `~/context` plus the clean-slate paths of every harness from the table - paths that don't exist are skipped:
+Ask the human whether to wipe every agent's old context first **(human)**. On a yes, read `/tmp/harness-install/skills/wipe-agent-context/SKILL.md` and run it from that clone - skills aren't installed yet. It finds the old context, starting from the table's Wipe paths, zips it to `~/context/backups/<date>.zip`, and deletes it only once the human says yes **(human)**. `~/context/backups/` survives, and the skill hands back the restore command.
 
-    /tmp/harness-install/tools/clean-slate/clean-slate.sh ~/context ~/.claude ~/.claude.json ~/.codex ~/.agents ~/.gemini
+The agent running it lives in its own harness's Wipe paths, so the skill leaves that home for last: the human quits the agent, runs the one `rm -rf` it hands over, starts a fresh session (logging in again), and picks this file back up at step 1 **(human)**.
 
-It zips every path that exists to `~/context/backups/<date>.zip`, checks the zip, then asks before deleting anything. `~/context/backups/` survives. Each harness asks you to log in again afterwards. To restore: `cd ~ && unzip ~/context/backups/<date>.zip`.
-
-If `~/context/.git` exists, `~/context` is an old clone of this repo from before `harness/` - take the clean slate, then bring this machine's data back: `cd ~ && unzip ~/context/backups/<date>.zip 'context/credentials/*' 'context/repos/*'`.
-
-Check: `ls ~/context` shows only `backups/` (plus `credentials/` and `repos/` if you restored them), or nothing if you skipped the wipe.
+Check: `ls ~/context` shows only `backups/` (plus `credentials/` and `repos/` if the skill restored them), or nothing if the human skipped the wipe.
 
 ## 1. Lay down ~/context
 
     mkdir -p ~/context && mv /tmp/harness-install ~/context/harness
-    cd ~/context && mkdir -p credentials/boxes repos backups access cache
+    cd ~/context && mkdir -p credentials/boxes repos backups secret-access cache
     cp -n harness/templates/credentials/README.md credentials/README.md
     cp -n harness/templates/credentials/boxes/connection-guide.md credentials/boxes/connection-guide.md
 
 If `~/context/harness` already exists, `git -C ~/context/harness pull` in place of the `mv`, and `rm -rf /tmp/harness-install`.
 
-Check: `git -C ~/context/harness status` is clean, and `ls ~/context` shows `access backups cache credentials harness repos`.
+Check: `git -C ~/context/harness status` is clean, and `ls ~/context` shows `backups cache credentials harness repos secret-access`.
 
 ## 2. Harnesses
 
@@ -74,9 +70,10 @@ Check, for each harness: start a session and ask what it would name a bug-fix br
 
 ## 3. Machine settings
 
-Ask the human which harness the macros start and the dashboard watches - one per machine **(human)**. Write `~/context/machine.env` from the block in that harness's section, then add two lines:
+Ask the human which harness the macros start and the dashboard watches - one per machine **(human)**. Write `~/context/machine.env` from the block in that harness's section, then add these lines:
 
 - `PROJECT_ROOT="code"` - where the human keeps code, relative to `~`. Ask; default `code`.
+- `TICKETS_FOLDER="$HOME/tickets"` and `PLAYGROUND_FOLDER="$HOME/playground"` - where the macros make tickets and chats. Ask; defaults as shown.
 - Append the process names of any other AI apps on the machine to `AI_PROCESS_KEYWORDS`, from `chatgpt copilot cursor perplexity codeium tabnine aider`.
 
 The file is bash: the macros source it, and the dashboard reads its `NAME="value"` lines. What each key does is in `~/context/harness/tools/macros/README.md` and `~/context/harness/tools/system-tui/README.md`.
@@ -94,20 +91,20 @@ Check: a new shell has `ghs` and `caffeine`, the statusline shows in a new sessi
 
 ## 5. Make it yours
 
-Every file a person makes their own holds a spot ready to fill: a heading, table rows or a commented line with `<placeholders>`. Walk this list with the human, one item at a time **(human)**. An item they skip keeps its default.
+Every file a person makes their own holds a spot ready to fill: a heading, an empty table or a commented line with `<placeholders>`. Walk this list with the human, one item at a time **(human)**. An item they skip keeps its default.
 
 - **Branch handle:** the `<username>` in the Git rules of `rules/AGENTS.md`. Agents derive it from the GitHub login - confirm it with the human.
 - **Voice:** you can make this your own - add your samples under **Your voice** in `~/context/harness/guides/voice.md`. Otherwise the default voice stands.
-- **Credentials:** replace every `<placeholder>` row in `~/context/credentials/README.md` and `~/context/credentials/boxes/connection-guide.md` with the real setup - one row per box, account, database, RPC, API key and fund-moving key. Delete a placeholder row with nothing to replace it.
+- **Credentials:** fill the empty tables and sections in `~/context/credentials/README.md` and `~/context/credentials/boxes/connection-guide.md` with the real setup - one row per box, account, database, RPC, API key and fund-moving key.
   - A "Where" cell gets a location - an AWS secret name or a file path. The key, password or token stays there.
   - "Real access" gets what the credential can actually do, found by trying a read, never guessed from its name.
   - Note a database that's only reachable through a tunnel, and name the box.
   - Run every command written into the connection guide, read-only, before it goes in.
-- **Access scripts:** the first time an agent needs a key, it writes a scoped script into `~/context/access/`, by `~/context/harness/tools/access/README.md`.
+- **Secret access scripts:** the first time an agent needs a key, it writes a scoped script into `~/context/secret-access/`, by `~/context/harness/tools/secret-access/README.md`.
 - **Reference repos:** clone the repos you read often into `~/context/repos/`.
-- **Aliases:** shared ones go under `YOUR ALIASES` in `~/context/harness/tools/aliases/aliases.zsh`; machine-only ones (box names, local paths) go in `~/.zshrc`, below the `source` line. Each is one line, with a comment above saying what it does. An alias wraps a command that already exists - anything with logic is a function, or a script in its own `tools/` folder once it outgrows a few lines.
-- **Macro folders:** where tickets and chats land - `TICKETS_FOLDER` in `~/context/harness/tools/macros/new-ticket.sh` and `PLAYGROUND_FOLDER` in `new-chat.sh`. Defaults `~/tickets` and `~/playground`.
-- **Ticket template:** anything every ticket should start with goes in `~/tickets/Template/` - its rules file and `.gitignore`.
+- **Aliases:** the ones in `aliases.zsh` are suggestions - drop any but `caffeine`, which the system dashboard needs. Shared ones go under `YOUR ALIASES` in `~/context/harness/tools/aliases/aliases.zsh`; machine-only ones (box names, local paths) go in `~/.zshrc`, below the `source` line. Each is one line, with a comment above saying what it does. An alias wraps a command that already exists - anything with logic is a function, or a script in its own `tools/` folder once it outgrows a few lines.
+- **Macro folders:** where tickets and chats land - `TICKETS_FOLDER` and `PLAYGROUND_FOLDER` in `~/context/machine.env`, from step 3. Defaults `~/tickets` and `~/playground`.
+- **Ticket template:** anything every ticket should start with goes in `Template/` inside your tickets folder - its rules file and `.gitignore`.
 
 Check: `grep -rn '<[a-z][a-z /-]*>' ~/context/credentials` finds nothing.
 
@@ -224,7 +221,7 @@ AI_PROCESS_KEYWORDS="claude anthropic"
     find ~/.claude/skills -maxdepth 1 -type l -lname "$HOME/context/harness/skills/*" -delete
     rm ~/.claude/CLAUDE.md
 
-Then the skill packs' uninstall lines, and delete the `statusLine` and `DISABLE_AUTOUPDATER` entries from `~/.claude/settings.json`. `~/.claude/` itself holds sessions and settings - delete it only for a clean slate.
+Then the skill packs' uninstall lines, and delete the `statusLine` and `DISABLE_AUTOUPDATER` entries from `~/.claude/settings.json`. `~/.claude/` itself holds sessions and settings - delete it only when wiping the machine.
 
 ---
 
@@ -294,7 +291,7 @@ AI_PROCESS_KEYWORDS="codex openai chatgpt gpt-4 gpt4"
     rm ~/.codex/AGENTS.md
     find ~/.agents/skills -maxdepth 1 -type l -lname "$HOME/context/harness/skills/*" -delete
 
-Then the skill packs' uninstall lines. `~/.codex/` holds sessions and config - delete it only for a clean slate.
+Then the skill packs' uninstall lines. `~/.codex/` holds sessions and config - delete it only when wiping the machine.
 
 ---
 
@@ -370,4 +367,4 @@ Undo the install the way it went in (**unconfirmed** until the source above is w
     rm ~/.gemini/AGENTS.md
     find ~/.gemini/config/skills -maxdepth 1 -type l -lname "$HOME/context/harness/skills/*" -delete
 
-Copies, if the skills fell back to them, go by name: `rm -rf ~/.gemini/config/skills/{ticket-runbook,cleanup-comments}`. Then the skill packs' uninstall line, and delete the `statusLine` entry from `~/.gemini/antigravity-cli/settings.json`. `~/.gemini/` holds sessions and settings - delete it only for a clean slate.
+Copies, if the skills fell back to them, go by name: one `rm -rf ~/.gemini/config/skills/<name>` per folder in `~/context/harness/skills/`. Then the skill packs' uninstall line, and delete the `statusLine` entry from `~/.gemini/antigravity-cli/settings.json`. `~/.gemini/` holds sessions and settings - delete it only when wiping the machine.

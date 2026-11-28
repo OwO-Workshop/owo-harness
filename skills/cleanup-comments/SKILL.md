@@ -33,7 +33,7 @@ Done when the rule passes at the new ceiling and the estimate is reported.
 
 Last, walk the scope again, item by item: every module, type, trait, function and method.
 
-Every public item needs a docstring, and so does any private item a reader would have to open to learn what it does. A docstring states the item's **contract**: what it does or holds, what it returns, when it fails, what it changes beyond its return value, and any invariant it keeps. Keep it brief: one summary line, then a line for each part of the contract the name and signature leave out. Read the body before writing, so the contract is what the code does now. Use the repo's docstring form (`///` and `//!` in Rust, `"""` in Python, `/** */` in TypeScript).
+Every public item needs a docstring, and so does any private item a reader would have to open to learn what it does. A docstring states the item's **contract**: what it does or holds, what it returns, when it fails, what it changes beyond its return value, and any invariant it keeps. Keep it brief: one summary line, then a line for each part of the contract the name and signature leave out. Read the body before writing, so the contract is what the code does now.
 
 Rewrite every docstring that has drifted from the code or only restates the name. Every run does this pass, so the docstrings track the code.
 
