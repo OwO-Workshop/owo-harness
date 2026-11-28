@@ -8,11 +8,9 @@ For example:
 
     Big-Model 2·high │ ctx 27% 268k │ 5h 32% ⟳3h36m │ 7d 5% ⟳6d8h │ pace +4%
 
-No script ships: build this spec as one executable file, `statusline.py`, following `~/context/harness/guides/programming.md`.
+No script ships: build this spec as one executable file, `statusline.py`, following `~/context/harness/guides/programming.md`. Use Python stdlib only, so there's nothing to pin. The harness must run a command for its status line.
 
-- **Standard library only:** Python stdlib, so there's nothing to pin.
-- **Install:** step 6 of `~/context/harness/INSTALL.md` says where the file goes and how to wire it, from the status-line facts its Know your harness step found.
-- **Requirement:** the harness must run a command for its status line.
+Step 6 of `~/context/harness/INSTALL.md` says where the file goes and how to wire it, from the status-line facts its Know your harness step found.
 
 ## Input
 
@@ -31,14 +29,13 @@ Eight inputs feed the segments. A `FIELDS` dict at the top of the script maps ea
 | `seven_day_used_percentage` | Share of the 7-day plan window used, 0 to 100 |
 | `seven_day_resets_at` | When the 7-day window resets, epoch seconds |
 
-- **Missing:** an input is missing when its path is unmapped, isn't in the JSON, or holds a value that won't parse.
-- **Rounding:** every percentage rounds to a whole number.
+An input is missing when its path is unmapped, isn't in the JSON, or holds a value that won't parse. Every percentage rounds to a whole number.
 
 ## Never crash
 
-- A missing input drops or dims only its own segment, as each segment below says, and the rest of the line still prints.
-- Empty stdin counts as an empty object, so it prints `? │ ctx -- │ plan n/a`.
-- Anything else that goes wrong - JSON that won't parse, a top level that isn't an object, any exception - prints a dim `statusline` and exits 0.
+A missing input drops or dims only its own segment, as each segment below says, and the rest of the line still prints. Empty stdin counts as an empty object, so it prints `? │ ctx -- │ plan n/a`.
+
+Anything else that goes wrong - JSON that won't parse, a top level that isn't an object, any exception - prints a dim `statusline` and exits 0.
 
 ## Segments
 
@@ -78,14 +75,9 @@ ANSI SGR codes: green, yellow, red and bold red for the scales, bold and dim for
 
 Every run with any plan-window input present also writes one row to `~/context/cache/usage.txt`. The system dashboard (`~/context/harness/tools/system-tui/`) reads it. The path names no harness, so it's the same file whichever agent runs.
 
-- The row is tab-separated, then a newline: `epoch`, `5h %`, `5h reset`, `7d %`, `7d reset`, `pace`.
-- `epoch` is now, in whole seconds.
-- The resets are countdown strings (`3h36m`, `now`), in the reset countdown format.
-- The percentages and pace are whole numbers.
-- A missing value is an empty field.
-- Create the folder if it's missing.
-- Write a temp file beside the cache, then rename it over the old one, so a reader never sees half a row.
-- Skip a failed write silently - the cache is a side channel, and the line still prints.
+The row is tab-separated, then a newline: `epoch`, `5h %`, `5h reset`, `7d %`, `7d reset`, `pace`. `epoch` is now, in whole seconds. The resets are countdown strings (`3h36m`, `now`), in the reset countdown format. The percentages and pace are whole numbers. A missing value is an empty field.
+
+Create the folder if it's missing. Write a temp file beside the cache, then rename it over the old one, so a reader never sees half a row. Skip a failed write silently - the cache is a side channel, and the line still prints.
 
 ## Check
 
@@ -95,9 +87,9 @@ With `FIELDS` filled in, pipe a sample holding only a model (`Big-Model`), a con
 
 Then:
 
-1. **Plan windows:** add the four plan-window inputs. Done when the full line prints and `~/context/cache/usage.txt` holds a fresh six-field row.
-2. **Bad input:** pipe `not json`. Done when it prints `statusline` and exits 0.
-3. **Live:** open a new session. Done when the line shows under the prompt.
+1. Add the four plan-window inputs. Done when the full line prints and `~/context/cache/usage.txt` holds a fresh six-field row.
+2. Pipe `not json`. Done when it prints `statusline` and exits 0.
+3. Open a new session. Done when the line shows under the prompt.
 
 ## Uninstall
 

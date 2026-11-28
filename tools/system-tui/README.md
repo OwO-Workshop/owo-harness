@@ -22,10 +22,7 @@ sysinfo = "=0.39.6"
 
 `rust-toolchain.toml`: `[toolchain]` with `channel = "1.99.0"`.
 
-Beyond those three crates, everything goes through the standard library or a shell command:
-
-- Session logs are parsed by an embedded `python3 -c` script that prints tab-separated rows, so the crate carries no JSON dependency.
-- Network bytes come from `nettop`, project sizes from `du`, the timezone from `date +%z`, and keep-awake from `caffeinate`.
+Beyond those three crates, everything goes through the standard library or a shell command. Session logs are parsed by an embedded `python3 -c` script that prints tab-separated rows, so the crate carries no JSON dependency. Network bytes come from `nettop`, project sizes from `du`, the timezone from `date +%z`, and keep-awake from `caffeinate`.
 
 ## Machine settings
 
@@ -83,11 +80,14 @@ Summing RSS double counts shared pages. That's close enough to see who's eating 
 Session logs differ by harness, so two values hold the harness's part. The install fills both from the session-log facts found in the Know your harness step of `~/context/harness/INSTALL.md`:
 
 - `SESSION_LOGS_GLOB`, from the machine settings. Every matching file modified in the last 30 minutes is one session.
-- `SESSION_READER_PY: &str` - a const, the embedded python script, written at build time. It takes the session files as arguments and prints `age\tctx\tcwd\tlabel` per session:
-  - `label` (WORKING ON): the session's first user prompt, skipping text the harness injects around it. Read only the first 40 lines for it. Collapse whitespace and cut it to 150 chars.
-  - `ctx` (CTX): the context size at the newest turn - every input token the model saw, cached ones included. Read only the last 64 KB for it. Shown as `149k`.
-  - `cwd` (WHERE): the session's working folder. WHERE shows its last path part.
-  - `age` (AGE): seconds since the file last changed.
+- `SESSION_READER_PY: &str` - a const, the embedded python script, written at build time. It takes the session files as arguments and prints `age\tctx\tcwd\tlabel` per session.
+
+The script's fields:
+
+- `label` (WORKING ON): the session's first user prompt, skipping text the harness injects around it. Read only the first 40 lines for it. Collapse whitespace and cut it to 150 chars.
+- `ctx` (CTX): the context size at the newest turn - every input token the model saw, cached ones included. Read only the last 64 KB for it. Shown as `149k`.
+- `cwd` (WHERE): the session's working folder. WHERE shows its last path part.
+- `age` (AGE): seconds since the file last changed.
 
 Rust drops any row with fewer than 4 fields or a number that doesn't parse. With either value empty the panel says `no session logs configured`.
 
@@ -96,9 +96,7 @@ Rust drops any row with fewer than 4 fields or a number that doesn't parse. With
 - **Sampling:** a worker runs `nettop -P -L 1 -x -J bytes_in,bytes_out` every 2 s.
 - **Rows:** they look like `Safari Web Content.1804,34156099,1198683,`. The PID follows the last `.` of the first field. Skip unparseable rows.
 - **Rate:** the saturating byte delta between two samples, over the elapsed time.
-- **AI processes** show in magenta. A process counts as AI when its lowercase name plus executable path contains any keyword from:
-  - the built-in list of model runtimes and ML libraries: `ollama llama "lm studio" lmstudio mlx whisper stable-diffusion diffusion comfyui vllm koboldcpp huggingface torch tensorflow onnx langchain llm`
-  - `AI_PROCESS_KEYWORDS` from the machine settings.
+- **AI processes** show in magenta. A process counts as AI when its lowercase name plus executable path contains any keyword from `AI_PROCESS_KEYWORDS` in the machine settings or from the built-in list of model runtimes and ML libraries: `ollama llama "lm studio" lmstudio mlx whisper stable-diffusion diffusion comfyui vllm koboldcpp huggingface torch tensorflow onnx langchain llm`.
 - **Interpreters** (`python node bun deno uv ruby java electron`) also add their first 6 argv entries to the match. Only interpreters do, so a shell started from an AI tool's folder stays unmatched.
 
 **STORAGE** - one gauge per mount point, skipping repeats and disks with zero size, as many as fit. The label is the mount point (22 chars), then `<used> / <total>`.
@@ -113,11 +111,7 @@ Rust drops any row with fewer than 4 fields or a number that doesn't parse. With
 
 - Re-read at most every 10 s and keep the last good row. A row needs all 6 fields, and the numeric ones must parse.
 - Two gauges, `5h  32%   ↺3h36m` and `7d  5%   ↺6d8h`, then a blank line and `pace <±n%>  <mood>`.
-- Mood by pace:
-  - ≥ 5: `😴 coasting` (green)
-  - > -5: `👌 on pace` (green)
-  - > -15: `🔥 burning fast` (yellow)
-  - lower: `🔥🔥 torching it` (red)
+- Mood by pace: ≥ 5 `😴 coasting` (green), > -5 `👌 on pace` (green), > -15 `🔥 burning fast` (yellow), lower `🔥🔥 torching it` (red).
 - A row older than 5 minutes adds `(stale <n>m)` to the title.
 - No file: the panel says `no usage cached — needs the statusline in a live session`.
 - Unreadable row: it says `usage row unreadable — statusline format changed?`.

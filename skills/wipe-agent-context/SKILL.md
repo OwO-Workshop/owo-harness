@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Wipe agent context
 
-Backs up every bit of old agent context on this machine to one zip, then wipes it, so INSTALL.md can lay the harness down on a bare machine.
+Backs up all old agent context on this machine to one zip, then wipes it, so INSTALL.md can lay the harness down on a bare machine.
 
 **INSTALL.md** sits two folders up from this skill: `<clone>/INSTALL.md`. Its Know your harness step lists the facts a harness has, and its **Examples** table holds what earlier installs found - the **Wipe folders** row, plus the rules-file and skills-folder rows. Treat every cell as a lead to verify, not the answer.
 
@@ -16,20 +16,13 @@ Backs up every bit of old agent context on this machine to one zip, then wipes i
 
 Every path on the list holds to these. A path that breaks one comes off the list, and you tell the human why.
 
-- **Absolute, under `$HOME`, never `$HOME` itself.**
-  - Spell `~` out to the real home folder.
-  - Strip a trailing `/`.
-  - Drop any path with a `.` or `..` part.
-
-  That's what lets the restore command put everything back where it was.
+- **Absolute, under `$HOME`, never `$HOME` itself.** Spell `~` out to the real home folder, strip a trailing `/`, and drop any path with a `.` or `..` part. That's what lets the restore command put everything back where it was.
 
 - **`~/context/backups` and `~/context/machine.env` survive** - the backups, and the install wizard's answers that the rest of INSTALL.md reads. Every path sits outside them. The one exception is `~/context` itself, which is wiped around them.
 
 - **The smallest folder that's only agent context.** Take `~/.config/<tool>`, never `~/.config`. A folder that also holds the human's other things stays off the list.
 
-- **This clone and your working folder sit outside every path.**
-  - Read this skill from a folder you're about to wipe (say `~/context/harness`)? Clone fresh to `/tmp/harness-install` with the `git clone` line from INSTALL.md step 0, and start over from that copy.
-  - Working folder inside one? `cd ~` first.
+- **This clone and your working folder sit outside every path.** Read this skill from a folder you're about to wipe (say `~/context/harness`)? Clone fresh to `/tmp/harness-install` with the `git clone` line from INSTALL.md step 0, and start over from that copy. Working folder inside one? `cd ~` first.
 
 - **Back up first, ask second, delete third.** The wipe waits for a verified zip and the human's yes.
 

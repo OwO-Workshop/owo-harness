@@ -2,9 +2,7 @@
 
 One key, one script. Each macro opens the right folder in a new terminal and starts the agent there, already briefed.
 
-Bind them to spare keys - a macro pad's, or any key combo - and the whole Workflow in `~/context/harness/rules/AGENTS.md` starts from a key press.
-
-macOS only - the terminals are driven with AppleScript.
+Bind them to spare keys - a macro pad's, or any key combo - and the whole Workflow in `~/context/harness/rules/AGENTS.md` starts from a key press. macOS only: the terminals are driven with AppleScript.
 
 Each is also a shell command, `new-ticket` and `new-chat`, from `~/context/harness/tools/aliases/aliases.zsh`. Typed in a terminal, it asks its question right there.
 
@@ -17,11 +15,7 @@ Every answer is a whole line that waits for Enter, so dictated text sits there u
 | `new-ticket.sh` | a ticket | Asks what ticket we're on, then reopens a matching one or makes `$WORKSPACE_FOLDER/tickets/<Name>/` from `Template` with working clones of the repos it needs |
 | `new-chat.sh` | anything that isn't a ticket | Asks what we're talking about, makes `$WORKSPACE_FOLDER/chats/<Name>/` and starts the agent there |
 
-Each script's header says the rest.
-
-- **`macro-helpers.sh`** holds the code every macro shares.
-
-- **`ticket-template/`** seeds `$WORKSPACE_FOLDER/tickets/Template`, which every new ticket copies.
+Each script's header says the rest. `macro-helpers.sh` holds the code every macro shares. `ticket-template/` seeds `$WORKSPACE_FOLDER/tickets/Template`, which every new ticket copies.
 
 ## Install
 
@@ -68,14 +62,10 @@ Remove each key binding - the shortcut, and any macro pad mapping - then `source
 
 Copy the pattern of `new-chat.sh`:
 
-- **Header:** the values a person may change, as variables at the top.
-
-- **Terminal:** `source "$(dirname "$0")/macro-helpers.sh"`, then `reopen_in_terminal_unless_interactive "$0"` before the first question.
-
-- **Settings:** `load_agent_config`. It checks every key the macros need, `WORKSPACE_FOLDER` included - the macro writes under that folder.
-
-- **Start:** after the last question, `wait_for_enter_to_start "<what it's about to make>"`, and make nothing before it. End on `start_agent <session name> <first prompt>`.
-
-- **Bind:** `chmod +x` it, add its row to The macros table and its alias to `aliases.zsh`, and bind a key as in Install.
+1. Put the values a person may change as variables at the top of the header.
+2. `source "$(dirname "$0")/macro-helpers.sh"`, then `reopen_in_terminal_unless_interactive "$0"` before the first question.
+3. Call `load_agent_config`. It checks every key the macros need, `WORKSPACE_FOLDER` included - the macro writes under that folder.
+4. After the last question, `wait_for_enter_to_start "<what it's about to make>"`, and make nothing before it. End on `start_agent <session name> <first prompt>`.
+5. `chmod +x` it, add its row to The macros table and its alias to `aliases.zsh`, and bind a key as in Install.
 
 Done when its key opens a terminal asking its question and the agent starts in the macro's folder.

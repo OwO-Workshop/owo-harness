@@ -15,14 +15,10 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 
 ## Machine settings
 
-Tools read this machine's settings from `~/context/machine.env`: the install wizard writes the human's answers, and INSTALL.md's Machine settings step the harness facts. That covers which agent the macros run, the workspace folder they write to, and what the dashboard watches - `install-wizard/`, `macros/` and `system-tui/` explain each key.
+Tools read this machine's settings from `~/context/machine.env`. The install wizard writes the human's answers, and INSTALL.md's Machine settings step writes the harness facts. The settings cover which agent the macros run, the workspace folder they write to, and what the dashboard watches. `install-wizard/`, `macros/` and `system-tui/` explain each key.
 
 Keep machine-only values in that file, out of this repo.
 
 ## A good tool
 
-- **One job:** it does one thing, and its name says what.
-
-- **House stack:** it follows the stack and dependency rules in `~/context/harness/guides/programming.md`.
-
-- **A README:** what it does, how to build it, how to install and uninstall it, and a check.
+A good tool does one job, and its name says what. It follows the stack and dependency rules in `~/context/harness/guides/programming.md`. Its README covers what it does, how to build it, how to install and uninstall it, and a check.

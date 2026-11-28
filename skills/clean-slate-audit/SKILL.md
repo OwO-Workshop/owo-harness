@@ -7,11 +7,9 @@ description: "Clean slate audit: measure how far a repo is from a clean slate, s
 
 **Clean slate** is defined, with the rule to work toward it, under Clean slate in `~/context/harness/rules/AGENTS.md`.
 
-This audit measures the distance and proposes the shortest way back. It's a report of suggestions, and GitHub stays untouched until the human says yes to a specific item (step 4).
+This audit measures the distance and proposes the shortest way back. It only suggests: GitHub stays untouched until the human says yes to a specific item (step 4).
 
-**The repo** is the one the arguments name, or the current one.
-
-**Scratch files** go under `<scratchpad>/clean-slate-audit/`.
+Audit the repo the arguments name, or the current one. Scratch files go under `<scratchpad>/clean-slate-audit/`.
 
 ## 1. Gather
 
@@ -42,9 +40,7 @@ Done when every open issue and PR has a row in your scratch notes with those fie
 
 ## 2. Bucket
 
-Put every item in exactly one bucket, with the evidence that puts it there.
-
-Read the code and `git log` on `main` before calling anything fixed or stale.
+Put every item in exactly one bucket, with the evidence that puts it there. Read the code and `git log` on `main` before calling anything fixed or stale.
 
 **Issues:**
 
@@ -68,16 +64,9 @@ Hand the report back in three parts:
 
 1. **Distance:** open issues, open PRs, and the oldest open item with its age.
 2. **Items:** one line each - `#N <title> - <bucket> - <evidence>`.
-3. **Order:** the sequence that shrinks the count fastest. Note which items unblock others.
+3. **Order:** the sequence that shrinks the count fastest, noting which items unblock others. It runs: closes, merge-intos, stale PRs and needs-human calls (one human yes or answer each); then PRs ready for review; then finishes and PRs that need changes; then implements, smallest tier first.
 
-The order runs:
-
-1. Closes, merge-intos, stale PRs and needs-human calls - one human yes or answer each.
-2. PRs ready for review.
-3. Finishes and PRs that need changes.
-4. Implements, smallest tier first.
-
-Then log the run: append a dated entry to `~/context/audits/<project>.md`, creating it if it's missing. The entry format lives under Audits in `~/context/harness/rules/AGENTS.md`. Here the headline is the distance, and what the human acted on gets filled in at step 4.
+Then log the run: append a dated entry to `~/context/audits/<project>.md`, creating it if it's missing. The entry format lives under Audits in `~/context/harness/rules/AGENTS.md`; here the headline is the distance, and what the human acted on gets filled in at step 4.
 
 Done when the item count in the report matches step 1's, each item has a place in the order, and the log entry is appended.
 

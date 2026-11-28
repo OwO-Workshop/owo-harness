@@ -5,11 +5,7 @@ description: "Comment cleanup: sort and act on every code comment in a scope, th
 
 # Cleanup comments
 
-**The scope** is the path or code the arguments name.
-
-With no arguments, it's every file the current ticket's diff touched: `git diff --name-only <base>...<ticket branch>`.
-
-With no ticket either, ask the user for a scope.
+**The scope** is the path or code the arguments name. With no arguments, it's every file the current ticket's diff touched: `git diff --name-only <base>...<ticket branch>`. With no ticket either, ask the user for a scope.
 
 ## 1. Sort and act on every comment
 
@@ -50,11 +46,9 @@ Done when the rule passes at the new ceiling, lets docstrings through, and the e
 
 ## 3. Docstrings
 
-Walk the scope item by item: every struct, field, trait, constant, function and method. Every run does this pass.
+Every run walks the scope item by item. Every struct, trait and function needs a docstring, methods included, public or private, plus every struct field and every constant.
 
-**Who needs one:** every struct, trait and function, methods included, public or private, plus every struct field and every constant.
-
-**What it states:** the item's **contract**.
+A docstring states the item's **contract**:
 
 - What it does or holds.
 - What it takes.

@@ -16,32 +16,19 @@ The patterns behind the Code and Comments rules in `~/context/harness/rules/AGEN
 
 Four tiers, each a step up. A lower tier proves the parts; a higher one proves the whole and finds what the lower ones missed.
 
-| Tier | Proves | Runs |
-|------|--------|------|
-| 1 Unit | one function or type keeps its contract | every save |
-| 2 Integration | the real build works against the real systems around it | every PR |
-| 3 Sim | the whole system holds up on sim adapters, through faults and recorded or generated data | saved cases every PR, long runs before every release |
-| 4 Agent fuzzing | the system survives someone trying to break it | before every release |
+1. **Unit** proves one function or type keeps its contract, and runs every save. In memory, with a sim value at every seam. Tests sit in the same file under `#[cfg(test)] mod tests`, table-driven where the cases are data (codec round-trips).
 
-1. **Unit.** In memory, with a sim value at every seam. Tests sit in the same file under `#[cfg(test)] mod tests`, table-driven where the cases are data (codec round-trips).
+2. **Integration** proves the real build works against the real systems around it, and runs every PR. Run the compiled release artifact - you test what you ship. This tier is also the drift check: here's where a sim adapter that no longer matches the real system shows.
 
-2. **Integration.** Run the compiled release artifact - you test what you ship. This tier is also the drift check: here's where a sim adapter that no longer matches the real system shows.
+3. **Sim** proves the whole system holds up on sim adapters, through faults and recorded or generated data. Saved cases run every PR, long runs before every release. A sim adapter sits at every seam (see Layout), driven through the entry points. One seed drives every random choice and the sim clock; every run prints it, and seed plus commit replays the run exactly. Each run injects faults from the seed, runs a calm phase with faults off, then checks invariants: each event lands once, nothing private leaks, the system is healthy once calm. Scripted scenarios stop at the first divergence and report expected, then actual.
 
-3. **Sim.** A sim adapter at every seam (see Layout), driven through the entry points.
-   - **Deterministic.** One seed drives every random choice and the sim clock. Every run prints it, and seed plus commit replays the run exactly.
-   - **Faults, then calm, then invariants.** Each run injects faults from the seed, runs a calm phase with faults off, then checks: each event lands once, nothing private leaks, the system is healthy once calm.
-   - **Scripted scenarios stop at the first divergence** and report expected, then actual.
+4. **Agent fuzzing** proves the system survives someone trying to break it, and runs before every release. An agent with CLI or program access to everything tries to break it, unscripted. It goes in through the seams: every input a unit reads is named, so the agent can mutate it, and a test fails when a new outbound call isn't registered as a fuzzable input. A panic is a finding; a returned error isn't. Every real failure becomes a saved case in the lowest tier that reproduces it, so nothing gets found twice.
 
-4. **Agent fuzzing.** An agent with CLI or program access to everything tries to break it, unscripted.
-   - **It goes in through the seams.** Every input a unit reads is named, so the agent can mutate it. A test fails when a new outbound call isn't registered as a fuzzable input.
-   - **A panic is a finding; a returned error isn't.**
-   - **Every real failure becomes a saved case** in the lowest tier that reproduces it, so nothing gets found twice.
-
-**CI replays, people explore.** CI runs every saved case and a few fixed seeds. Long generated runs stay local, and the PR states the commit, the seed and the result.
+CI replays, people explore. CI runs every saved case and a few fixed seeds. Long generated runs stay local, and the PR states the commit, the seed and the result.
 
 ### Agent entry points
 
-**Every system ships agent entry points:** a CLI or API that reads state, triggers actions, injects faults and queries health for every part. Tier 4 needs them, and sims drive the same doors.
+Every system ships agent entry points: a CLI or API that reads state, triggers actions, injects faults and queries health for every part. Tier 4 needs them, and sims drive the same doors.
 
 ```bash
 orders state --order-id 42 --json
@@ -81,7 +68,7 @@ assert_eq!(stock_on_hand(&fixture, item_id)?, stock_before - quantity_ordered);
 
 ## Stack
 
-**Supply chain first.** Every package is someone else's code on our machines, and an attack rides in on an ordinary update. So: core technology, with every package held to AFCAP below.
+Supply chain first. Every package is someone else's code on our machines, and an attack rides in on an ordinary update. So: core technology, with every package held to AFCAP below.
 
 - **Rust whenever it can do the job.** All compiled code is Rust - one toolchain, one dependency tree to audit.
 
@@ -105,9 +92,7 @@ tokio = { workspace = true }
 
 - **Take the crate when hand-rolling is riskier** - crypto, TLS, parsing untrusted input - and it's well audited. When in doubt, ask - a new dependency is a supply-chain call, a system decision worth stopping a ticket for.
 
-- **Pin every dependency to an exact version:** `"=1.0.100"` in Cargo, `"1.98.4"` in `package.json`, `==2.32.3` for pip. An update is then a reviewed diff.
-  - That covers CI tools (`cargo-sort`, `cargo-nextest`, installer scripts) and the toolchain (`rust-toolchain.toml`).
-  - Pin the external crates especially - the common habit pins only your own path crates and leaves the rest floating.
+- **Pin every dependency to an exact version:** `"=1.0.100"` in Cargo, `"1.98.4"` in `package.json`, `==2.32.3` for pip. An update is then a reviewed diff. That covers CI tools (`cargo-sort`, `cargo-nextest`, installer scripts) and the toolchain (`rust-toolchain.toml`). Pin the external crates especially - the common habit pins only your own path crates and leaves the rest floating.
 
 - **Versions live once, at the workspace root.** Members declare `x = { workspace = true }` and features are set at the root, so one edit bumps a dependency everywhere.
 
@@ -149,9 +134,7 @@ pub trait Http: Send + Sync {
 
 - **The sim world routes by destination** to its fake servers, and fails on any destination it wasn't given, so a sim can't reach the network.
 
-- **Real or sim is picked at build time.** Sim adapters sit behind one additive `sim` feature, and each struct takes its adapters as constructor arguments.
-  - A runtime flag would ship the fakes in the image, where one stray variable turns them on in prod.
-  - CI fails if `sim` is in the shipped dependency tree or a sim binary is in the image.
+- **Real or sim is picked at build time.** Sim adapters sit behind one additive `sim` feature, and each struct takes its adapters as constructor arguments. A runtime flag would ship the fakes in the image, where one stray variable turns them on in prod. CI fails if `sim` is in the shipped dependency tree or a sim binary is in the image.
 
 ### Sim data
 
@@ -250,9 +233,7 @@ if order.owner_id != expected_owner_id {
 
 How to meet AGENTS.md's "every error is handled":
 
-- **Asserts guard invariants** - states only a bug in our own code can reach. Outside input gets an error.
-  - Compile-time asserts, like the one in Types, cost nothing.
-  - For runtime asserts, `assert!` stays in release and `debug_assert!` drops out of a hot path. Each project picks, and its README says which.
+- **Asserts guard invariants** - states only a bug in our own code can reach. Outside input gets an error. Compile-time asserts, like the one in Types, cost nothing. For runtime asserts, `assert!` stays in release and `debug_assert!` drops out of a hot path. Each project picks, and its README says which.
 
 - **Domain errors get a small enum with explicit codes.** Everything else uses the platform's built-in errors. Explicit numbers keep codes stable when variants move - clients and tests match on them:
 

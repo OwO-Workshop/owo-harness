@@ -1,10 +1,6 @@
 # Connection guide
 
-How to reach every box.
-
-Names, hosts, account IDs, instance IDs and profile names live here.
-
-Keys, passwords and tokens stay in AWS or their file.
+How to reach every box. Names, hosts, account IDs, instance IDs and profile names live here. Keys, passwords and tokens stay in AWS or their file.
 
 ## 1. One-time setup
 

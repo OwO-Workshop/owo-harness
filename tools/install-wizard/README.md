@@ -2,7 +2,7 @@
 
 `install-wizard.sh` asks the human every question `~/context/harness/INSTALL.md` needs, one at a time, and saves the answers to `~/context/machine.env`. INSTALL.md step 0 hands it over; every later step reads the answers from the file.
 
-Each question shows its default, or the saved answer on a re-run - Enter keeps it. Every answer is a whole line that waits for Enter, so dictated text sits there until the human sends it. Nothing is written until the last screen, so Ctrl-C leaves `machine.env` as it was.
+Every answer is a whole line that waits for Enter, so dictated text sits there until the human sends it. Nothing is written until the last screen, so Ctrl-C leaves `machine.env` as it was.
 
 ## Run
 
@@ -10,7 +10,7 @@ In a plain terminal, from the clone it ships in:
 
     bash ~/context/harness/tools/install-wizard/install-wizard.sh
 
-At install the clone is still at `/tmp/harness-install`, so the path starts there. Needs bash 3.2 or newer. Nothing to install or uninstall - it runs in place.
+At install the clone is still at `/tmp/harness-install`, so the path starts there. Needs bash 3.2 or newer and runs in place.
 
 ## Answers
 

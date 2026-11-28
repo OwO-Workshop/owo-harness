@@ -5,7 +5,7 @@ description: "Ticket runbook: the 13 steps every ticket (a GitHub issue) runs, s
 
 # Ticket runbook
 
-Every ticket is a GitHub issue, and runs these 13 steps in order. After each step, tick it in the Rollout checklist, advance its step label, post its log comment, and sync the project's living doc if it keeps one.
+Every ticket is a GitHub issue and runs these 13 steps in order. After each step, tick it in the Rollout checklist, advance its step label, post its log comment, and sync the project's living doc if it keeps one.
 
 **Project settings** live in the project's agent rules file, under "Ticket runbook": the service, deploy window, freeze, shared code that needs extra care, outages confirmed as expected, and any change to step 13's human review. If that section is missing, settle it with the user and add it before step 9.
 
@@ -25,22 +25,16 @@ Everything about the ticket lives on GitHub, so one read gives the next agent al
 - **Log:** one dated comment per step: `YYYY-MM-DD step N: <what happened>`.
 - **Open questions:** each is its own comment starting `**Open question:**`, so anyone can answer it in a reply.
 - **Needs human:** when a step needs a human, comment `**Needs human:** <what, in plain words>` and swap `ready-for-agent` for `ready-for-human`. Swap back once it's handled.
-- **Research before asking a human.** Before flagging **Needs human** or posting an open question, try to answer it from the code, data, docs and earlier logs - up to three rounds, each logged on the issue.
-  - Flag a human if it's still open after three rounds, or if it's inherently human: approvals, deploys, prod writes, spend, a merge the merge policy gives a human, or a requester's intent no data shows.
-  - Otherwise, **bias to doing**: log the call with its evidence, and move on.
-- **Blocked:** use GitHub's native dependencies. Start a ticket only once every blocker is closed. To add an edge:
-  - get the blocker's database id: `gh api repos/{owner}/{repo}/issues/<blocker> --jq .id`
-  - link it: `gh api -X POST repos/{owner}/{repo}/issues/<n>/dependencies/blocked_by -F issue_id=<id>`
+- **Research before asking a human.** Before flagging **Needs human** or posting an open question, try to answer it from the code, data, docs and earlier logs - up to three rounds, each logged on the issue. Flag a human if it's still open after three rounds, or if it's inherently human: approvals, deploys, prod writes, spend, a merge the merge policy gives a human, or a requester's intent no data shows. Otherwise, **bias to doing**: log the call with its evidence, and move on.
+- **Blocked:** use GitHub's native dependencies. Start a ticket only once every blocker is closed. To add an edge, get the blocker's database id with `gh api repos/{owner}/{repo}/issues/<blocker> --jq .id`, then link it with `gh api -X POST repos/{owner}/{repo}/issues/<n>/dependencies/blocked_by -F issue_id=<id>`.
 - **Closing:** the issue closes in step 13, under either merge policy. The PR body says `Refs #<n>`, so merging the fix leaves the ticket open through deploy and monitoring.
 - **Local files are scratch.** Every agent briefed on the ticket keeps its scripts, data, reviews and notes under `<scratchpad>/<NN-slug>/`, so parallel agents keep their files apart. Name that path in every brief; step 11 deletes it.
 
 ### Step labels
 
-The issue wears one `runbook:<NN>-<step>` label: the first unticked Rollout step. The issue list then shows where every ticket stands.
+The issue wears one `runbook:<NN>-<step>` label: the first unticked Rollout step, so the issue list shows where every ticket stands. The checklist stays the record; the label mirrors it.
 
-- **Advance:** swap the label for the next step that applies, skipping `- [-]` steps: `gh issue edit <n> --remove-label runbook:03-implement --add-label runbook:04-reviews`.
-- **Finish:** remove the last label once step 13 is done. A closed issue still wearing one has work left.
-- **Record:** the checklist stays the record; the label mirrors it.
+To advance, swap the label for the next step that applies, skipping `- [-]` steps: `gh issue edit <n> --remove-label runbook:03-implement --add-label runbook:04-reviews`. Remove the last label once step 13 is done. A closed issue still wearing one has work left.
 
 Create the labels once per repo, before its first ticket - the step labels, plus the `ready-for-agent` and `ready-for-human` pair that Needs human swaps. If `gh label list --search runbook:` comes back empty, run:
 
@@ -61,10 +55,7 @@ Step 1 names the tier with a one-line reason. The PR body (for Research, the fin
 - **Small:** clear cause, about one file, no shared code.
 - **Standard:** everything else with a diff. Touching the shared code the project settings name always makes it Standard.
 - **Operational:** no code change: a config change, DB write, one-off job, restart or backfill. If it turns out to need code, it becomes Small or Standard and restarts at step 2.
-- **Research:** the ticket answers a question and changes nothing.
-  - Research is read-only on prod. A hypothesis test that needs a prod write or one-off job is its own Operational ticket.
-  - Research ends at findings. The follow-up tickets they suggest open only on my go-ahead (golden rule 1).
-  - The step 4 reviewer is briefed to break the conclusion, since a research agent handed a hypothesis tends to confirm it.
+- **Research:** the ticket answers a question and changes nothing. It is read-only on prod; a hypothesis test that needs a prod write or one-off job is its own Operational ticket. It ends at findings, and the follow-up tickets they suggest open only on my go-ahead (golden rule 1). The step 4 reviewer is briefed to break the conclusion, since a research agent handed a hypothesis tends to confirm it.
 
 Where a cell differs from the step, the cell replaces that part of the step and its done-line. An n/a cell marks the step `- [-]`.
 
@@ -120,7 +111,7 @@ Done when the fix is committed and the regression test and the full suite pass.
 
 ### 4. Reviews - `runbook:04-reviews`
 
-Run independent agent reviews of the diff, and save each to `<scratchpad>/<NN-slug>/reviews/`. The raw reviews stay local; only the answers to their findings reach the log.
+Run independent agent reviews of the diff and save each to `<scratchpad>/<NN-slug>/reviews/`. The raw reviews stay local; only the answers to their findings reach the log.
 
 - **Correctness:** a bug hunt over the diff - logic errors, unhandled and edge cases, and breaks of the repo's agent rules. Use the harness's built-in code review where it has one.
 - **Spec and standards:** `/mattpocock-skills:code-review` against the ticket and plan.
@@ -210,20 +201,12 @@ Every ticket ships under these rules. Exceptions need my say-so.
 
 2. **Smallest possible fix.** The step 4 smallest-fix review holds every diff to it.
 
-3. **Prove it breaks nothing.** Before release, check the blast radius:
-   - grep every caller of each function you touched
-   - run the tests and linter for every crate or package you touched
-   - write down what else could change, such as other services, integrations or stored rows, and why it won't
-
-   Shared code named in the project settings gets extra care.
+3. **Prove it breaks nothing.** Before release, check the blast radius: grep every caller of each function you touched, run the tests and linter for every crate or package you touched, and write down what else could change (other services, integrations, stored rows) and why it won't. Shared code named in the project settings gets extra care.
 
 4. **Release one at a time.** One ticket per deploy. Start the next deploy only once the last is verified healthy.
 
 5. **Deploy inside the window.** Prod deploys run inside the project's deploy window, clear of its freeze, and never late on a Friday.
 
-6. **Monitor after every release.** A finished dispatch isn't healthy yet. Watch logs, restarts and the ticket's own check, such as rows written or a key metric, until it's verified.
-   - **Before dispatching:** note the rollback target (the previous release) and snapshot a baseline - service state, throughput against the same hours the day before, one busy record spot-checked against its source, upstream dependencies, and background jobs.
-   - **After the deploy:** every system runs as well as before, or better. Anything below baseline or down blocks step 10 until it's restored (restart, rollback or fix).
-   - **Old problems count too.** Only the outages the project settings list as confirmed expected are exempt.
+6. **Monitor after every release.** A finished dispatch isn't healthy yet. Watch logs, restarts and the ticket's own check, such as rows written or a key metric, until it's verified. Before dispatching, note the rollback target (the previous release) and snapshot a baseline: service state, throughput against the same hours the day before, one busy record spot-checked against its source, upstream dependencies, and background jobs. After the deploy, every system runs as well as before, or better. Anything below baseline or down blocks step 10 until it's restored (restart, rollback or fix). Old problems count too; only the outages the project settings list as confirmed expected are exempt.
 
 7. **Prod writes are human-approved.** DB writes are dry-run in `BEGIN … ROLLBACK` first and need my yes. So do prod config, deploys and prod one-off jobs.
