@@ -29,7 +29,7 @@ Check: `git -C ~/context status` is clean.
 
 ## 2. Harnesses
 
-For each agent you use, follow its file in `extensions/`: `claude-code.md`, `codex.md`, `gemini-cli.md`. Each one points the harness at `~/context/AGENTS.md` and links `~/context/skills/*` into its skills folder.
+For each agent you use, follow its file in `extensions/`: `claude-code.md`, `codex.md`, `gemini-cli.md`. Each one copies `AGENTS.md` in under the harness's own file name - `CLAUDE.md` for Claude Code, `GEMINI.md` for Gemini CLI, `AGENTS.md` for Codex - as a real file, never a link or an import. Each also links `~/context/skills/*` into the harness's skills folder.
 
 Check: start a session and ask what it would name a bug-fix branch. It answers `<username>/<feature-or-bug>`.
 
@@ -50,9 +50,9 @@ Check: a new shell has `ghs` and `caffeine`, and the statusline shows in a new s
 
 ## 5. Make it yours
 
-Everything specific to you or this machine is a blank. Go down the list and ask the human for each one. Personal overrides go below the `@~/context/AGENTS.md` line in the harness's own global file (e.g. `~/.claude/CLAUDE.md`), never in this repo.
+Everything specific to you or this machine is a blank. Go down the list and ask the human for each one.
 
-- **Branch handle:** the `<username>` in AGENTS.md's Git rules. Agents derive it from the GitHub login; pin it in the override if you want a different one.
+- **Branch handle:** the `<username>` in AGENTS.md's Git rules. Agents derive it from the GitHub login.
 - **Voice:** paste writing samples under Examples in `voice-guide.md` and have an agent redo its Code comments and Prose sections. Skip it to keep the defaults.
 - **Credentials:** fill `~/context/credentials/README.md` and `credentials/boxes/connection-guide.md` - every *Fill:* line, with locations only, never the secrets themselves.
 - **Access scripts:** the first time an agent needs a key, it writes a scoped script into `tools/access/`.
@@ -68,4 +68,4 @@ Before a repo's first ticket, run `/mattpocock-skills:setup-matt-pocock-skills` 
 
 ## Updating
 
-`git -C ~/context pull`. Skills are symlinks into this repo, so they update with it.
+`git -C ~/context pull`, then re-run each harness's copy line from step 2 - the rules files are copies, so they don't update on their own. Skills are symlinks into this repo, so they do.

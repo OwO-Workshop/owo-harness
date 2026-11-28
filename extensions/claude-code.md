@@ -21,7 +21,11 @@ Run `claude` once and log in.
 
 ## Wire
 
-- **Global rules:** put `@~/context/AGENTS.md` on the first line of `~/.claude/CLAUDE.md`. Claude Code finds an `AGENTS.md` on its own only in the working directory and its parents, so the user-level file imports this one.
+- **Global rules:** Claude Code reads `CLAUDE.md`, not `AGENTS.md`, so copy it in under that name - a real file, not an import or a link:
+
+      cp ~/context/AGENTS.md ~/.claude/CLAUDE.md
+
+  Run it again after every `git -C ~/context pull`.
 - **Skills:** personal skills live in `~/.claude/skills/<name>/`, and a symlinked folder loads like a real one. Link each bundled skill (delete any old copy of the same name first):
 
       mkdir -p ~/.claude/skills
@@ -40,4 +44,4 @@ Run `claude` once and log in.
     npm uninstall -g @anthropic-ai/claude-code
     find ~/.claude/skills -maxdepth 1 -type l -lname "$HOME/context/skills/*" -delete
 
-Then delete the `@~/context/AGENTS.md` line from `~/.claude/CLAUDE.md`, and the `statusLine` and `DISABLE_AUTOUPDATER` entries from `~/.claude/settings.json`. `~/.claude/` itself holds sessions and settings - delete it only for a clean slate.
+Then delete `~/.claude/CLAUDE.md`, and the `statusLine` and `DISABLE_AUTOUPDATER` entries from `~/.claude/settings.json`. `~/.claude/` itself holds sessions and settings - delete it only for a clean slate.

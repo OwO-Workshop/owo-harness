@@ -105,7 +105,7 @@ if [ -d "$TICKETS_FOLDER/Template" ]; then
 else
     mkdir -p "$ticket_folder"
 fi
-for agent_file in "$ticket_folder/AGENTS.md" "$ticket_folder/CLAUDE.md"; do
+for agent_file in "$ticket_folder/AGENTS.md" "$ticket_folder/CLAUDE.md" "$ticket_folder/GEMINI.md"; do
     if [ -f "$agent_file" ]; then
         sed -i '' "s/TICKET_NAME/$ticket_name/" "$agent_file"
     fi

@@ -25,9 +25,11 @@ Needs macOS, a terminal (iTerm2, Ghostty 1.3+ or the built-in Terminal) and an a
 
        mkdir -p ~/tickets && cp -R ~/context/tools/macros/ticket-template ~/tickets/Template
 
+   Then rename its `AGENTS.md` to your agent's rules file: `CLAUDE.md` for Claude Code (`mv ~/tickets/Template/AGENTS.md ~/tickets/Template/CLAUDE.md`), `GEMINI.md` for Gemini CLI. Codex reads `AGENTS.md` as is.
+
    Start the agent in `~/tickets/Template` and run `/mattpocock-skills:setup-matt-pocock-skills`, picking the local markdown tracker. Every ticket copies its tracker setup from here.
 
-   Check: `ls ~/tickets/Template` shows `AGENTS.md`, `CLAUDE.md` and `docs/agents/`.
+   Check: `ls ~/tickets/Template` shows your agent's rules file and `docs/agents/`.
 
 2. **Bind the keys.** Any hotkey launcher that runs a shell command works. With macOS's own Shortcuts app, for each macro:
    1. New shortcut, add a Run Shell Script action, and make its body the script's path: `~/context/tools/macros/new-ticket.sh`.

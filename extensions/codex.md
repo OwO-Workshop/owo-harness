@@ -21,7 +21,9 @@ Run `codex` once and sign in.
 
 - **Global rules:** Codex reads `AGENTS.md` from its home, `~/.codex` (or `$CODEX_HOME` when set):
 
-      ln -s ~/context/AGENTS.md ~/.codex/AGENTS.md
+      cp ~/context/AGENTS.md ~/.codex/AGENTS.md
+
+  A real copy, not a link - run it again after every `git -C ~/context pull`.
 
   An `AGENTS.override.md` in the same folder wins over it - keep that file absent.
 - **Skills:** Codex reads user skills from `~/.agents/skills/` and follows symlinks there. Gemini CLI reads the same folder, so one link covers both:

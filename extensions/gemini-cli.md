@@ -23,9 +23,11 @@ Run `gemini` once and sign in.
 
 ## Wire
 
-- **Global rules:** the global context file is `~/.gemini/GEMINI.md`:
+- **Global rules:** Gemini CLI reads `GEMINI.md`, so copy `AGENTS.md` in under that name - a real file, not a link:
 
-      ln -s ~/context/AGENTS.md ~/.gemini/GEMINI.md
+      cp ~/context/AGENTS.md ~/.gemini/GEMINI.md
+
+  Run it again after every `git -C ~/context pull`.
 
 - **Skills:** user skills live in `~/.gemini/skills/` or its alias `~/.agents/skills/` - the same folder Codex reads. If Codex is wired, the links are already there. Otherwise run the `~/.agents/skills` loop from `codex.md`. The docs don't say whether symlinked skill folders load: if the Check fails, run `/skills link <absolute path to ~/context/skills>` in a session instead.
 - **Statusline:** the footer shows built-in items only (`ui.footer.items` in `settings.json`) and runs no command, so `~/context/tools/statusline/` doesn't apply.
