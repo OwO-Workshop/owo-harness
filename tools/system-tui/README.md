@@ -2,7 +2,7 @@
 
 A full-screen terminal dashboard for a macOS dev machine: CPU, memory, memory by process, disks, disk by project, per-process network, live agent sessions and the agent's plan usage. It holds the Mac awake while it runs. The binary is `monitor`, symlinked as `system-tui`.
 
-This is a spec, not a copy of the code. Build it as one Rust crate with one `src/main.rs`, under `~/context/programming-guide.md`.
+This is a spec, not a copy of the code. Build it as one Rust crate with one `src/main.rs`, under `~/context/harness/guides/programming.md`.
 
 ## Crate
 
@@ -25,6 +25,16 @@ Those three crates are the whole tree. Everything else goes through the standard
 - Session logs are parsed by an embedded `python3 -c` script that prints tab-separated rows, so the crate carries no JSON dependency.
 - Network bytes come from `nettop`, project sizes from `du`, the timezone from `date +%z`, and keep-awake from `caffeinate`.
 
+## Machine settings
+
+The values that differ per machine come from `~/context/machine.env`, which INSTALL.md writes. Read it once at start-up. The file is bash, so take only lines of the form `NAME="value"`, strip the quotes, and skip every other line. A missing file or key falls back to the default.
+
+| Key | What it holds | Default |
+|---|---|---|
+| `SESSION_LOGS_GLOB` | Where the agent's session logs live, relative to `$HOME` | empty |
+| `AI_PROCESS_KEYWORDS` | Space-separated process names of the agents and AI apps on the machine | empty |
+| `PROJECT_ROOT` | Where the code lives, relative to `$HOME` | `code` |
+
 ## Layout
 
 ```
@@ -44,7 +54,7 @@ Those three crates are the whole tree. Everything else goes through the standard
 
 ## Loop and keys
 
-- Start-up: spawn `caffeinate -dimsu -w <own pid>` (it exits with us), then start the three background workers.
+- Start-up: read the machine settings, spawn `caffeinate -dimsu -w <own pid>` (it exits with us), then start the three background workers.
 - Main loop: refresh sysinfo CPU, memory, processes and disks once a second. Draw every pass, then poll input for 250 ms.
 - `q` or `Esc` (key press only) quits. There are no other keys.
 - Shared state is one `Arc<Mutex<_>>` per worker. The UI clones it out before drawing. A poisoned lock is recovered with `PoisonError::into_inner` - there's no `unwrap()` anywhere.
@@ -61,31 +71,30 @@ Shared look: a load colour is green under 60%, yellow under 85% and red above. A
 
 **AGENT SESSIONS** `<n> active (30m)` - a table with columns WHERE (16, magenta), CTX (6), AGE (5) and WORKING ON (fills), sorted by AGE, freshest first. A worker re-reads every 15 s.
 
-Session logs differ by harness, so two consts hold the harness's part, and the install fills both from the harness's extension entry:
+Session logs differ by harness, so two values hold the harness's part, and the install fills both from the harness's section in `~/context/harness/INSTALL.md`:
 
-- `SESSION_LOGS_GLOB: &str` - where the session logs live, relative to `$HOME`. Every matching file modified in the last 30 minutes is one session.
-- `SESSION_READER_PY: &str` - the embedded python script. It takes the session files as arguments and prints `age\tctx\tcwd\tlabel` per session:
+- `SESSION_LOGS_GLOB`, from the machine settings. Every matching file modified in the last 30 minutes is one session.
+- `SESSION_READER_PY: &str` - a const, the embedded python script, written at build time. It takes the session files as arguments and prints `age\tctx\tcwd\tlabel` per session:
   - `label` (WORKING ON): the session's first user prompt, skipping text the harness injects around it. Read only the first 40 lines for it. Collapse whitespace and cut it to 150 chars.
   - `ctx` (CTX): the context size at the newest turn - every input token the model saw, cached ones included. Read only the last 64 KB for it. Shown as `149k`.
   - `cwd` (WHERE): the session's working folder. WHERE shows its last path part.
   - `age` (AGE): seconds since the file last changed.
 
-Rust drops any row with fewer than 4 fields or a number that doesn't parse. With either const empty the panel says `no session logs configured`.
+Rust drops any row with fewer than 4 fields or a number that doesn't parse. With either value empty the panel says `no session logs configured`.
 
 **NETWORK** `↓<total in>  ↑<total out>` - one row per process moving more than 512 B/s, sorted by total rate. Columns: PROCESS (at least 10), PID (7), CPU% (6), MEM (9), NET IN (11), NET OUT (11), with a bold cyan header.
 
 - A worker runs `nettop -P -L 1 -x -J bytes_in,bytes_out` every 2 s. Rows look like `Safari Web Content.1804,34156099,1198683,`: the PID follows the last `.` of the first field, and unparseable rows are skipped. A rate is the saturating byte delta between two samples over the elapsed time.
-- AI processes show in magenta. A process counts as AI when its lowercase name plus executable path contains any keyword in `AI_PROCESS_KEYWORDS: &[&str]`. It starts with model runtimes and ML libraries - `ollama llama "lm studio" lmstudio mlx whisper stable-diffusion diffusion comfyui vllm koboldcpp huggingface torch tensorflow onnx langchain llm` - and the install adds the process names of the agents and AI apps on the machine. The first 6 argv entries join the match only for interpreters (`python node bun deno uv ruby java electron`) - otherwise every shell started from an AI tool's folder would match.
+- AI processes show in magenta. A process counts as AI when its lowercase name plus executable path contains any keyword in a built-in list of model runtimes and ML libraries - `ollama llama "lm studio" lmstudio mlx whisper stable-diffusion diffusion comfyui vllm koboldcpp huggingface torch tensorflow onnx langchain llm` - or in `AI_PROCESS_KEYWORDS` from the machine settings. The first 6 argv entries join the match only for interpreters (`python node bun deno uv ruby java electron`) - otherwise every shell started from an AI tool's folder would match.
 
 **STORAGE** - one gauge per mount point, skipping repeats and disks with zero size, as many as fit. The label is the mount point (22 chars), then `<used> / <total>`.
 
-**DISK BY PROJECT** `(~/<PROJECT_ROOT>)` - project folders under one root, biggest first. A row is the path relative to the root (20 wide), a blue 12-cell bar relative to the biggest project, and its size. It shows `scanning…` until the first result lands.
+**DISK BY PROJECT** `(~/<PROJECT_ROOT>)` - project folders under `PROJECT_ROOT` from the machine settings, biggest first. A row is the path relative to the root (20 wide), a blue 12-cell bar relative to the biggest project, and its size. It shows `scanning…` until the first result lands.
 
-- `const PROJECT_ROOT: &str` is relative to `$HOME`. Ask the user where they keep code, and default to `code`.
 - A worker walks the root at most 3 levels deep and skips dot-folders. A folder holding `.git`, `context`, `docs` or `AGENTS.md` is a project, and the walk stops there, so a repo's own `docs/` never splits off. Other folders are walked through.
 - Size all projects in one `du -s -k <paths…>` call. Rescan every 30 minutes - a cold scan of a large tree takes minutes.
 
-**AGENT USAGE** - plan usage read from `~/.local/state/statusline/usage.txt`, which the statusline writes (`~/context/tools/statusline/`). The row is `epoch\t5h %\t5h reset\t7d %\t7d reset\tpace`.
+**AGENT USAGE** - plan usage read from `~/context/cache/usage.txt`, which the statusline writes (`~/context/harness/tools/statusline/`). The row is `epoch\t5h %\t5h reset\t7d %\t7d reset\tpace`.
 
 - Re-read at most every 10 s and keep the last good row. A row needs all 6 fields, and the numeric ones must parse.
 - Two gauges, `5h  32%   ↺3h36m` and `7d  5%   ↺6d8h`, then a blank line and `pace <±n%>  <mood>`. Pace ≥ 5 is `😴 coasting` (green), > -5 is `👌 on pace` (green), > -15 is `🔥 burning fast` (yellow), and anything lower is `🔥🔥 torching it` (red).
@@ -103,7 +112,7 @@ Rust drops any row with fewer than 4 fields or a number that doesn't parse. With
 
 ## Tests
 
-One `#[cfg(test)] mod tests` in `main.rs`, covering every parser and formatter: `nettop` rows (header and junk skipped), `du` rows relative to the root, `date +%z` (`-0530` → `-19800`, junk → none), the clock wrapping past midnight, the bounce positions and period (14 frames), the project walk on a temp tree (projects found, their insides not), the usage row (6 fields parse, 3 fields or blanks are rejected), session rows, and the duration and token formats.
+One `#[cfg(test)] mod tests` in `main.rs`, covering every parser and formatter: `nettop` rows (header and junk skipped), `du` rows relative to the root, `date +%z` (`-0530` → `-19800`, junk → none), the clock wrapping past midnight, the bounce positions and period (14 frames), the project walk on a temp tree (projects found, their insides not), the usage row (6 fields parse, 3 fields or blanks are rejected), the machine settings (quoted lines read, arrays and comments skipped, missing keys default), session rows, and the duration and token formats.
 
 ## Build and install
 

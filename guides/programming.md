@@ -1,6 +1,6 @@
 # Programming guide
 
-This builds on `~/context/AGENTS.md` - its Code and Comments rules hold here, and this guide adds the patterns behind them. Read it before you write or review code.
+This builds on `~/context/harness/rules/AGENTS.md` - its Code and Comments rules hold here, and this guide adds the patterns behind them. Read it before you write or review code.
 
 ## TDD - test-driven development
 
@@ -179,7 +179,7 @@ pub enum OrderError {
 
 ## Comments and docstrings
 
-AGENTS.md covers the docstring contract and the comment shape, and `~/context/voice-guide.md` owns tone. This section covers what to document and where.
+AGENTS.md covers the docstring contract and the comment shape, and `~/context/harness/guides/voice.md` owns tone. This section covers what to document and where.
 
 - **Every struct field gets a `///`:** what it is, then the cost or the reason. `/// How many decimals the currency has - we could just look this up, but it's nice to have around for frontend calculations at the cost of a byte`.
 - **The why sits on the guard it explains,** and a security check names its attack: `// Fail initialization if already initialized - this stops re-init attacks`.

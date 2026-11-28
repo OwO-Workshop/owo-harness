@@ -4,22 +4,17 @@ Small, common tools every machine gets. Each folder holds one tool and a README:
 
 | Folder | What it is |
 |--------|------------|
-| `access/` | Scoped key-access scripts - the worked example below |
+| `access/` | The rules for scoped key-access scripts, which live in `~/context/access/` |
 | `aliases/` | Shell aliases and small functions, sourced from `~/.zshrc` |
+| `clean-slate/` | Backs up and wipes the paths you pass it, so a machine can start clean |
 | `macros/` | Key-bound macros: make a ticket, start a chat, close a window |
 | `statusline/` | A spec for the agent's status line: model, context, usage limits and pace |
 | `system-tui/` | A terminal dashboard for the machine and its agent sessions |
 
+The tools that need this machine's settings - which agent to run, where its session logs are - read them from `~/context/machine.env`, which INSTALL.md writes. Nothing machine-only lives in this repo.
+
 ## A good tool
 
 - Does one thing, and its name says what.
-- Follows the stack in `~/context/programming-guide.md`: Bash for easy, Python for hard, Rust for anything compiled. Standard library first, every version pinned.
+- Follows the stack in `~/context/harness/guides/programming.md`: Bash for easy, Python for hard, Rust for anything compiled. Standard library first, every version pinned.
 - Ships a README with build, install and a check.
-
-## Example: scoped key access
-
-Agents never see a key. `access/` holds one script per access pattern instead:
-
-- It loads its key from AWS or a file, makes only the calls its name says, and never prints or logs the key.
-- Its name is the system and the access: `<system>-<read|write>-<what>`.
-- Its first comment says what it reaches and what it can't do.

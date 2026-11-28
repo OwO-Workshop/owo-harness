@@ -9,7 +9,7 @@ Every ticket is a GitHub issue, and runs these 12 steps in order. The `## Rollou
 
 **Project settings** are in the project's agent rules file, under "Ticket runbook": the service, deploy window, freeze, shared code that needs extra care, and outages confirmed as expected. If that section is missing, settle it with the user and add it before step 9.
 
-**Branches** are `<prefix>/<NN-slug>`, where `<prefix>` is the user's `<username>` from `~/context/AGENTS.md`, and `<NN>` is the issue number. If it names no prefix, ask once.
+**Branches** are `<prefix>/<NN-slug>`, where `<prefix>` is the user's `<username>` from `~/context/harness/rules/AGENTS.md`, and `<NN>` is the issue number. If it names no prefix, ask once.
 
 ## The ticket
 

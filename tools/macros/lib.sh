@@ -1,19 +1,19 @@
 #!/bin/bash
 # Shared pieces for the macros - sourced, never run on its own. macOS only, the terminals are driven with AppleScript.
 
-# Which agent the macros run lives outside the repo, since every machine picks its own - README.md, Install, says how to write it
+# Which agent the macros run lives in this machine's settings, outside the repo - INSTALL.md writes the file
 # A hotkey runs the macros without your shell profile, so a ~/.zshrc export never reaches them
-AGENT_CONFIG_FILE="$HOME/.config/macros/agent.sh"
+MACHINE_SETTINGS_FILE="$HOME/context/machine.env"
 
-# Sources the agent config, or stops the macro with what's missing - call it after reopen_in_terminal_unless_interactive so the error shows
+# Sources the machine settings, or stops the macro with what's missing - call it after reopen_in_terminal_unless_interactive so the error shows
 load_agent_config() {
-    if [ ! -f "$AGENT_CONFIG_FILE" ]; then
-        echo "macros: no agent config at $AGENT_CONFIG_FILE - write it as ~/context/tools/macros/README.md says" >&2
+    if [ ! -f "$MACHINE_SETTINGS_FILE" ]; then
+        echo "macros: no machine settings at $MACHINE_SETTINGS_FILE - write it as ~/context/harness/INSTALL.md says" >&2
         exit 1
     fi
-    source "$AGENT_CONFIG_FILE"
+    source "$MACHINE_SETTINGS_FILE"
     if [ -z "${AGENT_COMMAND[*]:-}" ] || [ -z "${QUICK_MODEL_COMMAND[*]:-}" ]; then
-        echo "macros: $AGENT_CONFIG_FILE needs AGENT_COMMAND and QUICK_MODEL_COMMAND set" >&2
+        echo "macros: $MACHINE_SETTINGS_FILE needs AGENT_COMMAND and QUICK_MODEL_COMMAND set" >&2
         exit 1
     fi
 }

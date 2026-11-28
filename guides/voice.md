@@ -1,6 +1,6 @@
 # Voice
 
-How anything written as the operator, or for the operator to read, should sound: code comments, docs, PR bodies, tickets, Slack and email. What comments and docstrings cover, and where they go, is in `~/context/programming-guide.md`.
+How anything written as the operator, or for the operator to read, should sound: code comments, docs, PR bodies, tickets, Slack and email. What comments and docstrings cover, and where they go, is in `~/context/harness/guides/programming.md`.
 
 ## Set your voice
 

@@ -8,13 +8,13 @@ For example:
 
     Big-Model 2·high │ ctx 27% 268k │ 5h 32% ⟳3h36m │ 7d 5% ⟳6d8h │ pace +4%
 
-This is a spec, not a copy of the code. Build it as one executable file, `statusline.py`, under `~/context/programming-guide.md`: Python standard library only, so there's nothing to pin. The harness's extension entry says where the file goes and how the harness runs it. A harness that can't run a command for its status line can't use it.
+This is a spec, not a copy of the code. Build it as one executable file, `statusline.py`, under `~/context/harness/guides/programming.md`: Python standard library only, so there's nothing to pin. The harness's section in `~/context/harness/INSTALL.md` says where the file goes, how the harness runs it, and its `FIELDS` map. A harness that can't run a command for its status line can't use it.
 
 ## Input
 
 The harness runs the script on every refresh and pipes one JSON object to stdin. The script reads that object and nothing else, prints one line and exits.
 
-Eight inputs feed the segments. Where each sits in the JSON depends on the harness, so a `FIELDS` dict at the top of the script maps each name to a dotted path, and the install fills it from the harness's extension entry:
+Eight inputs feed the segments. Where each sits in the JSON depends on the harness, so a `FIELDS` dict at the top of the script maps each name to a dotted path, and the install fills it from the harness's section in INSTALL.md:
 
 | Name | What it is |
 |---|---|
@@ -71,14 +71,14 @@ ANSI SGR codes: green, yellow, red and bold red for the scales, bold and dim for
 
 ## Usage cache
 
-Every refresh where any plan-window input is present also writes one row to `~/.local/state/statusline/usage.txt`. The system dashboard (`~/context/tools/system-tui/`) reads it, and the path names no harness, so it's the same file whichever agent runs.
+Every refresh where any plan-window input is present also writes one row to `~/context/cache/usage.txt`. The system dashboard (`~/context/harness/tools/system-tui/`) reads it, and the path names no harness, so it's the same file whichever agent runs.
 
 - The row is tab-separated, then a newline: `epoch`, `5h %`, `5h reset`, `7d %`, `7d reset`, `pace`.
 - `epoch` is now in whole seconds. The resets are countdown strings (`3h36m`, `now`), the percentages and pace whole numbers. A missing value is an empty field.
 - Create the folder if it's missing. Write a temp file beside it, then rename it over the old one, so a reader never sees half a row.
 - A failed write is skipped silently - the cache is a side channel, and the line still prints.
 
-The harness should rerun the script about every 10 seconds, even while the session sits idle, so the countdowns and the cache stay current. The extension entry says how.
+The harness should rerun the script about every 10 seconds, even while the session sits idle, so the countdowns and the cache stay current. Its section in INSTALL.md says how.
 
 ## Check
 
@@ -86,4 +86,4 @@ With `FIELDS` filled in, pipe a sample holding only a model (`Big-Model`), a con
 
     Big-Model │ ctx 27% 268k │ plan n/a
 
-Add the four plan-window inputs: the full line prints, and `~/.local/state/statusline/usage.txt` holds a fresh six-field row. Pipe `not json` and get `statusline`. Last, open a new session and the line shows under the prompt.
+Add the four plan-window inputs: the full line prints, and `~/context/cache/usage.txt` holds a fresh six-field row. Pipe `not json` and get `statusline`. Last, open a new session and the line shows under the prompt.

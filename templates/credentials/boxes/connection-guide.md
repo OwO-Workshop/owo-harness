@@ -3,7 +3,7 @@
 How to reach every box. This is a template - fill each section from the real setup, and delete each *Fill:* line once its section is done.
 
 **Rules for whoever fills it in**
-- Names, hosts, account IDs, instance IDs and profile names belong here. Keys, passwords and tokens live in AWS or a file, reached through a script in `~/context/tools/`.
+- Names, hosts, account IDs, instance IDs and profile names belong here. Keys, passwords and tokens live in AWS or a file, reached through a scoped script in `~/context/access/`.
 - Run every command you write down, read-only, before it goes in.
 
 ## 1. One-time setup

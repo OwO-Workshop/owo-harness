@@ -4,7 +4,7 @@
 
 ## Install
 
-    grep -qxF 'source ~/context/tools/aliases/aliases.zsh' ~/.zshrc || echo 'source ~/context/tools/aliases/aliases.zsh' >> ~/.zshrc
+    grep -qxF 'source ~/context/harness/tools/aliases/aliases.zsh' ~/.zshrc || echo 'source ~/context/harness/tools/aliases/aliases.zsh' >> ~/.zshrc
 
 Check: open a new shell and run `type ghs`.
 
