@@ -1,13 +1,13 @@
 #!/bin/bash
-# Start a chat: one question - what are we talking about - then a quick model names it, it gets $PLAYGROUND_FOLDER/<Name>/
-# with what you said in README.md, and the agent starts in it, already working on it.
-# For research, questions, cleanup, anything that isn't a ticket.
+# Starts a chat for anything that isn't a ticket - research, questions, cleanup.
+# It asks what we're talking about, a quick model names a folder under $PLAYGROUND_FOLDER,
+# your answer goes in its README.md, and the agent starts there, already working on it.
 set -euo pipefail
 
 source "$(dirname "$0")/macro-helpers.sh"
 reopen_in_terminal_unless_interactive "$0"
 load_agent_config
-# Where the chats pile up, from the machine settings
+# Every chat folder lives here
 : "${PLAYGROUND_FOLDER:?set PLAYGROUND_FOLDER in ~/context/machine.env}"
 
 printf 'What are we talking about? '
@@ -28,8 +28,8 @@ chat_folder="$PLAYGROUND_FOLDER/$chat_name"
 mkdir -p "$chat_folder"
 printf '# %s\n\n%s\n' "$chat_name" "$description" >"$chat_folder/README.md"
 
-# The agent opens already working on what you said, or just waits if you said nothing
-# AGENT_CHAT_FLAGS may be empty, and bash 3.2 calls an empty "${array[@]}" unbound under set -u - the + form expands to nothing instead
+# The agent opens working on what you said, or waits for you if you said nothing - start_agent execs, so only one runs
+# Note: bash 3.2 calls an empty "${array[@]}" unbound under set -u - the + form expands an empty AGENT_CHAT_FLAGS to nothing
 cd "$chat_folder"
 if [ -n "$description" ]; then
     start_agent "$chat_name" ${AGENT_CHAT_FLAGS[@]+"${AGENT_CHAT_FLAGS[@]}"} "$description"

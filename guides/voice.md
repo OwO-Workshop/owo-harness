@@ -1,8 +1,10 @@
 # Voice
 
-How anything written as the operator, or for the operator to read, should sound: code comments, docs, PR bodies, tickets, Slack and email. What comments and docstrings cover, and where they go, is in `~/context/harness/guides/programming.md`.
+How anything written as the operator, or for the operator to read, should sound: code comments, docs, PR bodies, tickets, Slack and email.
 
-The defaults below are distilled from https://constdecimalserrno.dev/ and its author's code. Anything under **Your voice** wins over them.
+What comments and docstrings cover, and where they go, lives in `~/context/harness/guides/programming.md`.
+
+The defaults below come from https://constdecimalserrno.dev/ and its author's code. Anything under **Your voice** wins over them.
 
 ## Code comments
 
@@ -13,28 +15,29 @@ The defaults below are distilled from https://constdecimalserrno.dev/ and its au
 - `// ----------------------- CHECKS -----------------------`, a plain section banner
 
 What they do:
-- **The answer comes in the first words:** what the thing is, or what it does. "This function does all of the checks...", "If we did not specify..., we lock all of them".
-- **Then the why, briefly,** joined with a spaced hyphen. A trade-off is named plainly, cost and all.
-- **The words are plain:** "we", "you", "Obviously", "Note:". A term gets one short gloss, or a comparison to something familiar.
-- **They're short,** one idea per sentence, and usually one or two lines.
-- **Opinions are owned:** "I like to be explicit with my checks". "We" stands for the code's own choices.
-- **There's no history.** A comment says what's true now. History belongs in commits, ADRs and ledgers.
+
+- **Answer first:** what the thing is, or what it does. "This function does all of the checks...", "If we did not specify..., we lock all of them".
+- **Then the why, briefly,** joined with a spaced hyphen. Name a trade-off plainly, cost and all.
+- **Plain words:** "we", "you", "Obviously", "Note:". Give a term one short gloss, or compare it to something familiar.
+- **Short:** one idea per sentence, usually one or two lines.
+- **Owned opinions:** "I like to be explicit with my checks". "We" stands for the code's own choices.
+- **Present tense only:** a comment says what's true now. History lives in commits, ADRs and ledgers.
 
 ## Prose
 
-- **It's direct:** "You don't have an edge." "There is always a price to everything you do."
-- **It leads with the answer,** then explains the mechanics through incentives and costs, in plain words.
-- **It's casual but exact,** with contractions and spaced hyphens (" - ") for asides.
-- **Don't copy** the blog's profanity, all-caps or spelling slips. Written work stays professional and correctly spelled.
+- **Direct:** "You don't have an edge." "There is always a price to everything you do."
+- **Answer first,** then the mechanics through incentives and costs, in plain words.
+- **Casual but exact:** contractions, and spaced hyphens (" - ") for asides.
+- **Professional:** clean language, normal case, correct spelling - leave the blog's profanity, all-caps and typos behind.
 
 ## Rewriting a comment, or any line
 
-1. **Does this make sense?** Read it cold. Does it give a direct answer? Is it still true of the code under it?
-2. **Drop what isn't relevant.** That covers history, ticket narratives, restatements of the next line, hedges and filler.
+1. **Does this make sense?** Read it cold. Done when you know whether it answers directly and is still true of the code under it.
+2. **Drop what isn't relevant:** history, ticket narratives, restatements of the next line, hedges and filler.
 3. **Rewrite it:** what, then why, in short plain sentences. Define a domain term once, where it's used.
-4. **Read the whole file once more.** Each line adds something, and nothing is said twice.
+4. **Read the whole file once more.** Done when every line adds something and nothing is said twice.
 
-If you can't tell what a line means, or it disagrees with the code, don't guess. Make it true to the code, and flag it.
+A line you can't parse, or one that disagrees with the code: make it true to the code, and flag it.
 
 ## Your voice
 

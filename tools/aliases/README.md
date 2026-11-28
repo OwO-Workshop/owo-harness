@@ -1,11 +1,11 @@
 # Aliases
 
-`aliases.zsh` holds the shell aliases and small functions every machine gets. `~/.zshrc` sources it, so one file changes them everywhere.
+`aliases.zsh` holds the shell aliases and small functions every machine gets. `~/.zshrc` sources it, so one edit changes them everywhere.
 
-They're suggestions: keep the ones you like and drop the rest. Keep `caffeine` - the system dashboard needs it.
+`caffeine` opens the system dashboard, so it stays. Which others to keep, and where your own go, is in INSTALL.md's "Make it yours".
 
 ## Install
 
     grep -qxF 'source ~/context/harness/tools/aliases/aliases.zsh' ~/.zshrc || echo 'source ~/context/harness/tools/aliases/aliases.zsh' >> ~/.zshrc
 
-Check: open a new shell and run `type ghs`.
+Done when `type ghs` in a new shell prints a function.

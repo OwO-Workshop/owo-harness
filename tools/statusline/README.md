@@ -8,13 +8,17 @@ For example:
 
     Big-Model 2·high │ ctx 27% 268k │ 5h 32% ⟳3h36m │ 7d 5% ⟳6d8h │ pace +4%
 
-This is a spec, not a copy of the code. Build it as one executable file, `statusline.py`, under `~/context/harness/guides/programming.md`: Python standard library only, so there's nothing to pin. The harness's section in `~/context/harness/INSTALL.md` says where the file goes, how the harness runs it, and its `FIELDS` map. A harness that can't run a command for its status line can't use it.
+This is a spec, not a copy of the code. Build it as one executable file, `statusline.py`, following `~/context/harness/guides/programming.md`.
+
+- **Standard library only:** Python stdlib, so there's nothing to pin.
+- **Install:** the harness's section in `~/context/harness/INSTALL.md` says where the file goes, how the harness runs it, and its `FIELDS` map.
+- **Requirement:** the harness must run a command for its status line.
 
 ## Input
 
-The harness runs the script on every refresh and pipes one JSON object to stdin. The script reads that object and nothing else, prints one line and exits.
+The harness runs the script on every refresh and pipes one JSON object to stdin. The script reads only that object, prints one line and exits.
 
-Eight inputs feed the segments. Where each sits in the JSON depends on the harness, so a `FIELDS` dict at the top of the script maps each name to a dotted path, and the install fills it from the harness's section in INSTALL.md:
+Eight inputs feed the segments. A `FIELDS` dict at the top of the script maps each name to a dotted path in the JSON - the install fills it from the harness's section in INSTALL.md:
 
 | Name | What it is |
 |---|---|
@@ -27,7 +31,8 @@ Eight inputs feed the segments. Where each sits in the JSON depends on the harne
 | `seven_day_used_percentage` | Share of the 7-day plan window used, 0 to 100 |
 | `seven_day_resets_at` | When the 7-day window resets, epoch seconds |
 
-An input is missing when its path is unmapped, isn't in the JSON, or holds a value that won't parse. A percentage is rounded to a whole number.
+- **Missing:** an input is missing when its path is unmapped, isn't in the JSON, or holds a value that won't parse.
+- **Rounding:** every percentage rounds to a whole number.
 
 ## Never crash
 
@@ -52,7 +57,7 @@ Segments are joined by a dim ` │ `.
 
 `+` is room to spend, `-` is burning faster than an even pace, and zero shows as `±0%`. It drops out when either 7-day input is missing.
 
-When both windows and pace drop out - the harness has no plan limits, or the account's plan has none - the three collapse to one dim `plan n/a`.
+**Plan n/a** - when both windows and pace drop out (no plan limits from the harness or the account), the three collapse to one dim `plan n/a`.
 
 ## Colours
 
@@ -71,14 +76,18 @@ ANSI SGR codes: green, yellow, red and bold red for the scales, bold and dim for
 
 ## Usage cache
 
-Every refresh where any plan-window input is present also writes one row to `~/context/cache/usage.txt`. The system dashboard (`~/context/harness/tools/system-tui/`) reads it, and the path names no harness, so it's the same file whichever agent runs.
+Every refresh with any plan-window input present also writes one row to `~/context/cache/usage.txt`. The system dashboard (`~/context/harness/tools/system-tui/`) reads it. The path names no harness, so it's the same file whichever agent runs.
 
 - The row is tab-separated, then a newline: `epoch`, `5h %`, `5h reset`, `7d %`, `7d reset`, `pace`.
-- `epoch` is now in whole seconds. The resets are countdown strings (`3h36m`, `now`), the percentages and pace whole numbers. A missing value is an empty field.
-- Create the folder if it's missing. Write a temp file beside it, then rename it over the old one, so a reader never sees half a row.
-- A failed write is skipped silently - the cache is a side channel, and the line still prints.
+- `epoch` is now, in whole seconds.
+- The resets are countdown strings (`3h36m`, `now`), in the reset countdown format.
+- The percentages and pace are whole numbers.
+- A missing value is an empty field.
+- Create the folder if it's missing.
+- Write a temp file beside the cache, then rename it over the old one, so a reader never sees half a row.
+- Skip a failed write silently - the cache is a side channel, and the line still prints.
 
-The harness should rerun the script about every 10 seconds, even while the session sits idle, so the countdowns and the cache stay current. Its section in INSTALL.md says how.
+**Refresh:** the harness reruns the script about every 10 seconds, even while the session sits idle, so the countdowns and the cache stay current. Its section in INSTALL.md says how.
 
 ## Check
 
@@ -86,4 +95,8 @@ With `FIELDS` filled in, pipe a sample holding only a model (`Big-Model`), a con
 
     Big-Model │ ctx 27% 268k │ plan n/a
 
-Add the four plan-window inputs: the full line prints, and `~/context/cache/usage.txt` holds a fresh six-field row. Pipe `not json` and get `statusline`. Last, open a new session and the line shows under the prompt.
+Then:
+
+1. **Plan windows:** add the four plan-window inputs. Done when the full line prints and `~/context/cache/usage.txt` holds a fresh six-field row.
+2. **Bad input:** pipe `not json`. Done when it prints `statusline` and exits 0.
+3. **Live:** open a new session. Done when the line shows under the prompt.

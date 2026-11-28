@@ -1,16 +1,18 @@
 # Credentials
 
-The index of everything an agent can connect to. Each row says where a credential lives - the credential itself stays in AWS or its file, and a scoped script in `~/context/secret-access/` uses it. A "Where" cell holds a location: an AWS secret name or a file path. "Real access" is what the credential can actually do, checked by trying a read.
+The index of everything an agent can connect to.
+
+Each row says where a credential lives. The credential stays in AWS or its file, and a scoped script in `~/context/secret-access/` uses it.
+
+- **Where:** a location - an AWS secret name or a file path.
+- **Real access:** what the credential can actually do, checked by trying a read.
 
 ## Boxes
 
-How to connect to each box is in `boxes/connection-guide.md`.
+How to connect, plus accounts and profiles, is in `boxes/connection-guide.md`.
 
 | Box | How | Access |
 |-----|-----|--------|
-
-| Account | Manage profile | Viewer profile |
-|---------|----------------|----------------|
 
 ## Databases
 
@@ -27,12 +29,11 @@ How to connect to each box is in `boxes/connection-guide.md`.
 | What | Key scope | Where |
 |------|-----------|-------|
 
-## Keys that move funds: NEVER use these
+## Keys that move funds
 
-Agents never use these keys. They're listed so agents know to stay clear of them.
+Agents never use these keys. They're listed so agents can recognise them and stay clear.
 
 | What | Where |
 |------|-------|
 
 ## Not here
-

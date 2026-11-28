@@ -1,12 +1,13 @@
 #!/bin/bash
-# The code every macro shares, written once here so each macro stays short - sourced, never run on its own.
-# macOS only, the terminals are driven with AppleScript.
+# The code every macro shares - each macro sources it, it's never run on its own
+# macOS only - the terminals are driven with AppleScript
 
 # Which agent the macros run lives in this machine's settings, outside the repo - INSTALL.md writes the file
-# A hotkey runs the macros without your shell profile, so a ~/.zshrc export never reaches them
+# A hotkey runs a macro without your shell profile, so a ~/.zshrc export never reaches it
 MACHINE_SETTINGS_FILE="$HOME/context/machine.env"
 
-# Sources the machine settings, or stops the macro with what's missing - call it after reopen_in_terminal_unless_interactive so the error shows
+# Sources the machine settings, or stops the macro with what's missing
+# Call it after reopen_in_terminal_unless_interactive, so the error lands in a window you can see
 load_agent_config() {
     if [ ! -f "$MACHINE_SETTINGS_FILE" ]; then
         echo "macros: no machine settings at $MACHINE_SETTINGS_FILE - write it as ~/context/harness/INSTALL.md says" >&2
@@ -78,8 +79,8 @@ APPLESCRIPT
     fi
 }
 
-# A hotkey runs a macro with no terminal, so a macro that asks a question reopens itself in a new window and exits
-# Takes the macro's own path ( "$0" ), returns at once when we already have a terminal
+# Reopens the macro in a new terminal window and exits - a hotkey runs it with no terminal to ask questions in
+# Takes the macro's own path ( "$0" ), and returns at once when we already have a terminal
 reopen_in_terminal_unless_interactive() {
     if [ -t 0 ]; then
         return 0
