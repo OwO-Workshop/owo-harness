@@ -104,7 +104,7 @@ Hold your harness at its installed version and turn off auto-update, with the se
 
 Check, in a fresh session:
 
-- Ask what it would name a bug-fix branch. It answers `<username>/<feature-or-bug>`.
+- Ask what it would name a bug-fix branch. It answers `<handle>/<feature-or-bug>`, with `BRANCH_HANDLE` from `~/context/machine.env` as the handle.
 - Its skills list shows `ticket-runbook` and `cleanup-comments`.
 - Its version command prints the pinned version, and auto-update reads as off.
 - The only global rules loaded are the copy, plus any second rules file the human chose to keep.
@@ -169,12 +169,11 @@ Check: a new shell has `ghs`, `caffeine` opens the dashboard, the statusline sho
 
 Every file a person makes their own holds a spot ready to fill: a heading, an empty table, or a commented line with `<placeholders>`. Fill each from the wizard's answers in `~/context/machine.env`. Credentials is the one item you work through with the human.
 
-- **Branch handle:** write `BRANCH_HANDLE` over the `<username>` in the Git rules of `rules/AGENTS.md`, then re-copy the rules as in Harness wiring.
 - **Voice:** when `VOICE_SAMPLES` points at samples, read them and add them under Your voice in `~/context/harness/guides/voice.md`. `default` keeps the default voice.
 - **Credentials (human):** fill the empty tables and sections in `~/context/credentials/README.md` and `~/context/credentials/boxes/connection-guide.md` - one row per box, account, database, RPC, API key and fund-moving key. The top of the credentials README says what each column holds. Note a database reachable only through a tunnel, and name the box. Run each command read-only before it goes in the connection guide.
 - **Secret access scripts:** the first time an agent needs a key, it writes a scoped script into `~/context/secret-access/`, by `~/context/harness/tools/secret-access/README.md`.
 - **Reference repos:** clone each URL in `REFERENCE_REPOS` into `~/context/repos/`. `none` skips it.
-- **Aliases:** the ones in `aliases.zsh` are suggestions. Delete each one `DROP_ALIASES` names, with its comment line. Shared ones go under `YOUR ALIASES` in `~/context/harness/tools/aliases/aliases.zsh`; machine-only ones (box names, local paths) go in `~/.zshrc`, below the `source` line. Each is one line, with a comment above saying what it does. An alias wraps a command that already exists. Logic goes in a function, or a script in its own `tools/` folder once it outgrows a few lines.
+- **Aliases:** the ones in `aliases.zsh` are suggestions. Delete each one `DROP_ALIASES` names, with its comment line - except `caffeine`, which opens the system dashboard. Shared ones go under `YOUR ALIASES` in `~/context/harness/tools/aliases/aliases.zsh`; machine-only ones (box names, local paths) go in `~/.zshrc`, below the `source` line. Each is one line, with a comment above saying what it does. An alias wraps a command that already exists. Logic goes in a function, or a script in its own `tools/` folder once it outgrows a few lines.
 - **Ticket template:** anything every ticket should start with goes in `$WORKSPACE_FOLDER/tickets/Template/` - its rules file and `.gitignore`.
 
 Check: `grep -rn '<[a-z][a-z /-]*>' ~/context/credentials` finds nothing.

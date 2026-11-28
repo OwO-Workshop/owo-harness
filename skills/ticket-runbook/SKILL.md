@@ -11,7 +11,7 @@ Every ticket is a GitHub issue and runs these 13 steps in order. After each step
 
 **Merge policy:** the repo's rules file carries `Merge: human` or `Merge: agent`. What each means, and how to set a missing line, lives under Merge policy in `~/context/harness/rules/AGENTS.md`, the single source of truth. Steps 8 and 13 branch on it.
 
-**Branches** are `<prefix>/<NN-slug>`. `<prefix>` is `<username>` from `~/context/harness/rules/AGENTS.md`, and `<NN>` is the issue number. If `<username>` is still blank, ask once.
+**Branches** are `<prefix>/<NN-slug>`. `<prefix>` is your `<handle>`, by Git in `~/context/harness/rules/AGENTS.md`, and `<NN>` is the issue number.
 
 ## The ticket
 

@@ -94,7 +94,7 @@ Give every item a rich docstring stating its contract - who needs one and what i
 
 ## Git
 
-Your branches are `<username>/<feature-or-bug>`, where `<username>` is a short form of your GitHub login (`jd` for `janedoe`). Commit, push and open PRs on them.
+Your branches are `<handle>/<feature-or-bug>`. `<handle>` is `BRANCH_HANDLE` in `~/context/machine.env`, or a short form of your GitHub login when that's unset (`jd` for `janedoe`). Commit, push and open PRs on them.
 
 One agent per worktree. Each agent's brief names the other agents in the same repo, with their branches and the files they own.
 

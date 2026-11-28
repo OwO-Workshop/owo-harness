@@ -231,7 +231,7 @@ if order.owner_id != expected_owner_id {
 
 ## Errors
 
-How to meet AGENTS.md's "every error is handled":
+How to meet AGENTS.md's "Handle every error":
 
 - **Asserts guard invariants** - states only a bug in our own code can reach. Outside input gets an error. Compile-time asserts, like the one in Types, cost nothing. For runtime asserts, `assert!` stays in release and `debug_assert!` drops out of a hot path. Each project picks, and its README says which.
 
