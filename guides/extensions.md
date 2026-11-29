@@ -8,7 +8,7 @@ Rule IDs: see Rule IDs in `~/context/harness/rules/AGENTS.md`.
 
 **EXT-001 - Base pack**
 
-A **base pack** is a skill pack someone else maintains, installed on every machine. Its entry lives under Skill packs below. INSTALL.md's Skill packs step installs every pack the same way, with each harness's own plugin mechanism.
+A **base pack** is a skill pack someone else maintains, installed on every machine. Its entry lives under Skill packs below. INSTALL.md's Skill packs step installs it.
 
 **EXT-002 - Personal extension**
 
@@ -49,7 +49,7 @@ Write `skills/<name>/SKILL.md`, then link it by INSTALL.md's Harness wiring step
 
 **EXT-011 - Hook**
 
-Put the script in `hooks/`, `chmod +x` it, and wire it by each harness's Hooks fact in `~/context/harnesses.md`. Its `README.md` row names the event it runs on. Done when it fires in a fresh session.
+Put the script in `hooks/`, `chmod +x` it, and wire it by each harness's Hooks fact in `~/context/harnesses.md`. Its `README.md` row names its event. Done when it fires in a fresh session, or the human knows where it can't be wired.
 
 **EXT-012 - Rule**
 
@@ -100,13 +100,13 @@ A skill pack entry has, in this order:
 
 **EXT-023 - Add a skill pack**
 
-In order: vet it by the supply-chain rules above, copy the closest entry below and rewrite every part of the pack entry shape, add a skill from it to the check in INSTALL.md's Skill packs step, then install it on one machine by that step. Done when that check passes, new skill included.
+In order: vet it by the supply-chain rules above, copy the closest entry below and rewrite every field of EXT-022, add a skill from it to the check in INSTALL.md's Skill packs step - both commits to this repo, as the clone is pull-only - then pull and install it on one machine by that step. Done when that check passes, new skill included.
 
 ## Skill packs
 
 **EXT-027 - Skill names**
 
-Names below use the `pack:skill` spelling. Each harness spells a skill its own way, found in INSTALL.md's Know your harness step.
+Names below use the `pack:skill` spelling. Each harness spells a skill its own way, per INSTALL.md's Know your harness step.
 
 ### Matt Pocock's skills
 
@@ -119,7 +119,7 @@ Engineering skills - grilling, tickets, TDD, code review, PRs, wayfinder maps.
 **Called by:**
 - The Workflow in `rules/AGENTS.md`: `/mattpocock-skills:setup-matt-pocock-skills` (once per repo), `/mattpocock-skills:grill-with-docs`, `/mattpocock-skills:wayfinder` and `/mattpocock-skills:to-tickets`.
 - The Audits in `rules/AGENTS.md`: `/mattpocock-skills:improve-codebase-architecture`.
-- `/ticket-runbook`: `/mattpocock-skills:tdd`, `/mattpocock-skills:code-review` and `/mattpocock-skills:pr`.
+- `/ticket-runbook`: `/mattpocock-skills:code-review` and `/mattpocock-skills:pr`, plus `/mattpocock-skills:tdd` via PROG-001.
 
 ### Ponytail
 
@@ -136,6 +136,6 @@ Lazy-senior-dev mode: the smallest solution that works, plus reviews that hunt o
 **Ruleset:** the pack loads its own ruleset every session at level `full`, so `rules/AGENTS.md` carries none of it. Set `PONYTAIL_DEFAULT_MODE` (`lite`/`full`/`ultra`/`off`) to change the level.
 
 **Read first:**
-- Where a harness runs plugin hooks, it runs Node.js lifecycle hooks (`hooks/*.js`). Put `node` on the non-interactive shell's PATH, and read `hooks/` before installing.
+- Where a harness runs plugin hooks, it runs Node.js lifecycle hooks (`hooks/*.js`). Put `node` on the non-interactive shell's PATH.
 - The hooks write a per-task row to `~/.config/ponytail/band/`. After an uninstall, `rm -rf ~/.config/ponytail`.
 - Leave the plugin's optional webhook URL empty, so everything stays on the machine.

@@ -21,12 +21,12 @@ Every rule in this harness carries a three-digit ID, in a bold header line above
 | Audit logs | `~/context/audits/` | you run or pick an audit |
 | Tools | `~/context/harness/tools/` | you need an alias, a macro, the statusline or the system TUI |
 | Install | `~/context/harness/INSTALL.md` | you set up, update or uninstall a machine, add a harness, or set up a new repo |
-| Extensions | `~/context/harness/guides/extensions.md` | you add a skill pack, or extension of my own |
+| Extensions | `~/context/harness/guides/extensions.md` | you add a skill pack or my own extension |
 | My extensions | `~/context/extensions/README.md` | you look for one of my own skills, workflows or hooks |
 
 **RULE-002 - Harness clone is pull-only**
 
-`~/context/harness/` is a git clone - pull only. Everything else in `~/context/` belongs to this machine, outside git.
+`~/context/harness/` is a git clone - pull only. Everything else in `~/context/` belongs to this machine, outside this repo.
 
 ## Workflow
 
@@ -86,7 +86,7 @@ The host's branch protection outranks the line. Read it at Setup and follow it.
 
 **RULE-017 - Missing line**
 
-If the line is missing, count the contributors, pick by the rule above, and write the line. A contributor is a distinct GitHub account that isn't an agent.
+If the line is missing, count the contributors, pick by RULE-014 and RULE-015, and write the line. A contributor is a distinct GitHub account that isn't an agent.
 
 ### Clean slate
 
@@ -111,7 +111,7 @@ Audit only the project you're working in. At the start of the day's first sessio
 
 **RULE-022 - Log every run**
 
-Log every run, daily or manual. Append a dated entry to that project's log: the date, the audit, daily or manual, the headline (distance to a clean slate, top findings) and what I chose to act on.
+Log every run, daily or manual. Append an entry to that project's log: the date, the audit, daily or manual, the headline (distance to a clean slate, top findings) and what I chose to act on.
 
 **RULE-046 - Audit report is an artifact**
 

@@ -7,17 +7,17 @@ description: "Ticket runbook: the 13 steps every ticket (a GitHub issue or a loc
 
 Every ticket runs these 13 steps in order. After each step, tick it in the Rollout checklist, advance its step label, post its log comment, and sync the project's living doc if it keeps one.
 
-**Project settings** live in the project's agent rules file, under "Ticket runbook": what deploys and how (or "no deploy"), its deploy window and freeze, shared code that needs extra care, outages confirmed as expected, and any change to step 13's human review. Write "none" for any the project lacks. If that section is missing, settle it with the user and add it before step 9.
+**Project settings** live in the project's agent rules file, under "Ticket runbook": what deploys and how (or "no deploy"), its deploy window and freeze, shared code that needs extra care, outages confirmed as expected, and any change to step 13's human review. Write "none" for any the project lacks. If that section is missing, settle it with the user and add it before step 1 names the tier.
 
-**Merge policy:** the repo's rules file carries `Merge: human` or `Merge: agent`. What each means, and how to set a missing line, lives under Merge policy in `~/context/harness/rules/AGENTS.md`, the single source of truth. Steps 8 and 13 branch on it.
+**Merge policy:** the repo's rules file carries `Merge: human` or `Merge: agent`. What each means, and how to set a missing line: Merge policy in `~/context/harness/rules/AGENTS.md`. Steps 8 and 13 branch on it.
 
-**Branches** are `<prefix>/<NN-slug>`. `<prefix>` is your `<handle>`, by Git in `~/context/harness/rules/AGENTS.md`, and `<NN>` is the issue number.
+**Branches** are `<prefix>/<NN-slug>`. `<prefix>` is your `<handle>` (RULE-033 in `~/context/harness/rules/AGENTS.md`) and `<NN>` is the issue number.
 
 ## The ticket
 
 A ticket is a GitHub issue, or a file in the repo's local markdown tracker. It arrives as an issue number, a URL or a ticket file. Handed anything else, such as a pasted description, ask for the ticket or for a go-ahead to open one.
 
-Everything about the ticket lives in one place, so one read gives the next agent all of it: `gh issue view <n> --comments`. The commands here are GitHub's. On a local markdown tracker the ticket file stands in for the issue - the plan, Rollout checklist and log live in it - and `docs/agents/issue-tracker.md` gives the command for each `gh` call.
+Everything about the ticket lives in one place, so one read gives the next agent all of it: `gh issue view <n> --comments`. On a local markdown tracker the ticket file stands in for the issue - the plan, Rollout checklist and log live in it - and `docs/agents/issue-tracker.md` gives the command for each `gh` call.
 
 - **Claim:** before any other write, run `gh issue edit <n> --add-assignee @me` and add `runbook:01-plan`.
 - **Plan:** one comment that starts `## Plan` and ends with the `## Rollout` checklist. Edit that comment as the plan changes, so there's always one plan: `gh api -X PATCH repos/{owner}/{repo}/issues/comments/<comment-id> -f body=…`.
@@ -32,17 +32,17 @@ Everything about the ticket lives in one place, so one read gives the next agent
 
 ### Step labels
 
-The issue wears one `runbook:<NN>-<step>` label: the first unticked Rollout step, so the issue list shows where every ticket stands. The checklist stays the record; the label mirrors it.
+The issue wears one `runbook:<NN>-<step>` label: the first unticked Rollout step, so the issue list shows where every ticket stands.
 
 To advance, swap the label for the next step that applies, skipping `- [-]` steps: `gh issue edit <n> --remove-label runbook:03-implement --add-label runbook:04-reviews`. Remove the last label once step 13 is done. A closed issue still wearing one has work left.
 
-If a label is missing, create it with `gh label create <name> --force` - the step labels, plus the `ready-for-agent` / `ready-for-human` pair that Needs human swaps.
+Create any missing label with `gh label create <name> --force`: the step labels and the `ready-for-agent` / `ready-for-human` pair.
 
 If the repo has `docs/agents/issue-tracker.md` or `docs/agents/triage-labels.md`, its commands and label names win.
 
 ## Tiers
 
-Step 1 names the tier with a one-line reason. The PR body (for Research, the findings comment) repeats it, so the human sees it.
+Step 1 names the tier with a one-line reason. The PR body (for Research, the findings comment) repeats it.
 
 - **Small:** clear cause, about one file, no shared code.
 - **Standard:** everything else with a diff. Touching the shared code the project settings name always makes it Standard.
@@ -63,9 +63,9 @@ Where a cell differs from the step, the cell replaces that part of the step and 
 | 8 Sign-off and merge | as written | as written | a human yes on the exact command and its dry-run output | a human reads the findings and decides which follow-ups get opened |
 | 9 Deploy | as written | as written | run it: baseline first, inside the window, alone | n/a |
 | 10 Monitor | as written | as written | also verify the intended effect: rows, state, config live | n/a |
-| 11 Teardown | as written | as written | teardown also deletes the one-off scripts | as written |
+| 11 Teardown | as written | as written | teardown also deletes the one-off scripts | the findings comment stands in for "it's live" |
 | 12 Comment cleanup | as written | as written | n/a, unless a script got committed | n/a |
-| 13 Human review | as written | as written | as written | n/a: step 8's read of the findings is the review |
+| 13 Human review | as written | as written | as written | no review - step 8's read of the findings is it. Close the issue and remove the step label |
 
 For any ticket that changes prod, steps 8 to 10 run in full: the human yes, the baseline, the window and the monitoring always happen.
 
@@ -75,9 +75,9 @@ For any ticket that changes prod, steps 8 to 10 run in full: the human yes, the 
 
 Read and claim the ticket. Research it: read the code, the data and the live systems, and find the root cause with evidence.
 
-Post the plan comment: the problem, the proven cause, what's still inferred, the smallest fix, the blast radius, the test plan, the release and monitoring plan, open questions, and the tier with its reason.
+Post the plan comment: the problem, the proven cause, what's still inferred, the smallest fix, the blast radius, the test plan, the release and monitoring plan, links to its open-question comments, and the tier with its reason.
 
-Research notes are scratch. What the next agent needs from them goes in the log.
+What the next agent needs from your research notes goes in the log.
 
 Done when every plan section is filled, the cause is proven by evidence or marked inferred, and the tier is named.
 
@@ -91,10 +91,10 @@ Done when a log comment names the new worktree.
 
 Brief an implementor subagent on the strongest available model, at the tier's reasoning effort. It:
 
-- works test-first by TDD - test-driven development in `~/context/harness/guides/programming.md`, regression test first
+- works test-first (TDD in `~/context/harness/guides/programming.md`), regression test first
 - commits to the ticket branch, under the golden rules
 
-Done when the fix is committed and the regression test and the full suite pass.
+Done when the fix is committed and the regression test, the full suite and the linter pass.
 
 ### 4. Reviews - `runbook:04-reviews`
 
@@ -132,7 +132,7 @@ On the final diff, prove both:
 - **It fixes the issue.** The regression test passes, and fails with the fix reverted, which proves it tests the bug. Where possible, also check against real prod data or a real fixture.
 - **It breaks nothing else.** The repo's documented checks (named in its CI config or agent rules file: the full test suite and the linter) pass for every crate or package touched, and golden rule 3's blast-radius check is written up in the log.
 
-If either fails, go back to step 3. When the tier skips this step, step 3's full-suite run and step 4's blast-radius review stand in.
+If either fails, go back to step 3. When the tier skips this step, step 3's runs stand in, and step 4's blast-radius review is the log's write-up.
 
 Done when both hold.
 
@@ -153,7 +153,7 @@ Done when the PR is on `main`. For Operational, when the human yes is in the log
 
 ### 9. Deploy - `runbook:09-deploy`
 
-Deploy under golden rules 4 to 6: rollback target and baseline first, then alone, inside the window.
+Deploy under golden rules 4 to 7. Get my yes first: under `Merge: human` the step 8 merge is it; under `Merge: agent`, flag **Needs human** and wait. Then rollback target and baseline first, alone, inside the window.
 
 Done when the deploy has finished.
 
@@ -165,13 +165,13 @@ Done when what the ticket changed is verified healthy.
 
 ### 11. Teardown - `runbook:11-teardown`
 
-Tell the requester it's live, in a comment on the issue. Then remove the worktree, the local branch and `<scratchpad>/<NN-slug>/`, reviews and research notes included. The issue, its comments and the PR stay as the record, and the issue stays open for step 13.
+Tell the requester it's live, in a comment on the issue. Then remove the worktree, the local branch and `<scratchpad>/<NN-slug>/`. The issue, its comments and the PR stay as the record, and the issue stays open for step 13.
 
 Done when the requester is told and none of the ticket's files are left on disk.
 
 ### 12. Comment cleanup - `runbook:12-comment-cleanup`
 
-Run `/cleanup-comments` on the files the ticket's diff touched, in a fresh worktree on `<prefix>/<NN-slug>-comments` off `origin/main`.
+Run `/cleanup-comments` on the files the ticket's PR touched, in a fresh worktree on `<prefix>/<NN-slug>-comments` off `origin/main`.
 
 It ships as its own PR, so the ticket's fix stays one fix (golden rule 1). Remove the worktree once the PR is open.
 
@@ -179,12 +179,12 @@ Done when the log links that PR, or says the scope needed no change.
 
 ### 13. Human review - `runbook:13-human-review`
 
-A human reviews everything the ticket left behind: the comment-cleanup PR, the issue's log and plan, and a clean disk. The merge policy decides whether that review comes before the close or after it.
+A human reviews everything the ticket left behind: any comment-cleanup PR, the issue's log and plan, and a clean disk. The merge policy decides whether that review comes before the close or after it.
 
-- **`Merge: human`:** unless the project settings say otherwise, flag **Needs human** for that review. The human merges the comment-cleanup PR, and fixes anything else in their own PR or a new ticket. Then close the issue with `gh issue close <n>` and remove the step label.
-- **`Merge: agent`:** merge the comment-cleanup PR once the repo's checks pass, close the issue with `gh issue close <n>`, remove the step label, then flag **Needs human**. The human reviews the landed code after, and anything they find becomes a new ticket. `ready-for-human` on the closed issue marks the review still owed.
+- **`Merge: human`:** unless the project settings say otherwise, flag **Needs human** for that review. The human merges any comment-cleanup PR, and fixes anything else in their own PR or a new ticket. Then close the issue with `gh issue close <n>` and remove the step label.
+- **`Merge: agent`:** merge any comment-cleanup PR once the repo's checks pass, close the issue with `gh issue close <n>`, remove the step label, then flag **Needs human**. The human reviews the landed code after, and anything they find becomes a new ticket. `ready-for-human` on the closed issue marks the review still owed.
 
-Done when the comment-cleanup PR is merged or closed, the issue is closed with no step label, and the human's review is in the log (`Merge: human`) or flagged as owed (`Merge: agent`).
+Done when any comment-cleanup PR is merged or closed, the issue is closed with no step label, and the human's review is in the log (`Merge: human`) or flagged as owed (`Merge: agent`).
 
 ## Golden rules for code
 

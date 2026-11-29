@@ -1,15 +1,17 @@
 ---
 name: clean-slate-audit
-description: "Clean slate audit: measure how far a repo is from a clean slate, sort every open issue and PR into one bucket with evidence, and propose the shortest way back. Use for a clean slate audit, daily or manual, or to triage open issues and PRs."
+description: "Clean slate audit: measure how far a repo is from a clean slate, sort every open issue and PR into a bucket with evidence, and propose the shortest way back. Use for a clean slate audit, daily or manual, or to triage open issues and PRs."
 ---
 
 # Clean slate audit
 
-**Clean slate** is defined, with the rule to work toward it, under Clean slate in `~/context/harness/rules/AGENTS.md`.
+**Clean slate** is defined in RULE-018 (`~/context/harness/rules/AGENTS.md`).
 
-This audit measures the distance and proposes the shortest way back. It only suggests: GitHub stays untouched until the human says yes to a specific item (step 4).
+This audit only suggests: the tracker stays untouched until the human says yes to a specific item (step 4).
 
 Audit the repo the arguments name, or the current one. Scratch files go under `<scratchpad>/clean-slate-audit/`.
+
+The commands are GitHub's; a repo's `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md` win. On a local markdown tracker, PRs and blockers don't apply.
 
 ## 1. Gather
 
@@ -19,7 +21,7 @@ Pull every open issue and PR:
 gh issue list --state open --limit 1000 \
   --json number,title,labels,assignees,createdAt,updatedAt,closedByPullRequestsReferences,body,comments
 gh pr list --state open --limit 1000 \
-  --json number,title,labels,isDraft,createdAt,updatedAt,headRefName,closingIssuesReferences,reviewDecision,mergeable,statusCheckRollup,latestReviews
+  --json number,title,labels,isDraft,createdAt,updatedAt,headRefName,body,closingIssuesReferences,reviewDecision,mergeable,statusCheckRollup,latestReviews
 ```
 
 Read each issue's blockers:
@@ -31,12 +33,12 @@ gh api repos/{owner}/{repo}/issues/<n>/dependencies/blocked_by
 For each item, note:
 
 - age and last activity
-- labels - the `runbook:NN-name` step label and `ready-for-agent` / `ready-for-human` most of all
+- labels - the `runbook:NN-name` step label and `ready-for-agent` / `ready-for-human` above all
 - assignee
-- linked PRs
+- linked PRs - match `Refs #<n>` in PR bodies too, which the `References` fields miss
 - open blockers
 
-Done when every open issue and PR has a row in your scratch notes with those fields filled.
+Done when every open item has a scratch row with those fields filled.
 
 ## 2. Bucket
 
@@ -44,7 +46,7 @@ Put every item in exactly one bucket, with the evidence that puts it there. Read
 
 **Issues:**
 
-- **Finish** - in flight: it has a step label, an assignee or a linked PR. Name its runbook step and its blocker (an open blocker, a pending human sign-off, a failing check).
+- **Finish** - in flight: it has a step label, an assignee or a linked PR. Name its runbook step and what blocks it (an open blocker, a pending sign-off, a failing check).
 - **Implement** - still valid, not started. Give its `/ticket-runbook` tier with a one-line reason.
 - **Merge into #N** - duplicates or overlaps another open item. Name which, and why.
 - **Close** - stale, already fixed, or superseded. Cite the commit, PR or ticket that proves it.
@@ -52,28 +54,28 @@ Put every item in exactly one bucket, with the evidence that puts it there. Read
 
 **PRs:**
 
-- **Ready for human review** - checks green, no conflicts, no open change requests.
-- **Needs changes** - failing checks, conflicts or unanswered change requests. Name them.
+- **Ready for human review** - not a draft, checks green, no conflicts, no open change requests.
+- **Needs changes** - a draft, failing checks, conflicts or unanswered change requests. Name them.
 - **Stale** - no activity in weeks, or its issue is closed or superseded. Say which.
 
-Done when every item from step 1 has one bucket and a piece of evidence you could link to.
+Done when every item from step 1 has one bucket and linkable evidence.
 
 ## 3. Report
 
-Hand the report back as an artifact (RULE-046 in `~/context/harness/rules/AGENTS.md`), in three parts:
+Hand the report back as an artifact (RULE-046), in three parts:
 
-1. **Distance:** open issues, open PRs, and the oldest open item with its age.
+1. **Distance:** open issues, open PRs, and the oldest item and its age.
 2. **Items:** one line each - `#N <title> - <bucket> - <evidence>`.
-3. **Order:** the sequence that shrinks the count fastest, noting which items unblock others. It runs: closes, merge-intos, stale PRs and needs-human calls (one human yes or answer each); then PRs ready for review; then finishes and PRs that need changes; then implements, smallest tier first.
+3. **Order:** the sequence that shrinks the count fastest, noting what unblocks what. It runs: closes, merge-intos, stale PRs and needs-human calls (one human yes or answer each); then PRs ready for review; then finishes and PRs that need changes; then implements, smallest tier first.
 
-Then log the run: append a dated entry to `~/context/audits/<project>.md`, creating it if it's missing. The entry format lives under Audits in `~/context/harness/rules/AGENTS.md`; here the headline is the distance, and what the human acted on gets filled in at step 4.
+Then log the run (RULE-022): append a dated entry to `~/context/audits/<project>.md`, creating it if missing. The headline is the distance; step 4 fills in what the human acted on.
 
-Done when the item count in the report matches step 1's, each item has a place in the order, and the log entry is appended.
+Done when the report's item count matches step 1's, each item has a place in the order, and the log entry is appended.
 
 ## 4. Act on a yes
 
-Wait for the human. For each item they approve, do exactly what was approved - close, comment, label, or hand to `/ticket-runbook`.
+Run as a subagent, stop after step 3 - the driver runs this step. Wait for the human, then do exactly what they approve for each item - close, comment, label, or hand to `/ticket-runbook`.
 
-Who merges a PR follows Merge policy in `~/context/harness/rules/AGENTS.md`. Opening a new issue needs its own yes.
+Who merges a PR follows the Merge policy. Opening a new issue needs its own yes.
 
 Done when every approved action is taken, reported back one line each, and listed in the run's log entry.

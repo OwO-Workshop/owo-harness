@@ -12,9 +12,9 @@ A base harness for any coding agent: the rules every agent follows, the programm
 └──────────────────────────────────────────────────────────────┘
 ```
 
-Each layer sits on the one below it: this harness is a soft layer over your coding harness, and your own extensions sit on top, outside this repo.
+Each layer sits on the one below it: this harness is a soft layer over your coding harness, and your own extensions sit on top.
 
-It's cloned to `~/context/harness/`. This machine's own data sits beside it in `~/context/`, outside git - `INSTALL.md` maps the layout.
+It's cloned to `~/context/harness/`. This machine's own data sits beside it in `~/context/`, outside this repo - `INSTALL.md` maps the layout.
 
 ## What's here
 

@@ -1,50 +1,51 @@
 # Dials
 
-The menus step 2 of `SKILL.md` draws from, and how to draw them. Each hunter's brief carries only its own lines.
+Step 2 of `SKILL.md` draws from these menus by these rules. Each hunter's brief carries only its own lines.
 
 ## The draw script
 
-Save it as `<scratchpad>/agent-fuzzing/draw.sh`. Run with no arguments, it prints a new seed. Every later call passes that seed back in `SEED`:
+Save it as `<scratchpad>/agent-fuzzing/draw.sh`. Run with no arguments, it prints a new seed. Later calls pass that seed back in `SEED`:
 
 ```sh
 seed=${SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}
 H=$(command -v sha256sum || echo "shasum -a 256")
 roll() { h=$(printf '%s' "$seed:$1" | $H | cut -c1-8); echo $(( 0x$h % $2 )); }
 pick() {
-  total=0; for item in $2; do total=$((total + ${item##*:})); done
-  r=$(roll "$1" "$total")
-  for item in $2; do w=${item##*:}; if [ "$r" -lt "$w" ]; then echo "${item%%:*}"; return; fi; r=$((r - w)); done
+  key=$1; shift; total=0; for item in "$@"; do total=$((total + ${item##*:})); done
+  r=$(roll "$key" "$total")
+  for item in "$@"; do w=${item##*:}; if [ "$r" -lt "$w" ]; then echo "${item%:*}"; return; fi; r=$((r - w)); done
 }
 coin() { if [ "$(roll "$1" 2)" -eq 1 ]; then echo on; else echo off; fi; }
 if [ $# -eq 0 ]; then echo "$seed"; else "$@"; fi
 ```
 
 ```sh
-sh draw.sh                                                          # the run's seed
-SEED=<seed> sh draw.sh pick layout:run "solo:4 swarm:3 hunters:4 oracle:2 relay:4"
-SEED=<seed> sh draw.sh coin faults:hunter2:clock                    # on or off
-SEED=<seed> sh draw.sh roll seed:hunter2 4294967296                 # hunter 2's seed, for its tools
+sh draw.sh  # the run's seed
+SEED=<seed> sh draw.sh pick layout:run solo:4 swarm:3 hunters:4 oracle:0 relay:4
+SEED=<seed> sh draw.sh pick technique:hunter1 "fault plan:4" "old vs new:3"
+SEED=<seed> sh draw.sh coin "faults:hunter2:clock skew or jump"  # on or off
+SEED=<seed> sh draw.sh roll seed:hunter2 4294967296  # hunter 2's seed
 ```
 
-Each choice hangs off the seed plus its key, `<dial>:<run or hunterN>`, with the option added for a coin. A dial added later leaves every old draw unchanged.
+Each option is one `name:weight` argument, quoted if it has a space. Each choice hangs off the seed plus its key, `<dial>:<run or hunterN>`, with the option added for a coin. A dial added later leaves every old draw unchanged.
 
 ## Rules
 
-- **Weights.** An option weighs 4, minus 1 for each of the last three log entries that drew it. A surface whose files changed in the last 30 days weighs double. The last run's layout weighs 0.
-- **Order.** Options go in the order this file lists them; surfaces in the survey's order. The log keeps the resolved draw, so a replay reads it rather than recomputing it.
+- **Weights.** An option weighs 4, minus 1 for each of the last three agent-fuzzing log entries that drew it. A surface whose files changed in the last 30 days weighs double. The last run's layout weighs 0.
+- **Order.** Options go in the order this file lists them; surfaces in the survey's order. A replay reads the resolved draw from the log.
 - **Fit.** Take out an option the survey says the repo can't support before drawing, never after.
 - **Pick dials** - layout, surface, technique, persona - draw one option each.
-- **Swarm dials** - operations, inputs, faults - flip a coin per option, so each hunter attacks with a different subset rather than everything at once. The operations that build state (constructors, create, reset, init) stay on. At least one option stays on wherever any fit, and at least two inputs.
+- **Swarm dials** - operations, inputs, faults - flip a coin per option, so each hunter attacks a different subset. The operations that build state (constructors, create, reset, init) stay on. At least one option stays on wherever any fit, and at least two inputs: `pick` any shortfall at equal weight from those left off, keyed `<dial>:hunterN:floor1`, then `floor2`.
 
 ## layout - per run
 
 | Option | Hunters | Brief |
 |--------|---------|-------|
-| solo | 1 | One surface, drawn once. Build a tight loop on it, then push it as deep as the budget goes. |
+| solo | 1 | One surface, drawn once. Build a tight loop on it and push it as deep as the budget goes. |
 | swarm | one per surface | Surfaces drawn without replacement, re-totalling the weights after each. Each hunter stays on its own surface. |
 | hunters | the tier's count | Each draws its own dials, surfaces with replacement, and works blind to the others. |
-| oracle | a pair per surface | A pair shares one set of dials, keyed by the pair's number. The writer states the oracle - invariants or a naive reference model - from docs and types, never from the code. Then the breaker hunts for inputs that violate it. |
-| relay | 2 to 4, in turn | One surface, drawn once. Each hunter starts from the last one's most interesting state, handed over as a seed and a command script. |
+| oracle | a pair per surface | A pair shares one set of dials, keyed by the pair's number. The writer states the oracle - invariants or a naive reference model - from docs and types, never the code; then the breaker hunts for inputs that violate it. |
+| relay | 2 + `roll relay:run 3`, in turn | One surface, drawn once. Each hunter starts from the last one's most interesting state, handed over as a seed and a command script. |
 
 The count never passes the tier's.
 
@@ -69,7 +70,7 @@ The surfaces from the survey.
 | suite mutation | library | Mutate the code in the worktree - flip a rounding direction, swap `<` for `<=`, drop a check. A mutant the suite misses is an unguarded invariant. |
 | static panic hunt | source | Indexing, arithmetic, casts and unwraps that can panic on bad input. Each suspect gets the test that would catch it. |
 
-A technique runs at its rung and every rung above it on the ladder in step 1 of `SKILL.md`: one that needs `library` also runs at `doors` and `sim`.
+A technique runs at its rung and every rung above it in step 1 of `SKILL.md`.
 
 ## persona - per hunter
 
@@ -77,7 +78,7 @@ Malicious user · clumsy user · impatient operator (cancel, retry, double-submi
 
 ## operations - per hunter, swarm
 
-The surface's operations from the survey: subcommands, endpoints or transitions.
+The surface's operations from the survey.
 
 ## inputs - per hunter, swarm
 
@@ -89,4 +90,4 @@ Layered on the technique. With a sim: network drop · delay · duplicate · reor
 
 ## seed - per hunter
 
-`roll seed:hunterN 4294967296`. The hunter hands it to every tool that takes a seed: the sim, the property tests, the fuzzer.
+`roll seed:hunterN 4294967296`. The hunter hands it to every tool that takes a seed.

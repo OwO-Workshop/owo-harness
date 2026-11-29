@@ -69,13 +69,13 @@ ANSI SGR codes: green, yellow, red and bold red for the scales, bold and dim for
 ## Formats
 
 - Tokens: under 1,000 as is (`999`), then whole thousands, rounded (`268k`), then millions to one decimal (`1.2M`).
-- Reset countdown: the two largest units, the smaller left off when it's zero - `6d8h`, `6d`, `3h36m`, `3h`, `12m`, `<1m`. A reset already past is `now`.
+- Reset countdown: the two largest units, the smaller left off when it's zero - `6d8h`, `6d`, `3h36m`, `3h`, `12m`, `<1m`. A reset already past is `now` in the usage cache - the line leaves it off.
 
 ## Usage cache
 
-Every run with any plan-window input present also writes one row to `~/context/cache/usage.txt`. The system dashboard (`~/context/harness/tools/system-tui/`) reads it. The path names no harness, so it's the same file whichever agent runs.
+Every run with any plan-window input present also writes one row to `~/context/cache/usage.txt`. The system dashboard (`~/context/harness/tools/system-tui/`) reads it. The path names no harness, so every agent shares it.
 
-The row is tab-separated, then a newline: `epoch`, `5h %`, `5h reset`, `7d %`, `7d reset`, `pace`. `epoch` is now, in whole seconds. The resets are countdown strings (`3h36m`, `now`), in the reset countdown format. The percentages and pace are whole numbers. A missing value is an empty field.
+The row is tab-separated, then a newline: `epoch`, `5h %`, `5h reset`, `7d %`, `7d reset`, `pace`. `epoch` is now, in whole seconds. The resets are in the reset countdown format. The percentages and pace are whole numbers. A missing value is an empty field.
 
 Create the folder if it's missing. Write a temp file beside the cache, then rename it over the old one, so a reader never sees half a row. Skip a failed write silently - the cache is a side channel, and the line still prints.
 

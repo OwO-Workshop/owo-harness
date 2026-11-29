@@ -2,10 +2,10 @@
 
 The index of everything an agent can connect to.
 
-Each row says where a credential lives. The credential stays there, and a scoped script in `~/context/secret-access/` reads it.
+Each row says where a credential lives. It stays there, and a scoped script in `~/context/secret-access/` reads it.
 
 - **Where:** the secret's name in its secret store, or a file path.
-- **Real access:** what the credential can actually do, checked by trying a read.
+- **Real access:** what the credential can actually do, checked by reading its grants or scopes.
 
 ## Boxes
 
@@ -26,7 +26,7 @@ Connecting: `boxes/connection-guide.md`.
 
 ## Keys agents never use
 
-Keys that move money, sign releases or give root or owner access, listed so agents recognise them. A task that needs one goes back to the human.
+Keys that move money, sign releases or give root or owner access, listed so agents know them. A task that needs one goes back to the human.
 
 | What | Where |
 |------|-------|

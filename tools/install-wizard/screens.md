@@ -1,10 +1,10 @@
 # Install screens
 
-What the agent shows the human while it runs `INSTALL.md`: the same **sticky checklist** at the top of every message, then the **cards** for the moment. Same shapes every run, so the human always knows where the install stands, and by the end knows exactly what it did.
+What the agent shows the human while it runs `INSTALL.md`: the same **sticky checklist** at the top of every message, then the **cards** for the moment. Same shapes every run, so the human always knows where the install stands.
 
 ## Every message
 
-From the first wizard question to the final summary, every time you write to the human:
+Every time you write to the human, from the first question to the final summary:
 
 1. The checklist, updated.
 2. The cards for this moment: a step report for each step finished since your last message, then at most one card that asks or tells the human something - a question, the answers, a hand-over, a failure, or the final summary.
@@ -12,10 +12,10 @@ From the first wizard question to the final summary, every time you write to the
 Rules for every block:
 
 - Each block is its own fenced `text` code block, so it reads the same rendered or raw and its spacing holds.
-- Lines fit in 60 columns. A command, path or output line that won't fit sits on its own line, whole - never broken.
-- Every status is a glyph and its word, from States. The glyphs are plain text symbols. An emoji goes only at the start of a block's title line, where nothing lines up after it.
+- Lines fit in 60 columns. A command or path the human will copy sits on its own line, whole - never broken. Any other value that won't fit wraps.
+- Every status is a glyph and its word, from States. An emoji goes only at the start of a block's title line, where nothing lines up after it.
 - A card row is two spaces, a label padded to 8, two spaces, then the value. A value that wraps carries on under the value, 12 spaces in.
-- Commands, paths, keys and output lines are copied exactly. Everything else is plain and short.
+- Commands, paths, keys and output lines are copied exactly.
 - Anything a template has no row for goes in a `Note` row, on any card.
 
 ## States
@@ -88,7 +88,7 @@ One per wizard question, in the Answers table's order in `README.md` beside this
 
 ## Answers
 
-Shown once every key has an answer. Nothing is saved until the human says yes. A value that would pass 60 columns goes on its own line under its key, 8 spaces in.
+Shown once every key has an answer. A value that would pass 60 columns goes on its own line under its key, 8 spaces in.
 
 ```text
 📋 Your answers - nothing saved yet
@@ -152,7 +152,7 @@ A step that doesn't run is `⏭️ Step <n> skipped: <step name>`, with a `Why` 
 
 ## Hand-over
 
-For every **(human)** action. The step shows `! needs you` in the checklist until the human replies.
+For every **(human)** action. The step shows `! needs you` in the checklist until the human replies. An action its Check doesn't need, like binding the macro keys, doesn't hold the step - list it under Left for you.
 
 ```text
 ✋ Your turn: step <n>, <step name>
@@ -237,7 +237,7 @@ Done, and the check that proves it
                 18 of 18 facts have a value and a source
 ✓ done       3  rules copy at ~/.agent-one/AGENTS.md,
                 25 skills linked, 2 hooks wired
-                diff against the rules: prints nothing
+                fresh session names a branch jd/fix-login
 ✓ done       4  packs: mattpocock-skills, ponytail
                 fresh session has tdd, wayfinder,
                 ponytail-review
@@ -247,7 +247,7 @@ Done, and the check that proves it
                 artifact helper
                 new shell: type artifact finds it
 ✓ done       7  credentials and voice filled in
-                grep for <placeholders>: nothing
+                credentials tables: each has a row
 
 Skipped, and why
 – skipped    6  statusline - agent-one runs no status

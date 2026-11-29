@@ -1,62 +1,55 @@
 ---
 name: cleanup-comments
-description: "Comment cleanup: sort and act on every code comment in a scope, then bring every docstring in it up to date. Use when a ticket runbook reaches its comment cleanup step, or the user asks to clean up or ban code comments."
+description: "Comment cleanup: sort and act on every code comment in a scope, then update every docstring in it. Use at a ticket runbook's comment cleanup step, or when asked to clean up or ban code comments."
 ---
 
 # Cleanup comments
 
-**The scope** is the path or code the arguments name. With no arguments, it's every file the current ticket's diff touched: `git diff --name-only <base>...<ticket branch>`. With no ticket either, ask the user for a scope.
+**The scope** is the path or code the arguments name. With no arguments, it's every file the current ticket's PR touched: `gh pr diff <pr> --name-only`, merged or not. With no ticket, ask the user for one.
 
 ## 1. Sort and act on every comment
 
-Step 3 owns docstrings. Put every other comment in the scope in one category, and take its action:
+Step 3 owns docstrings. A comment a tool reads (a shebang, lint directive or licence header) stays, uncounted and unlinted. Put every other comment in one category, and take its action:
 
-- **Tautology**: repeats what the code already shows. Delete it.
-- **Stale**: describes code or behaviour that has since changed. Delete it.
-- **Excuse**: lets a hack slide, so the hack spreads. Delete it and file an issue to fix the hack.
-- **Decision record**: records an important, non-obvious decision. Move it into an ADR.
-- **Keep**: a comment on the Keep list below. Leave it, made true to the code.
+- **Tautology**: repeats what the code shows. Delete it.
+- **Stale**: off the Keep list, and describes code that has changed. Delete it.
+- **Excuse**: lets a hack slide, so it spreads. Delete it and report the hack as a finding, in the ticket's log if any. An issue opens only on my go-ahead.
+- **Decision record**: an important, non-obvious decision. Move it into an ADR.
+- **Keep**: on the Keep list below. Make it true to the code.
 
 **The Keep list:**
 
 - **Why**: a reason the code can't show, on the line it explains - why a check exists (a security check names its attack), or why something that looks wrong is on purpose.
-- **`// SAFETY:`** on every `unsafe` block, saying why the caller's duty is met.
-- **Named rule**: a comment naming a rule ("we always use checked arithmetic") above the code that keeps it.
+- **`// SAFETY:`** on every `unsafe` block: why the caller's duty is met.
+- **Named rule**: names a rule ("we always use checked arithmetic") above the code that keeps it.
 - **Clamp on purpose**: a saturating, wrapping or truncating operation where that loss is the behaviour wanted - `// saturating_sub - a negative balance shows as zero`.
-- **Repetition on purpose**: plain repeated code kept because no generic or plain function fits, said once.
+- **Repetition on purpose**: repeated code kept because no generic or plain function fits, said once.
 - **`ponytail:` marker**: a deliberate shortcut naming its ceiling and upgrade path - `/ponytail:ponytail-debt` harvests these.
 
-This list stands alone, so the skill runs in any repo. In the harness, `~/context/harness/guides/programming.md` holds the patterns behind it.
+The list stands alone so the skill runs in any repo; `~/context/harness/guides/programming.md` holds the patterns behind it.
 
-Done when every comment in the scope has a category and its action taken.
+Done when every comment in the scope is sorted and acted on.
 
 ## 2. Ratchet
 
 - **Lint rule**: add one that bans comments in the scope and lets docstrings through.
-- **Ceiling**: the count of comments left now - the keeps. It only goes down.
-- **Copy**: if the repo's skills folder has no `cleanup-comments/SKILL.md`, copy this file there unchanged, so anyone can rerun it.
+- **Ceiling**: the count of keeps the rule covers. Only a new keep raises it, by one, in the commit that adds it.
+- **Copy**: if the repo lacks `cleanup-comments/SKILL.md`, copy this file unchanged into the folder your harness loads repo skills from, so anyone can rerun it.
 
-On a repeat run, widen the existing rule to cover the scope and lower the ceiling to the new count.
+On a repeat run, widen the existing rule to the scope and recount the ceiling.
 
-Done when the rule passes at the new ceiling and lets docstrings through.
+Done when the rule passes at the ceiling.
 
 ## 3. Docstrings
 
-Every run walks the scope item by item. Every struct, trait and function needs a docstring, methods included, public or private, plus every struct field and every constant.
+Every struct, enum, trait and function needs a docstring, methods and private items included, plus every field, variant and constant. With no docstring syntax, the comment block right above the item is one.
 
-A docstring states the item's **contract**:
+A docstring states the item's **contract**: what it does or holds, what it takes and returns, what it changes beyond its return value, when it fails and with what error, and any invariant it keeps.
 
-- What it does or holds.
-- What it takes.
-- What it returns.
-- What it changes beyond its return value.
-- When it fails, and with what error.
-- Any invariant it keeps.
+Read the body first. Write a summary line, then a line per part of the contract the name and signature leave out.
 
-Read the body first. Write one summary line, then a line for each part of the contract the name and signature leave out.
+A field's docstring says what it is, then why it's there - and if it copies something it could look up, what that copy costs. A constant's says what it is, then why it's that number.
 
-A struct field's docstring says what it is, then why it's there - and if it copies something it could look up, what that copy costs. A constant's says what it is, then why it's that number.
+Rewrite every docstring that drifts from the code or only restates the name.
 
-Rewrite every docstring that has drifted from the code or only restates the name.
-
-Done when every item that needs a docstring has one, and each states its item's contract as the code stands.
+Done when each such item's docstring states its contract as the code stands.

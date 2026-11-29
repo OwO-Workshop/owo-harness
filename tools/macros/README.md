@@ -21,7 +21,7 @@ Each script's header says the rest. `macro-helpers.sh` holds the code every macr
 
 Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
 
-1. **Machine settings.** The macros source `~/context/machine.env`. INSTALL.md writes it with these keys - the install wizard asks for `WORKSPACE_FOLDER`, and the Machine settings step writes the rest from the facts its Know your harness step found:
+1. **Machine settings.** The macros source `~/context/machine.env`. INSTALL.md writes it with these keys - the install wizard asks for `WORKSPACE_FOLDER`, and its Machine settings step writes the rest:
 
    | Key | What it holds |
    |---|---|
@@ -35,13 +35,13 @@ Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PAT
 
 2. **Ticket template.**
 
-       source ~/context/machine.env && mkdir -p "$WORKSPACE_FOLDER/tickets" && cp -R ~/context/harness/tools/macros/ticket-template "$WORKSPACE_FOLDER/tickets/Template"
+       source ~/context/machine.env && mkdir -p "$WORKSPACE_FOLDER/tickets" && { [ -d "$WORKSPACE_FOLDER/tickets/Template" ] || cp -R ~/context/harness/tools/macros/ticket-template "$WORKSPACE_FOLDER/tickets/Template"; }
 
-   Rename `$WORKSPACE_FOLDER/tickets/Template/AGENTS.md` to the name your harness reads as a repo's rules file - a fact from INSTALL.md's Know your harness step, kept in `~/context/harnesses.md`.
+   Rename `$WORKSPACE_FOLDER/tickets/Template/AGENTS.md` to the rules file name of the `MACROS_HARNESS` harness - the one the macros start - from its section in `~/context/harnesses.md`.
 
-   Run `/mattpocock-skills:setup-matt-pocock-skills` yourself, with `$WORKSPACE_FOLDER/tickets/Template` as the working folder, and pick the local markdown tracker. Every ticket copies this tracker setup.
+   Run `/mattpocock-skills:setup-matt-pocock-skills` in `$WORKSPACE_FOLDER/tickets/Template` - no hand-over - and pick the local markdown tracker. Every ticket copies this tracker setup.
 
-   Done when `ls "$WORKSPACE_FOLDER/tickets/Template"` shows your rules file and `docs/agents/`.
+   Done when `ls "$WORKSPACE_FOLDER/tickets/Template"` shows that rules file and `docs/agents/`.
 
 3. **Bind the keys.** Any hotkey launcher that runs a shell command works - point it at the script's path, e.g. `~/context/harness/tools/macros/new-ticket.sh`. With macOS Shortcuts: a Run Shell Script action with that path, Add Keyboard Shortcut in its details, and once, Shortcuts > Settings > Advanced > Allow Running Scripts. The first press asks if the launcher may control your terminal - allow it.
 

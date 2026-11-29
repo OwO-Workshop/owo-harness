@@ -1,6 +1,6 @@
 # Connection guide
 
-How to reach every box. The box list lives in the credentials index. Keys, passwords and tokens stay in their secret store or file.
+How to reach every box in the credentials index. Secrets stay in their store or file.
 
 ## 1. One-time setup
 
@@ -10,6 +10,8 @@ How to reach every box. The box list lives in the credentials index. Keys, passw
 |-----|------|---------|------------|
 
 ## 3. Beyond a shell
+
+Tunnels, file copy, one-off commands.
 
 ## 4. Troubleshooting
 

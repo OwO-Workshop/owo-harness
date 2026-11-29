@@ -10,7 +10,7 @@ The defaults below come from https://constdecimalserrno.dev/ and its author's co
 
 **VOICE-001 - Your samples win**
 
-`~/context/extensions/voice.md`, when it holds samples, wins over them.
+`~/context/extensions/voice.md`, once filled in, wins over the defaults.
 
 ## Code comments
 
@@ -23,7 +23,7 @@ What they do:
 
 **VOICE-002 - Answer first, then the why**
 
-Answer first, with what the thing is or does: "This function does all of the checks...", "If we did not specify..., we lock all of them". Then the why, briefly, joined with a spaced hyphen.
+Answer first, with what the thing is or does: "This function does all of the checks...", "If we did not specify..., we lock all of them". Then the why, briefly: after a spaced hyphen, or as its own sentence.
 
 **VOICE-004 - Name the trade-off**
 
@@ -33,9 +33,9 @@ Name a trade-off plainly, cost and all.
 
 Plain words: "we", "you", "Obviously", "Note:". "We" stands for the code's own choices; "I" owns an opinion - "I like to be explicit with my checks".
 
-**VOICE-009 - Present tense only**
+**VOICE-009 - No history**
 
-Present tense only. A comment says what's true now; history lives in commits, ADRs and ledgers.
+A comment says what's true now; history lives in commits, ADRs and the ticket's log.
 
 ## Prose
 

@@ -63,7 +63,7 @@ The values that differ per machine come from `~/context/machine.env`, which INST
 
 Shared look:
 
-- **Load colour:** green under 60%, yellow under 85%, red above.
+- **Load colour:** green under 60%, yellow under 85%, red from 85%.
 - **Text bar:** `█` filled, `·` empty.
 - **Gauge:** a ratatui `Gauge` in the load colour, label drawn inside.
 
@@ -113,8 +113,8 @@ Rust drops any row with fewer than 4 fields or a number that doesn't parse. With
 - Two gauges, `5h  32%   ↺3h36m` and `7d  5%   ↺6d8h`, then a blank line and `pace <±n%>  <mood>`.
 - Mood by pace: ≥ 5 `😴 coasting` (green), > -5 `👌 on pace` (green), > -15 `🔥 burning fast` (yellow), lower `🔥🔥 torching it` (red).
 - A row older than 5 minutes adds `(stale <n>m)` to the title.
-- No file: the panel says `no usage cached — needs the statusline in a live session`.
-- Unreadable row: it says `usage row unreadable — statusline format changed?`.
+- No file: the panel says `no usage cached - needs the statusline in a live session`.
+- Unreadable row: it says `usage row unreadable - statusline format changed?`.
 
 **Footer**
 

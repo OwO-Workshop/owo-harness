@@ -122,7 +122,7 @@ A new dependency is a supply-chain call, a system decision worth stopping a tick
 
 **PROG-030 - Exact version pins**
 
-Pin every dependency to an exact version: `"=1.0.100"` in Cargo, `"1.98.4"` in `package.json`, `==2.32.3` for pip. An update is then a reviewed diff. That covers CI tools and the toolchain.
+Pin every dependency to an exact version: `"=1.0.100"` in Cargo, `"1.98.4"` in `package.json`, `==2.32.3` for pip. An update is then a reviewed diff. Pin CI tools and the toolchain too.
 
 **PROG-034 - One manager, one lockfile**
 
@@ -164,19 +164,15 @@ Put the seam at the transport, and fake the server behind it, not the client. Th
 
 Real or sim is picked at build time, never by a runtime flag - a flag would ship the fakes, where one stray variable turns them on in prod. Each unit takes its adapters as constructor arguments. CI fails if sim code is in the shipped build.
 
-### Sim data
-
 **PROG-049 - A guard scrubs every recording**
 
 Scrub any recording of a real system before it's committed: keys, tokens and personal data masked. A check fails the run if any are left.
 
-## Constants
+## Constants, types and state
 
 **PROG-051 - Names, never literals**
 
 Code uses a named constant, never the literal: `MAX_PAGE_SIZE`, not `500`. Each constant is defined once, with a docstring saying what it is and why it's that number.
-
-## Types and state
 
 **PROG-055 - Options, not magic values**
 
@@ -198,7 +194,7 @@ Re-derive everything the caller hands you. Recompute an ID, owner, price or tota
 
 ## Errors
 
-How to meet AGENTS.md's "Handle every error":
+How to meet Handle every error (RULE-025):
 
 **PROG-068 - Asserts guard invariants**
 
@@ -206,7 +202,7 @@ An invariant is a state only a bug in our own code can reach. It gets an assert 
 
 **PROG-069 - Typed domain errors**
 
-An error a caller branches on is a variant of a small enum, so callers and tests match the variant, never the message text. Everything else uses the platform's built-in errors. Where the error leaves the process as a number, give each variant an explicit number, so codes stay stable when variants move.
+An error a caller branches on is a variant of a small enum, so callers and tests match the variant, never the message text. Everything else uses the language's built-in errors. Where the error leaves the process as a number, give each variant an explicit number, so codes stay stable when variants move.
 
 **PROG-072 - Checked arithmetic returns an error**
 
@@ -230,7 +226,7 @@ Each system has one shared logging setup, and every binary calls it first. It wr
 
 **PROG-077 - Every long-running service heartbeats**
 
-It heartbeats from that shared code, and a no-data alert outside the service fires when the heartbeat stops - a dead process can't report its own death. A heartbeat says alive, not delivering, so lag and error count get watched too.
+It heartbeats from the shared logging setup, and a no-data alert outside the service fires when the heartbeat stops - a dead process can't report its own death. A heartbeat says alive, not delivering, so lag and error count get watched too.
 
 **PROG-081 - The logger itself redacts secrets**
 

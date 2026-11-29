@@ -12,6 +12,8 @@ ARTIFACT_LOG="$ARTIFACT_FOLDER/log.tsv"
 LATEST_POINTER="$ARTIFACT_FOLDER/latest.html"
 # How many artifacts list prints
 LIST_LENGTH=10
+# Whether a terminal reads our output - tested once here, since inside a $( ) stdout is always a pipe
+if [ -t 1 ]; then STDOUT_IS_TERMINAL=yes; else STDOUT_IS_TERMINAL=no; fi
 
 usage() {
     cat >&2 <<'USAGE'
@@ -92,7 +94,7 @@ print_block() {
 # The URL as an OSC 8 hyperlink when a terminal reads this, so it's clickable even when it wraps
 # An agent reads our output, not a terminal, and gets the plain URL to put in its reply
 url_line() {
-    if [ -t 1 ]; then
+    if [ "$STDOUT_IS_TERMINAL" = yes ]; then
         printf '\033]8;;%s\033\\%s\033]8;;\033\\' "$1" "$1"
     else
         printf '%s' "$1"
