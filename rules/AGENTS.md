@@ -209,6 +209,10 @@ Each time you create or update an artifact, run `~/context/harness/tools/artifac
 
 A diagram in an artifact looks like a FigJam board: sticky notes and rounded shapes in soft colours, curved connector arrows, short plain labels, on a light dotted canvas.
 
+**RULE-050 - Scripts go in a file**
+
+Anything I need to run that's longer than one short line goes in a file. Save the script, then give me the one short command that runs it, on its own line - long commands and paths get cut off when copied out of a coding agent.
+
 ## Cleanup
 
 **RULE-044 - Clean up after**
