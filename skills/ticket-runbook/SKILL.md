@@ -1,11 +1,11 @@
 ---
 name: ticket-runbook
-description: "Ticket runbook: the 13 steps every ticket (a GitHub issue) runs, sized by tier, under the golden rules for code. Use whenever you work a ticket, or need to know how cleanup is done."
+description: "Ticket runbook: the 13 steps every ticket (a GitHub issue or a local ticket file) runs, sized by tier, under the golden rules for code. Use whenever you work a ticket, or need to know how cleanup is done."
 ---
 
 # Ticket runbook
 
-Every ticket is a GitHub issue and runs these 13 steps in order. After each step, tick it in the Rollout checklist, advance its step label, post its log comment, and sync the project's living doc if it keeps one.
+Every ticket runs these 13 steps in order. After each step, tick it in the Rollout checklist, advance its step label, post its log comment, and sync the project's living doc if it keeps one.
 
 **Project settings** live in the project's agent rules file, under "Ticket runbook": the service, deploy window, freeze, shared code that needs extra care, outages confirmed as expected, and any change to step 13's human review. If that section is missing, settle it with the user and add it before step 9.
 
@@ -15,9 +15,9 @@ Every ticket is a GitHub issue and runs these 13 steps in order. After each step
 
 ## The ticket
 
-The ticket arrives as an issue number or URL. Handed anything else, such as a file or a pasted description, ask for the issue or for a go-ahead to open one.
+A ticket is a GitHub issue, or a file in the repo's local markdown tracker. It arrives as an issue number, a URL or a ticket file. Handed anything else, such as a pasted description, ask for the ticket or for a go-ahead to open one.
 
-Everything about the ticket lives on GitHub, so one read gives the next agent all of it: `gh issue view <n> --comments`.
+Everything about the ticket lives in one place, so one read gives the next agent all of it: `gh issue view <n> --comments`. The commands here are GitHub's. On a local markdown tracker the ticket file stands in for the issue - the plan, Rollout checklist and log live in it - and `docs/agents/issue-tracker.md` gives the command for each `gh` call.
 
 - **Claim:** before any other write, run `gh issue edit <n> --add-assignee @me` and add `runbook:01-plan`.
 - **Plan:** one comment that starts `## Plan` and ends with the `## Rollout` checklist. Edit that comment as the plan changes, so there's always one plan: `gh api -X PATCH repos/{owner}/{repo}/issues/comments/<comment-id> -f body=…`.
