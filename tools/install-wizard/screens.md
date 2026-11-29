@@ -42,14 +42,14 @@ A check's own result is `✓ pass`, `✗ fail`, or `? unverified` for one you co
 - One line per numbered step in `INSTALL.md`, under its own heading's name, every step every time.
 - The glyph and word take 12 columns: pad the word to 10, then one space. The step number, two spaces, the name.
 - A note goes under a `doing`, `needs you`, `failed` or `skipped` step only, 16 spaces in, at most 44 characters: what's happening, what's needed, or why.
-- During step 0 the `doing` note is the question number, `question 4 of 11`.
+- During step 0 the `doing` note is the question number, `question 4 of 10`.
 
 At step 0, question 4:
 
 ```text
 🧭 Install - 0 of 9 done
 ▸ doing      0  Clone, ask, and optionally wipe
-                question 4 of 11
+                question 4 of 10
 · to do      1  Lay down ~/context
 · to do      2  Know your harness
 · to do      3  Harness wiring
@@ -75,10 +75,9 @@ One per wizard question, in the Answers table's order in `README.md` beside this
 
 - `Saved` when `~/context/machine.env` holds the key, `Default` when it doesn't. `WIPE_OLD_CONTEXT` always shows `Default   no`.
 - A key with no default shows `Default   none - this one needs an answer`, and no `Reply` row.
-- `DROP_ALIASES` adds a `Note` row listing the alias names.
 
 ```text
-❓ Question 4 of 11: WORKSPACE_FOLDER
+❓ Question 4 of 10: WORKSPACE_FOLDER
 
   Where should the workspace folder go? Ticket workspaces
   go in its tickets/, every other chat in its chats/.
@@ -112,9 +111,8 @@ Shown once every key has an answer. Nothing is saved until the human says yes. A
    6  BRANCH_HANDLE              jd
    7  VOICE_SAMPLES              default
    8  REFERENCE_REPOS            none
-   9  DROP_ALIASES               none
-  10  DELETE_SECOND_RULES_FILES  no
-  11  REPLACE_STATUS_LINE        no
+   9  DELETE_SECOND_RULES_FILES  no
+  10  REPLACE_STATUS_LINE        no
 
   Saves to  ~/context/machine.env
   Reply     "yes" saves them all, or a number to change one
@@ -231,8 +229,8 @@ Undo
 🏁 Install finished - 8 of 9 done, 2 left for you
 
 Done, and the check that proves it
-✓ done       0  your 11 answers in ~/context/machine.env
-                wizard's Check: 11
+✓ done       0  your 10 answers in ~/context/machine.env
+                wizard's Check: 10
 ✓ done       1  ~/context/, with this repo in harness/
                 ls ~/context: all 10 names
 ✓ done       2  agent-one's facts in ~/context/harnesses.md
@@ -247,7 +245,7 @@ Done, and the check that proves it
                 ls "$WORKSPACE_FOLDER": chats tickets
 ✓ done       6  aliases, system dashboard, macros,
                 artifact helper
-                new shell: type ghs finds it
+                new shell: type artifact finds it
 ✓ done       7  credentials and voice filled in
                 grep for <placeholders>: nothing
 

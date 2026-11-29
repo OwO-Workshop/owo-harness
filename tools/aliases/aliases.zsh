@@ -1,9 +1,6 @@
-# Shell aliases and small functions for every machine.
+# Shell aliases for every machine.
 # ~/.zshrc sources this file - INSTALL.md adds the line.
 # Turn one off, or add your own, in ~/context/extensions/aliases.zsh - this clone is pull-only.
-
-# Switch the gh CLI between GitHub accounts: `ghs <login>`
-ghs() { gh auth switch --user "$1"; }
 
 # The system dashboard (tools/system-tui) - it keeps the machine awake while it's open
 alias caffeine='system-tui'

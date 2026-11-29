@@ -38,15 +38,6 @@ A **remote session** is one with no screen of its own: an SSH session (`SSH_CONN
 
 What a script can't do: open anything on your laptop from a remote session on its own. Nothing on the server can reach your screen without a channel you set up - a remote editor's helper is the one that already exists. So on a remote session, one step stays yours: click the URL, or type `artifact pull <host>`.
 
-### Rejected for the remote case
-
-- **`file://` links** - they point at the laptop's disk, where the file isn't.
-- **OSC 52 clipboard writes** - they need a terminal on our stdout, and an agent's command output goes to the agent, not the terminal. Writing to `/dev/tty` behind the agent's back isn't reliably reachable from its subprocess, can garble its screen, and terminals and tmux disable clipboard writes by default. Even when it works, you still paste the command.
-- **`xdg-open` over X11 forwarding** - it runs a browser on the server and draws it over the network: slow, needs a browser installed on the server, and forwarding is off on most boxes.
-- **A daemon or reverse tunnel** that pushes "open this" to the laptop - it would work, but it's a new always-on dependency, and a hole back into your laptop.
-
-OSC 8 is kept: it costs nothing, and makes a long URL clickable where the terminal supports it, even when it wraps.
-
 ## Settings
 
 | Variable | Default | What it does |

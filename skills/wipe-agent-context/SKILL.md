@@ -38,7 +38,7 @@ Start the list with `~/context`, your own home, every path in the Examples table
 
 - **Folders named after an AI tool:** `ls -d ~/.* ~/.config/*`. Match against the harness names in the Examples table and the app list in INSTALL.md's Machine settings step (`AI_PROCESS_KEYWORDS`).
 
-- **An old `~/context` layout:** a `~/context/.git`, or a `~/context` with no `harness/`, is an old clone of this repo. It's already on the list - say so, and note whether it holds `credentials/` or `repos/` (step 3 offers them back).
+- **`~/context` data:** note whether `~/context` holds `credentials/` or `repos/` - step 3 offers them back.
 
 Reduce each hit to its smallest agent-only folder, and hold every path to the Rules. Then show the human the list with sizes, marking which came from the table and which from the crawl:
 

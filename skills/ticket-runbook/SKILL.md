@@ -7,7 +7,7 @@ description: "Ticket runbook: the 13 steps every ticket (a GitHub issue or a loc
 
 Every ticket runs these 13 steps in order. After each step, tick it in the Rollout checklist, advance its step label, post its log comment, and sync the project's living doc if it keeps one.
 
-**Project settings** live in the project's agent rules file, under "Ticket runbook": the service, deploy window, freeze, shared code that needs extra care, outages confirmed as expected, and any change to step 13's human review. If that section is missing, settle it with the user and add it before step 9.
+**Project settings** live in the project's agent rules file, under "Ticket runbook": what deploys and how (or "no deploy"), its deploy window and freeze, shared code that needs extra care, outages confirmed as expected, and any change to step 13's human review. Write "none" for any the project lacks. If that section is missing, settle it with the user and add it before step 9.
 
 **Merge policy:** the repo's rules file carries `Merge: human` or `Merge: agent`. What each means, and how to set a missing line, lives under Merge policy in `~/context/harness/rules/AGENTS.md`, the single source of truth. Steps 8 and 13 branch on it.
 
@@ -36,15 +36,7 @@ The issue wears one `runbook:<NN>-<step>` label: the first unticked Rollout step
 
 To advance, swap the label for the next step that applies, skipping `- [-]` steps: `gh issue edit <n> --remove-label runbook:03-implement --add-label runbook:04-reviews`. Remove the last label once step 13 is done. A closed issue still wearing one has work left.
 
-Create the labels once per repo, before its first ticket - the step labels, plus the `ready-for-agent` and `ready-for-human` pair that Needs human swaps. If `gh label list --search runbook:` comes back empty, run:
-
-```sh
-for step in 01-plan 02-workspace 03-implement 04-reviews 05-cleanup 06-test 07-pr \
-            08-sign-off 09-deploy 10-monitor 11-teardown 12-comment-cleanup 13-human-review; do
-  gh label create "runbook:$step" --color ededed --force
-done
-gh label create ready-for-agent --force && gh label create ready-for-human --force
-```
+If a label is missing, create it with `gh label create <name> --force` - the step labels, plus the `ready-for-agent` / `ready-for-human` pair that Needs human swaps.
 
 If the repo has `docs/agents/issue-tracker.md` or `docs/agents/triage-labels.md`, its commands and label names win.
 
@@ -91,11 +83,7 @@ Done when every plan section is filled, the cause is proven by evidence or marke
 
 ### 2. Workspace - `runbook:02-workspace`
 
-Make a fresh worktree on `<prefix>/<NN-slug>` off `origin/main` of the repo the fix lands in. From the repo root, after adding `.worktrees/` to `.git/info/exclude` if it's missing:
-
-```sh
-git fetch origin && git worktree add .worktrees/<NN-slug> -b <prefix>/<NN-slug> origin/main
-```
+Make a fresh worktree on `<prefix>/<NN-slug>` off a freshly fetched `origin/main` of the repo the fix lands in. Keep its folder out of the repo's tracked files.
 
 Done when a log comment names the new worktree.
 
@@ -104,7 +92,6 @@ Done when a log comment names the new worktree.
 Brief an implementor subagent on the strongest available model, at the tier's reasoning effort. It:
 
 - works test-first by TDD - test-driven development in `~/context/harness/guides/programming.md`, regression test first
-- runs the typechecker and single test files as it goes, and the full suite once at the end
 - commits to the ticket branch, under the golden rules
 
 Done when the fix is committed and the regression test and the full suite pass.
@@ -116,7 +103,7 @@ Run independent agent reviews of the diff and save each to `<scratchpad>/<NN-slu
 - **Correctness:** a bug hunt over the diff - logic errors, unhandled and edge cases, and breaks of the repo's agent rules. Use the harness's built-in code review where it has one.
 - **Spec and standards:** `/mattpocock-skills:code-review` against the ticket and plan.
 - **Smallest fix:** `/ponytail:ponytail-review`.
-- **Live data and blast radius:** does the fix hold against prod data and live state, and what else does it touch?
+- **Blast radius:** what else does the fix touch, and does it hold against real data and live state where the project has them?
 
 Done when every finding is fixed, or answered with a one-line reason in the log.
 
@@ -145,7 +132,7 @@ On the final diff, prove both:
 - **It fixes the issue.** The regression test passes, and fails with the fix reverted, which proves it tests the bug. Where possible, also check against real prod data or a real fixture.
 - **It breaks nothing else.** The repo's documented checks (named in its CI config or agent rules file: the full test suite and the linter) pass for every crate or package touched, and golden rule 3's blast-radius check is written up in the log.
 
-If either fails, go back to step 3. When the tier skips this step, step 3's runs and step 4's blast-radius review stand in.
+If either fails, go back to step 3. When the tier skips this step, step 3's full-suite run and step 4's blast-radius review stand in.
 
 Done when both hold.
 
@@ -157,7 +144,7 @@ Done when the PR is open and its body says `Refs #<n>`.
 
 ### 8. Sign-off and merge - `runbook:08-sign-off`
 
-- **`Merge: human`:** flag **Needs human**. The review is due within 2 working days of the PR opening, and never past 3 - chase the reviewer on day 2. A human approves and merges the PR. Change requests go back to step 3.
+- **`Merge: human`:** flag **Needs human**. A human approves and merges the PR. Change requests go back to step 3.
 - **`Merge: agent`:** merge your own PR, now that step 4's reviews and step 6's tests have passed.
 
 Either way, this sign-off covers the fix alone; step 13 reviews the rest.
@@ -172,9 +159,9 @@ Done when the deploy has finished.
 
 ### 10. Monitor - `runbook:10-monitor`
 
-Monitor under golden rule 6, against the baseline. Check the service's heartbeat is still flowing - heartbeats under Logging in `~/context/harness/guides/programming.md`.
+Monitor under golden rule 6, against the baseline.
 
-Done when the service is verified healthy with the change in it.
+Done when what the ticket changed is verified healthy.
 
 ### 11. Teardown - `runbook:11-teardown`
 
@@ -213,6 +200,6 @@ Every ticket ships under these rules. Exceptions need my say-so.
 
 5. **Deploy inside the window.** Prod deploys run inside the project's deploy window, clear of its freeze, and never late on a Friday.
 
-6. **Monitor after every release.** A finished dispatch isn't healthy yet. Watch logs, restarts and the ticket's own check, such as rows written or a key metric, until it's verified. Before dispatching, note the rollback target (the previous release) and snapshot a baseline: service state, throughput against the same hours the day before, one busy record spot-checked against its source, upstream dependencies, and background jobs. After the deploy, every system runs as well as before, or better. Anything below baseline or down blocks step 10 until it's restored (restart, rollback or fix). Old problems count too; only the outages the project settings list as confirmed expected are exempt.
+6. **Monitor after every release.** A finished deploy isn't healthy yet. Before deploying, note the rollback target (the previous release) and snapshot a baseline: what's running, how well it performs, and what it depends on. After, watch the logs and the ticket's own check until it's verified. Every system runs as well as before, or better. Anything below baseline or down blocks step 10 until it's restored (restart, rollback or fix). Old problems count too - only the outages the project settings list as confirmed expected are exempt.
 
-7. **Prod writes are human-approved.** DB writes are dry-run in `BEGIN … ROLLBACK` first and need my yes. So do prod config, deploys and prod one-off jobs.
+7. **Prod writes are human-approved.** DB writes, prod config, deploys and prod one-off jobs need my yes. Dry-run them first wherever the system allows (`BEGIN … ROLLBACK`, `--dry-run`, staging).

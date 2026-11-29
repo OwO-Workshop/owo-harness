@@ -201,7 +201,7 @@ finish() {
 
 # Every answer this wizard saves, in the order it asks - the Answers table in tools/install-wizard/README.md is the question list, so change both together
 ANSWER_KEYS=(WIPE_OLD_CONTEXT HARNESSES MACROS_HARNESS WORKSPACE_FOLDER PROJECT_ROOT BRANCH_HANDLE
-  VOICE_SAMPLES REFERENCE_REPOS DROP_ALIASES DELETE_SECOND_RULES_FILES REPLACE_STATUS_LINE)
+  VOICE_SAMPLES REFERENCE_REPOS DELETE_SECOND_RULES_FILES REPLACE_STATUS_LINE)
 
 # ask_or_default KEY "Prompt" [DEFAULT] is ask, but it shows the saved answer, and on a first run Enter takes DEFAULT.
 # The Saved, Default and Reply rows match the Question card in tools/install-wizard/screens.md
@@ -240,9 +240,8 @@ ask_yes_no() {
 
 run_wizard() {
 
-TOTAL_STAGES=12
+TOTAL_STAGES=11
 ENV_FILE="$HOME/context/machine.env"
-aliases_file="$(cd "$(dirname "$0")/.." && pwd)/aliases/aliases.zsh"
 
 _clear
 printf '\n%s%s  Install wizard%s\n\n' "$BOLD" "$BLUE" "$RESET"
@@ -300,12 +299,6 @@ stage "Reference repos"
 say "Read-only clones in ~/context/repos/ that agents read for context, and that"
 say "new-ticket makes each ticket's working clones from."
 ask_or_default REFERENCE_REPOS "Clone URLs, space-separated, or none:" "none"
-
-stage "Aliases"
-say "The suggested shell aliases, each explained in"
-say "~/context/harness/tools/aliases/aliases.zsh:"
-say "$({ grep -oE '^(alias [A-Za-z0-9_-]+|[A-Za-z0-9_-]+\(\))' "$aliases_file" 2>/dev/null || true; } | sed -e 's/^alias //' -e 's/()$//' | tr '\n' ' ')"
-ask_or_default DROP_ALIASES "Any to turn off, space-separated, or none:" "none"
 
 stage "Second rules files"
 say "Some harnesses load a second global rules file beside the one this install"

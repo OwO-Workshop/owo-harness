@@ -6,6 +6,6 @@ Scripts live in `~/context/secret-access/`, on the machine and outside git, beca
 
 Reuse first: `ls ~/context/secret-access` and run the script named for your access. Write one only when none is there.
 
-A script loads its key from AWS or a file, makes only the calls its name says, and keeps the key out of all output and logs. Name it for the system, then the access: `<system>-<read|write>-<what>`. Its first comment says what it reaches, and what it can't do.
+A script loads its key from the secret store or file its row in the credentials index names, makes only the calls its name says, and keeps the key out of all output and logs. Name it for the system, then the access: `<system>-<read|write>-<what>`. Its first comment says what it reaches, and what it can't do.
 
 Done when `ls ~/context/secret-access` lists the script, and running it makes only the calls its name says and prints no key.

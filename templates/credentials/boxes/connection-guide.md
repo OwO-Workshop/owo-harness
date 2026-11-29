@@ -1,32 +1,17 @@
 # Connection guide
 
-How to reach every box. Names, hosts, account IDs, instance IDs and profile names live here. Keys, passwords and tokens stay in AWS or their file.
+How to reach every box. The box list lives in the credentials index. Keys, passwords and tokens stay in their secret store or file.
 
 ## 1. One-time setup
 
-## 2. Boxes
-
-| Alias | Box | Account | Profile | Instance ID | IPs | Exposure |
-|-------|-----|---------|---------|-------------|-----|----------|
-
-### Profiles
-
-| Account | Manage profile | Viewer profile |
-|---------|----------------|----------------|
-
-### What each profile can do
-
-| Action | Manage | Viewer |
-|--------|--------|--------|
-
-## 3. Monitoring
+## 2. Monitoring
 
 | Box | Logs | Metrics | Dashboards |
 |-----|------|---------|------------|
 
-## 4. Beyond a shell
+## 3. Beyond a shell
 
-## 5. Troubleshooting
+## 4. Troubleshooting
 
 | Symptom | Fix |
 |---------|-----|

@@ -20,7 +20,6 @@ Ask in this order. Paths are relative to the clone, which sits at `/tmp/harness-
 | `BRANCH_HANDLE` | What should every branch an agent makes for you start with? A short form of your GitHub login, like `jd` for `janedoe`. | The handle | none - ask until answered |
 | `VOICE_SAMPLES` | Agents write comments, docs and messages in your voice. Point me at samples of your writing - a file, folder or URL - or keep the default voice. | A path or URL, or `default` | `default` |
 | `REFERENCE_REPOS` | Which repos should agents keep read-only clones of, for context? New tickets make their working clones from them too. | Clone URLs, space-separated, or `none` | `none` |
-| `DROP_ALIASES` | Any of the suggested shell aliases to turn off? | Names from `tools/aliases/aliases.zsh` - list them for the human - space-separated, or `none` | `none` |
 | `DELETE_SECOND_RULES_FILES` | Some harnesses load a second global rules file beside the one this install writes, and two rule sets can disagree. Delete any the install finds? | `yes` or `no` | `no` |
 | `REPLACE_STATUS_LINE` | Replace a status line a harness already has with the one in `tools/statusline/`? | `yes` or `no` | `no` |
 
@@ -46,6 +45,6 @@ Every answer is a whole line that waits for Enter, so dictated text sits there u
 
 ## Check
 
-    bash -n ~/context/machine.env && grep -cE '^(WIPE_OLD_CONTEXT|HARNESSES|MACROS_HARNESS|WORKSPACE_FOLDER|PROJECT_ROOT|BRANCH_HANDLE|VOICE_SAMPLES|REFERENCE_REPOS|DROP_ALIASES|DELETE_SECOND_RULES_FILES|REPLACE_STATUS_LINE)=' ~/context/machine.env
+    bash -n ~/context/machine.env && grep -cE '^(WIPE_OLD_CONTEXT|HARNESSES|MACROS_HARNESS|WORKSPACE_FOLDER|PROJECT_ROOT|BRANCH_HANDLE|VOICE_SAMPLES|REFERENCE_REPOS|DELETE_SECOND_RULES_FILES|REPLACE_STATUS_LINE)=' ~/context/machine.env
 
-Done when it prints `11`.
+Done when it prints `10`.

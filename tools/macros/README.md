@@ -2,7 +2,7 @@
 
 One key, one script. Each macro opens the right folder in a new terminal and starts the agent there, already briefed.
 
-Bind them to spare keys - a macro pad's, or any key combo - and the whole Workflow in `~/context/harness/rules/AGENTS.md` starts from a key press. macOS only: the terminals are driven with AppleScript.
+Bind them to spare keys and the whole Workflow in `~/context/harness/rules/AGENTS.md` starts from a key press. macOS only: the terminals are driven with AppleScript.
 
 Each is also a shell command, `new-ticket` and `new-chat`, from `~/context/harness/tools/aliases/aliases.zsh`. Typed in a terminal, it asks its question right there.
 
@@ -43,20 +43,13 @@ Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PAT
 
    Done when `ls "$WORKSPACE_FOLDER/tickets/Template"` shows your rules file and `docs/agents/`.
 
-3. **Bind the keys.** Any hotkey launcher that runs a shell command works. With macOS Shortcuts, per macro:
-   1. New shortcut, add a Run Shell Script action, body is the script's path, e.g. `~/context/harness/tools/macros/new-ticket.sh`.
-   2. In the shortcut's details, Add Keyboard Shortcut.
-   3. Once: Shortcuts > Settings > Advanced > Allow Running Scripts.
-
-   Macro pad: map its keys to unused keys like F16 / F17 / F18, then bind those.
-
-4. **Permissions.** The first press asks if your hotkey app may control your terminal - Allow.
+3. **Bind the keys.** Any hotkey launcher that runs a shell command works - point it at the script's path, e.g. `~/context/harness/tools/macros/new-ticket.sh`. With macOS Shortcuts: a Run Shell Script action with that path, Add Keyboard Shortcut in its details, and once, Shortcuts > Settings > Advanced > Allow Running Scripts. The first press asks if the launcher may control your terminal - allow it.
 
 Done when pressing the `new-chat.sh` key opens a terminal asking "What are we talking about?", and after the answer and an Enter at the confirm line the agent starts in `$WORKSPACE_FOLDER/chats/<Name>/`.
 
 ## Uninstall
 
-Remove each key binding - the shortcut, and any macro pad mapping - then `source ~/context/machine.env && rm -rf "$WORKSPACE_FOLDER/tickets/Template"`. Your tickets and chats stay. Done when no macro key opens a terminal.
+Remove each key binding, then `source ~/context/machine.env && rm -rf "$WORKSPACE_FOLDER/tickets/Template"`. Your tickets and chats stay. Done when no macro key opens a terminal.
 
 ## A new macro
 

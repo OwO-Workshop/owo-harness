@@ -19,13 +19,10 @@ Step 3 owns docstrings. Put every other comment in the scope in one category, an
 
 **The Keep list:**
 
-- **Why on a guard**: the reason sits on the check it explains, and a security check names its attack - `// Fail initialization if already initialized - this stops re-init attacks`.
+- **Why**: a reason the code can't show, on the line it explains - why a check exists (a security check names its attack), or why something that looks wrong is on purpose.
 - **`// SAFETY:`** on every `unsafe` block, saying why the caller's duty is met.
-- **Section banner**, one style in every language: `// ----------------------- CHECKS -----------------------`. Banners split a long handler into Checks, then each effect.
-- **Mirrored source**: a codec in another language has the struct it mirrors pasted above it.
 - **Named rule**: a comment naming a rule ("we always use checked arithmetic") above the code that keeps it.
-- **Float reason**: where a float is declared, why it's a float - `// f64 - a fill ratio for the dashboard, never summed or compared`.
-- **Clamp on purpose**: a `saturating_*` call, where clamping is the behaviour wanted.
+- **Clamp on purpose**: a saturating, wrapping or truncating operation where that loss is the behaviour wanted - `// saturating_sub - a negative balance shows as zero`.
 - **Repetition on purpose**: plain repeated code kept because no generic or plain function fits, said once.
 - **`ponytail:` marker**: a deliberate shortcut naming its ceiling and upgrade path - `/ponytail:ponytail-debt` harvests these.
 
@@ -38,11 +35,10 @@ Done when every comment in the scope has a category and its action taken.
 - **Lint rule**: add one that bans comments in the scope and lets docstrings through.
 - **Ceiling**: the count of comments left now - the keeps. It only goes down.
 - **Copy**: if the repo's skills folder has no `cleanup-comments/SKILL.md`, copy this file there unchanged, so anyone can rerun it.
-- **Estimate**: report how many lines step 1 shed, and how many the keeps still hold.
 
 On a repeat run, widen the existing rule to cover the scope and lower the ceiling to the new count.
 
-Done when the rule passes at the new ceiling, lets docstrings through, and the estimate is reported.
+Done when the rule passes at the new ceiling and lets docstrings through.
 
 ## 3. Docstrings
 
@@ -59,7 +55,7 @@ A docstring states the item's **contract**:
 
 Read the body first. Write one summary line, then a line for each part of the contract the name and signature leave out.
 
-A struct field's docstring says what it is, then its cost or reason - `/// How many decimals the currency has - we could look this up, but it's handy for frontend calculations at the cost of a byte`. A constant's says what it is, then why it's that number. An `unsafe fn` adds a `# Safety` section: the caller's duty.
+A struct field's docstring says what it is, then why it's there - and if it copies something it could look up, what that copy costs. A constant's says what it is, then why it's that number.
 
 Rewrite every docstring that has drifted from the code or only restates the name.
 

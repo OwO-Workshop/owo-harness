@@ -184,21 +184,20 @@ Macros: follow `~/context/harness/tools/macros/README.md`. The human binds the k
 
 Artifact helper: nothing to build - the script ships in `~/context/harness/tools/artifact/`, and the `artifact` alias came with the aliases. `~/context/harness/tools/artifact/README.md` says what it does on a local and a remote session.
 
-Check: a new shell has `ghs`, `caffeine` opens the dashboard, the statusline shows in a new session, `~/context/cache/usage.txt` holds a row once a session with plan limits has run, and `bash ~/context/harness/tools/artifact/test.sh` ends with `all checks passed`.
+Check: a new shell has `artifact`, `caffeine` opens the dashboard, the statusline shows in a new session, `~/context/cache/usage.txt` holds a row once a session with plan limits has run, and `bash ~/context/harness/tools/artifact/test.sh` ends with `all checks passed`.
 
 ## 7. Make it yours
 
 Every file a person makes their own holds a spot ready to fill: a heading, an empty table, or a commented line with `<placeholders>`. Fill each from the wizard's answers in `~/context/machine.env`. Credentials is the one item you work through with the human.
 
 - **Voice:** when `VOICE_SAMPLES` points at samples, read them and add them, or the voice rules you draw from them, to `~/context/extensions/voice.md`. `default` leaves it blank and keeps the default voice.
-- **Credentials:** ask the human, one item at a time, and fill the empty tables and sections in `~/context/credentials/README.md` and `~/context/credentials/boxes/connection-guide.md` - one row per box, account, database, RPC, API key and fund-moving key. The top of the credentials README says what each column holds. Note a database reachable only through a tunnel, and name the box. Run each command read-only before it goes in the connection guide.
+- **Credentials:** ask the human, one item at a time, and fill the empty tables and sections in `~/context/credentials/README.md` and `~/context/credentials/boxes/connection-guide.md` - one row per box, database, API key and key agents never use. The top of the credentials README says what each column holds. Note a database reachable only through a tunnel, and name the box. Run each connect command read-only before it goes in.
 - **Secret access scripts:** the first time an agent needs a key, it writes a scoped script into `~/context/secret-access/`, by `~/context/harness/tools/secret-access/README.md`.
 - **Reference repos:** clone each URL in `REFERENCE_REPOS` into `~/context/repos/`. `none` skips it.
-- **Aliases:** for each name in `DROP_ALIASES`, add `unalias <name>` to `~/context/extensions/aliases.zsh` - `unfunction <name>` for a function like `ghs`. `caffeine` stays: it opens the system dashboard.
 - **Extensions:** the human's own skills, workflows, hooks and rules go in `~/context/extensions/`, by Add your own in `~/context/harness/guides/extensions.md`.
 - **Ticket template:** anything every ticket should start with goes in `$WORKSPACE_FOLDER/tickets/Template/` - its rules file and `.gitignore`.
 
-Check: `grep -rn '<[a-z][a-z /-]*>' ~/context/credentials` finds nothing, `zsh -n ~/context/extensions/aliases.zsh` passes, and in a new shell `type <name>` finds nothing for each name in `DROP_ALIASES`.
+Check: `grep -rn '<[a-z][a-z /-]*>' ~/context/credentials` finds nothing, and `zsh -n ~/context/extensions/aliases.zsh` passes.
 
 ## 8. Each repo
 
@@ -237,7 +236,7 @@ Undo the install in reverse, for each harness in `~/context/harnesses.md` - it s
 2. Skill packs: remove each with your harness's plugin mechanism, or delete its clone in `packs/` and its skill links. Then run any cleanup the pack's Read first in `extensions.md` names.
 3. Harness wiring: delete the global rules copy, the skill links that point into `~/context/harness/skills/` or `~/context/extensions/skills/`, the hooks wired from `~/context/extensions/hooks/`, and the secret-path deny rules.
 
-Check: the global rules file is gone, the user skills folder holds no link into `~/context/harness/` or `~/context/extensions/`, and a new shell has no `ghs`.
+Check: the global rules file is gone, the user skills folder holds no link into `~/context/harness/` or `~/context/extensions/`, and a new shell has no `artifact`.
 
 ---
 

@@ -67,7 +67,7 @@ The surfaces from the survey.
 | relations | library | Metamorphic relations: scale, permute, split and merge, round trip, replay to the same state. Each relation a property test. |
 | fuzz target | library | A coverage-guided target on a function that takes bytes, with invariant checks inside it, seeded with a few hand-written valid inputs. |
 | suite mutation | library | Mutate the code in the worktree - flip a rounding direction, swap `<` for `<=`, drop a check. A mutant the suite misses is an unguarded invariant. |
-| static panic hunt | source | Indexing, arithmetic, casts and `unwrap` against Errors in `~/context/harness/guides/programming.md` (PROG-068 to PROG-075). Each suspect gets the test that would catch it. |
+| static panic hunt | source | Indexing, arithmetic, casts and unwraps that can panic on bad input. Each suspect gets the test that would catch it. |
 
 A technique runs at its rung and every rung above it on the ladder in step 1 of `SKILL.md`: one that needs `library` also runs at `doors` and `sim`.
 
@@ -85,7 +85,7 @@ Empty · zero · one · max · boundary ± 1 · huge · malformed · duplicate �
 
 ## faults - per hunter, swarm
 
-Layered on the technique. With a sim: network drop · delay · duplicate · reorder · store error · clock skew or jump · crash-restart mid-tick · dependency error · bad config. Without one: filesystem error (unreadable, full, a folder where a file goes) · signal or closed pipe · missing or junk env and config.
+Layered on the technique. With a sim: network drop · delay · duplicate · reorder · store error · clock skew or jump · crash-restart mid-operation · dependency error · bad config. Without one: filesystem error (unreadable, full, a folder where a file goes) · signal or closed pipe · missing or junk env and config.
 
 ## seed - per hunter
 

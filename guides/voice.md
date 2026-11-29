@@ -21,13 +21,9 @@ The defaults below come from https://constdecimalserrno.dev/ and its author's co
 
 What they do:
 
-**VOICE-002 - Answer first**
+**VOICE-002 - Answer first, then the why**
 
-Answer first, with what the thing is or does: "This function does all of the checks...", "If we did not specify..., we lock all of them".
-
-**VOICE-003 - Then the why**
-
-Then the why, briefly, joined with a spaced hyphen.
+Answer first, with what the thing is or does: "This function does all of the checks...", "If we did not specify..., we lock all of them". Then the why, briefly, joined with a spaced hyphen.
 
 **VOICE-004 - Name the trade-off**
 
@@ -35,19 +31,7 @@ Name a trade-off plainly, cost and all.
 
 **VOICE-005 - Plain words**
 
-Plain words: "we", "you", "Obviously", "Note:".
-
-**VOICE-006 - Gloss a term once**
-
-Give a term one short gloss, or compare it to something familiar.
-
-**VOICE-007 - One idea per sentence**
-
-One idea per sentence, usually one or two lines.
-
-**VOICE-008 - Owned opinions**
-
-Owned opinions: "I like to be explicit with my checks". "We" stands for the code's own choices.
+Plain words: "we", "you", "Obviously", "Note:". "We" stands for the code's own choices; "I" owns an opinion - "I like to be explicit with my checks".
 
 **VOICE-009 - Present tense only**
 
@@ -57,11 +41,7 @@ Present tense only. A comment says what's true now; history lives in commits, AD
 
 **VOICE-010 - Direct**
 
-Direct: "You don't have an edge." "There is always a price to everything you do."
-
-**VOICE-011 - Answer, then mechanics**
-
-Answer first, then the mechanics through incentives and costs, in plain words.
+Direct: answer first, then how it works, in plain words. "You don't have an edge." "There is always a price to everything you do."
 
 **VOICE-012 - Casual but exact**
 
@@ -83,7 +63,7 @@ Drop what isn't relevant: history, ticket narratives, restatements of the next l
 
 **VOICE-016 - 3. Rewrite it**
 
-Rewrite it: what, then why, in short plain sentences. Define a domain term once, where it's used. Done when it reads what-then-why, one idea per sentence.
+Rewrite it: what, then why, in short plain sentences - a comment usually runs one or two lines. Define a domain term once, where it's used. Done when it reads what-then-why, one idea per sentence.
 
 **VOICE-017 - 4. Read it once more**
 
