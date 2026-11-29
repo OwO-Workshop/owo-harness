@@ -36,7 +36,7 @@ This tier proves one function or type keeps its contract, and runs every save. I
 
 **PROG-006 - 2. Integration**
 
-This tier proves the real build works against the real systems around it, and runs every PR. Run the compiled release artifact - you test what you ship. This tier is also the drift check: here's where a sim adapter that no longer matches the real system shows.
+This tier proves the real build works against the real systems around it, and runs every PR. Run the compiled release artifact - you test what you ship. This tier is also the drift check. Each saved sim case that crosses an adapter has a twin here that sends the same calls to the real system and asserts the same answers. A twin that fails while the sim case passes means the sim adapter has drifted - fix the sim.
 
 **PROG-007 - 3. Sim**
 
@@ -54,7 +54,7 @@ CI runs every saved case and a few fixed seeds. Long generated runs stay local, 
 
 **PROG-010 - Ship agent entry points**
 
-Every system ships agent entry points: a CLI or API that reads state, triggers actions, injects faults and queries health for every part. Tier 4 needs them, and sims drive the same doors.
+Every system has agent entry points: a CLI or API that reads state, triggers actions, injects faults and queries health for every part. Tier 4 needs them, and sims drive the same doors. They sit behind a compile-time switch - a Rust feature, for example - so a prod build can ship without them, as long as leaving them out doesn't change how the program behaves. Like `sim` (PROG-045), the switch is picked at build time, never by a runtime flag.
 
 ```bash
 orders state --order-id 42 --json
@@ -72,7 +72,7 @@ JSON out; on failure, a typed error and a nonzero exit code. A sim run prints on
 
 **PROG-013 - Read-only health**
 
-Health is read-only, from stored state. A long-running service answers with one of a fixed set of states - `ok`, `failing`, `stalled`, `misconfigured`, `disabled` - plus its lag and error count. It reads what the service wrote to the shared store, never the service's memory or the dependency it reports on, so a hung process or a slow dependency can't hang the check. It holds a read-only credential, behind the same auth as everything else.
+Health is read-only, from stored state, and runs outside the process it reports on. For a long-running service, the health command answers with one of a fixed set of states - `ok`, `failing`, `stalled`, `misconfigured`, `disabled` - plus the service's lag and error count. It reads what the service wrote to the shared store, never the service's memory or the dependency it reports on, so a hung process or a slow dependency can't hang the check. It holds a read-only credential, behind the same auth as everything else.
 
 **PROG-014 - The contract is versioned**
 
@@ -122,15 +122,15 @@ Every package is someone else's code on our machines, and an attack rides in on 
 
 **PROG-023 - Rust by default**
 
-Rust whenever it can do the job. All compiled code is Rust - one toolchain, one dependency tree to audit.
+Rust for anything that ships as a service, a library or a binary people run. All compiled code is Rust - one toolchain, one dependency tree to audit.
 
 **PROG-095 - Hand-written assembly**
 
-Write assembly by hand when performance needs it - inline in Rust with `core::arch::asm!` or `global_asm!`, or a standalone assembly file for the target. A multi-platform app carries a version for every system it targets. It's `unsafe`, so each block carries its `// SAFETY:` comment (the Keep list in `/cleanup-comments`) and falls under Handle every error (RULE-025). A unit test (PROG-005) holds every target's version to the same answers as a plain Rust one.
+Write assembly by hand when performance needs it - inline in Rust with `core::arch::asm!` or `global_asm!`, or a standalone assembly file for the target. A multi-platform app carries a version for every system it targets. It's `unsafe`, so each block carries its `// SAFETY:` comment (the Keep list in `/cleanup-comments`) and falls under Handle every error (RULE-025). A unit test (PROG-005) holds each version to the same answers as a plain Rust one, and CI runs that test on every target the app ships for.
 
 **PROG-024 - Bash and Python**
 
-Bash for easy things, Python for hard things. Bash glues commands. Python takes over once the logic outgrows bash, standard library first.
+Scripts are Bash or Python. Bash glues commands. Python takes over once the logic outgrows bash, standard library only. A script that needs a package becomes a Rust binary (PROG-023).
 
 **PROG-025 - Plain HTML, CSS and JS**
 
@@ -143,11 +143,14 @@ Websites are plain HTML, CSS and JS, with no framework. The server behind them i
 Take as few packages as possible - crates, npm and pip packages alike. A service crate shows the target:
 
 ```toml
-# Three crates: an async runtime, TLS and a hash - std and our own code do the rest
+# Logging, args and errors come with every service. Past those, three crates: an async runtime, TLS and a hash - std and our own code do the rest
 [dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
 rustls = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true }
+tracing = { workspace = true }
 ```
 
 **PROG-027 - Hand-roll small things**
@@ -248,13 +251,9 @@ Seeded generators make gaps, duplicates, out-of-order and malformed input, rate 
 
 Record and replay are one type. Record mode proxies to the real system and writes each exchange. Replay answers from the file and errors on anything unrecorded, so a new call can't pass as an empty success.
 
-**PROG-048 - Recordings are write-once**
-
-Open with `create_new`; a refresh is a new file. Record only finalized data.
-
 **PROG-049 - A guard scrubs every recording**
 
-The guard runs on write and on read: no keys, no real addresses or emails, and a size cap. Only scrubbed recordings get committed.
+On write, the guard masks keys, addresses and emails with `******`, and fails over the size cap. On read, it fails the replay if any are left unmasked or the file is over the cap. Only recordings that pass get committed.
 
 ## Constants
 
@@ -325,10 +324,6 @@ A float states its reason where it's declared - a statistic, a display ratio, a 
 
 Stored and wire structs have a known size, a known field order and no padding. A codec in another language matches that layout byte for byte, with a test that fails when the sizes drift.
 
-**PROG-060 - Type tag first**
-
-The first byte is the type tag. Every message struct holds it as its first field.
-
 **PROG-061 - Private fields, typed getters**
 
 Getters turn storage types into native ones (a little-endian `[u8; 8]` to `u64`). Pure data carriers, like request payloads, keep public fields.
@@ -344,12 +339,12 @@ Byte to enum, stored bytes to `Option` - every fallible conversion returns a rea
 Every rule for the type lives there, with optional cross-checks as `Option`s. It hands back what it loaded, so the caller loads once:
 
 ```rust
-pub fn check(
-    record_bytes: &[u8],
+pub fn check<'record>(
+    record_bytes: &'record [u8],
     expect_open: bool,
     check_owner: Option<&UserId>,
     check_warehouse: Option<&WarehouseId>,
-) -> Result<&Order, OrderError>
+) -> Result<&'record Order, OrderError>
 ```
 
 **PROG-064 - Checks before effects**
@@ -430,7 +425,7 @@ Every service logs the same way, so one query reads them all.
 
 **PROG-076 - One shared `init` per system**
 
-Every binary calls it first: one JSON object per line on stdout, the level filter from one env var, `info` by default.
+Every binary calls it first: one JSON object per line, the level filter from one env var, `info` by default. A service logs to stdout. A CLI or sim run logs to stderr, so stdout holds only its result (PROG-012).
 
 **PROG-077 - Every long-running service heartbeats**
 
@@ -455,6 +450,8 @@ The message is a fixed snake_case event name, with values in fields: `order_canc
 The setup stamps `service` and `release` on every line. Then `error`, `duration_ms`, and ids named for their type (`order_id`). An error logs as `error = %error`.
 
 **PROG-081 - The logger itself redacts secrets**
+
+The shared `init` installs the redaction, so no call site can skip it. A field whose name is on the secret list (`key`, `token`, `password`, `authorization`) logs as `[redacted]`. A test logs each name and fails if the value shows.
 
 **PROG-082 - Log, then return**
 
