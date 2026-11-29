@@ -1,6 +1,6 @@
 # artifact
 
-Opens an artifact (RULE-045 in `~/context/harness/rules/AGENTS.md`) - a URL or a self-contained HTML file - on the computer you're sitting at. One bash script, standard tools, macOS and Linux.
+Opens an artifact (RULE-045 in `~/context/harness/rules/AGENTS.md`) - a URL or a self-contained HTML file - on the human's computer. One bash script, standard tools, macOS and Linux.
 
     artifact.sh open "<title>" <url-or-html-file>   store, log and open a new or updated artifact
     artifact.sh [latest]                            reopen the newest
@@ -34,9 +34,9 @@ A **remote session** is one with no screen of its own: an SSH session (`SSH_CONN
 | Remote | launches nothing, prints the URL - a clickable OSC 8 link when a terminal reads the output | launches nothing, prints `artifact pull <host>` |
 | Remote, in a remote editor's terminal (`VSCODE_IPC_HOOK_CLI` and `BROWSER` set) | its `BROWSER` helper opens it on the laptop, and the block prints | as Remote |
 
-`artifact pull <host>`, typed on the laptop, fetches the host's `latest.html` over `scp` into the laptop's own `~/context/artifacts/` and opens it. It's short enough to type from memory. `<host>` is the short hostname, or `ARTIFACT_SSH_HOST` when your ssh config names the box something else - export it in the box's shell profile. A laptop without this harness runs the long form: `scp <host>:context/artifacts/latest.html /tmp/ && open /tmp/latest.html`.
+`artifact pull <host>`, typed on the laptop, fetches the host's `latest.html` over `scp` into the laptop's own `~/context/artifacts/` and opens it. It's short enough to type from memory. `<host>` is the short hostname, or `ARTIFACT_SSH_HOST` when the laptop's ssh config names the box something else - export it in the box's shell profile. A laptop without this harness runs the long form: `scp <host>:context/artifacts/latest.html /tmp/ && open /tmp/latest.html`.
 
-What a script can't do: open anything on your laptop from a remote session on its own. Nothing on the server can reach your screen without a channel you set up - a remote editor's helper is the one that already exists. So on a remote session, one step stays yours: click the URL, or type `artifact pull <host>`.
+What a script can't do: open anything on the human's laptop from a remote session. Nothing on the server reaches that screen without a channel built for it - a remote editor's helper is the one that already exists. So on a remote session, one step stays the human's: click the URL, or type `artifact pull <host>`.
 
 ## Settings
 

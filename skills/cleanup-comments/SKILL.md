@@ -14,7 +14,7 @@ Step 3 owns docstrings. A comment a tool reads (a shebang, lint directive or lic
 - **Tautology**: repeats what the code shows. Delete it.
 - **Stale**: off the Keep list, and describes code that has changed. Delete it.
 - **Excuse**: lets a hack slide, so it spreads. Delete it and report the hack as a finding, in the ticket's log if any. An issue opens only on my go-ahead.
-- **Decision record**: an important, non-obvious decision. Move it into an ADR.
+- **Decision record**: an important, non-obvious decision. Move it into an ADR (`/mattpocock-skills:domain-modeling`).
 - **Keep**: on the Keep list below. Make it true to the code.
 
 **The Keep list:**
@@ -26,23 +26,19 @@ Step 3 owns docstrings. A comment a tool reads (a shebang, lint directive or lic
 - **Repetition on purpose**: repeated code kept because no generic or plain function fits, said once.
 - **`ponytail:` marker**: a deliberate shortcut naming its ceiling and upgrade path - `/ponytail:ponytail-debt` harvests these.
 
-The list stands alone so the skill runs in any repo; `~/context/harness/guides/programming.md` holds the patterns behind it.
-
 Done when every comment in the scope is sorted and acted on.
 
 ## 2. Ratchet
 
-- **Lint rule**: add one that fails when the scope's non-docstring comments pass the ceiling.
-- **Ceiling**: the count of keeps in the scope. Only a new keep raises it, by one, in the commit that adds it.
+- **Lint rule**: add one that fails when the non-docstring comments in its files pass the ceiling. On a repeat run, widen it to cover this scope.
+- **Ceiling**: the count of keeps in the rule's files, recounted each run. Between runs, only a new keep raises it, by one, in the commit that adds it.
 - **Copy**: if the repo lacks `cleanup-comments/SKILL.md`, copy this file unchanged into the folder your harness loads repo skills from, so anyone can rerun it.
 
-On a repeat run, widen the rule to the scope and recount the ceiling.
-
-Done when the rule passes at the ceiling.
+Done when the rule covers the scope and passes at the ceiling.
 
 ## 3. Docstrings
 
-Every struct, enum, trait and function needs a docstring, methods and private items included, plus every field, variant and constant. With no docstring syntax, the comment block above the item is one.
+In the scope, every struct, enum, trait and function needs a docstring, methods and private items included, plus every field, variant and constant. With no docstring syntax, the comment block above the item is one.
 
 A docstring states the item's **contract**: what it does or holds, what it takes and returns, what it changes beyond its return value, when it fails and with what error, and any invariant it keeps.
 

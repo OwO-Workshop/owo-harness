@@ -1,8 +1,10 @@
 # Connection guide
 
-How to reach every box in the credentials index. Secrets stay in their store or file.
+How to reach every box in the credentials index.
 
 ## 1. One-time setup
+
+Tools to install, profiles to configure, and the command that opens a shell on a box.
 
 ## 2. Monitoring
 

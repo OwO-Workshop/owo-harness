@@ -1,6 +1,6 @@
 # Extensions
 
-An extension is anything layered on top of this harness: a skill pack it installs, or your own skills, workflows, hooks and rules. Each kind has one home and one shape, so adding the next one means copying an entry or a folder.
+An extension is anything layered on top of this harness: a skill pack it installs, or your own skills, workflows, hooks and rules. Each kind has one home and one shape, so adding one means copying an entry or a folder.
 
 Rule IDs: see Rule IDs in `~/context/harness/rules/AGENTS.md`.
 
@@ -117,7 +117,7 @@ Engineering skills - grilling, tickets, TDD, code review, PRs, wayfinder maps.
 **Version:** live. The Workflow and `/ticket-runbook` are built on these skills, and we want their fixes as they land.
 
 **Called by:**
-- The Workflow in `rules/AGENTS.md`: `/mattpocock-skills:setup-matt-pocock-skills` (once per repo), `/mattpocock-skills:grill-with-docs`, `/mattpocock-skills:wayfinder` and `/mattpocock-skills:to-tickets`.
+- The Workflow in `rules/AGENTS.md`: `/mattpocock-skills:setup-matt-pocock-skills` (step 0, via INSTALL.md), `/mattpocock-skills:grill-with-docs`, `/mattpocock-skills:wayfinder` and `/mattpocock-skills:to-tickets`.
 - The Audits in `rules/AGENTS.md`: `/mattpocock-skills:improve-codebase-architecture`.
 - `/ticket-runbook`: `/mattpocock-skills:code-review` and `/mattpocock-skills:pr`, plus `/mattpocock-skills:tdd` via PROG-001.
 

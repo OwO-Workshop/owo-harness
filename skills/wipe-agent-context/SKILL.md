@@ -16,9 +16,9 @@ Backs up all old agent context on this machine to one zip, then wipes it, so INS
 
 A path that breaks one of these comes off the list, and you tell the human why.
 
-- **Absolute, under `$HOME`, never `$HOME` itself.** Spell `~` out to the real home folder, strip a trailing `/`, and drop any path with a `.` or `..` part. That's what lets the restore put everything back.
+- **Absolute, under `$HOME`, never `$HOME` itself.** Spell `~` out to the real home folder, strip a trailing `/`, and drop any path with a `.` or `..` part, so the restore puts everything back.
 
-- **`~/context/backups`, `~/context/machine.env` and `~/context/extensions` survive** - the backups, the install wizard's answers that the rest of INSTALL.md reads, and the human's own skills, hooks and rules. Every path sits outside them. The one exception is `~/context` itself, which is wiped around them. `extensions` still goes in the backup.
+- **`~/context/backups`, `~/context/machine.env` and `~/context/extensions` survive** - the backups, the wizard's answers later steps read, and the human's own skills, hooks and rules. Every path sits outside them. The one exception is `~/context` itself, which is wiped around them. `extensions` still goes in the backup.
 
 - **The tool's own folder, nothing wider.** Take `~/.config/<tool>` - never `~/.config`, and never just a `skills/` inside it. A folder that also holds the human's other things stays off the list.
 
@@ -32,7 +32,7 @@ First ask the human to quit every other agent app and session, so nothing writes
 
 Start the list with `~/context`, your own home, every path in the Examples table's Wipe folders row, and the wipe folders an earlier install wrote to `~/context/harnesses.md` - for every harness, not just yours. Then look for anything else that's clearly agent context:
 
-- **Rules files and skills folders** in your home's dot-folders. Fill in every rules file name you know - yours, and the ones in the Examples table and `~/context/harnesses.md`:
+- **Rules files and skills folders** in your home's dot-folders. Fill in every rules file name you know - yours, and those in the Examples table and `~/context/harnesses.md`:
 
       find ~/.[!.]* -maxdepth 4 \( -name SKILL.md -o -name '<rules file name>' \) -not -path '*/node_modules/*' 2>/dev/null
 
@@ -40,19 +40,19 @@ Start the list with `~/context`, your own home, every path in the Examples table
 
 - **`~/context` data:** note whether `~/context` holds `credentials/` or `repos/` - step 3 offers them back.
 
-Reduce each hit to its tool's folder, and hold every path to the Rules. Then show the human the list with sizes, marking which came from the table and which from the crawl:
+Reduce each hit to its tool's folder, and hold every path to the Rules. Then show the human the list with sizes, marking each as from the table or the crawl:
 
     du -sh <path>...
 
-A path that doesn't exist leaves the list. If nothing's left, there's nothing to wipe - stop here.
+Drop any path that doesn't exist. If nothing's left, there's nothing to wipe - stop.
 
-Done when the human has seen every path that exists, with its size and where it came from, and you've dropped any they want kept.
+Done when the human has seen every path that exists, with its size and source, and you've dropped any they want kept.
 
 ## 2. Back up
 
-These commands run in bash or zsh. Keep the loop variable names below - in zsh `path` is tied to `PATH`, and a loop over `path` would wipe it.
+These commands run in bash or zsh. Keep the loop variable names - in zsh, a loop over `path` wipes `PATH`. If your shell drops variables between commands, start each block in steps 2 and 3 by setting `paths` and `backup_zip` to the same values - an empty `paths` deletes nothing yet passes step 3's check.
 
-Set `paths` to the final list and zip it from `~`, so every entry is stored relative to home. `-y` keeps links as links, and the exclude keeps old backups out of the new one:
+Set `paths` to the final list and zip it from `~`, so entries sit relative to home. `-y` keeps links as links; the exclude keeps old backups out:
 
     paths=(<path>...)
     backup_zip=~/context/backups/$(date +%Y-%m-%d).zip; [ -e "$backup_zip" ] && backup_zip=~/context/backups/$(date +%Y-%m-%d-%H%M%S).zip
@@ -66,9 +66,9 @@ If zip didn't exit 0, show the human its warnings. Fix it, or get their okay, be
 
 The **restore command** on macOS uses `tar`: macOS `unzip` won't recreate a link with an absolute target, and skill folders are full of those:
 
-    cd ~ && tar -xpf <backup_zip>
+    cd ~ && tar -xpf "<backup_zip>"
 
-On Linux it's `cd ~ && unzip <backup_zip>`.
+On Linux it's `cd ~ && unzip "<backup_zip>"`.
 
 Done when zip exits 0, `unzip -tq` says `No errors detected`, nothing prints `MISSING`, and you've shown the human the zip's path and the restore command.
 
@@ -76,7 +76,7 @@ Done when zip exits 0, `unzip -tq` says `No errors detected`, nothing prints `MI
 
 Ask the human: "Delete everything listed above? `~/context/backups`, `~/context/machine.env` and `~/context/extensions` stay, and your own home waits until you quit me."
 
-Anything but a clear yes ends the skill with nothing deleted and the backup kept. Run from INSTALL.md? Ask the human whether to go on at step 1 without the wipe.
+Anything but a clear yes ends the skill with nothing deleted and the backup kept.
 
 On a yes, hold every path to the Rules once more, then delete every path but your own home:
 
@@ -90,19 +90,19 @@ On a yes, hold every path to the Rules once more, then delete every path but you
 
 If `~/context` held `credentials/` or `repos/`, offer them back - the human picks which **(human)**:
 
-    cd ~ && tar -xpf <backup_zip> context/credentials context/repos
+    cd ~ && tar -xpf "<backup_zip>" context/credentials context/repos
 
-On Linux: `cd ~ && unzip <backup_zip> 'context/credentials/*' 'context/repos/*'`.
+On Linux: `cd ~ && unzip "<backup_zip>" 'context/credentials/*' 'context/repos/*'`.
 
 Done when `ls -d "${paths[@]}"` finds nothing but `~/context` and your own home, and `ls ~/context` shows `backups/` and `machine.env`, plus `extensions/` if it was there and anything restored.
 
 ## 4. Your own home (human)
 
-Hand the human one exact command, with every path spelled out (this clone is `/tmp/harness-install` on an install):
+Hand the human one exact command, with every path spelled out and quoted (this clone is `/tmp/harness-install` on an install):
 
 > Everything else is gone. My own home is backed up but still here, because I'm running out of it. Quit me, run this in a plain terminal, then start a fresh session - it'll ask you to log in again - and tell it: follow `<this clone>/INSTALL.md` from step 1:
 >
->     rm -rf <your own home's paths>
+>     rm -rf "<your own home's path>"...
 >
 > To undo all of it: <the restore command>
 

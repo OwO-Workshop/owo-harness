@@ -7,9 +7,9 @@ description: "Clean slate audit: measure how far a repo is from a clean slate, s
 
 **Clean slate** is defined in RULE-018 (`~/context/harness/rules/AGENTS.md`).
 
-This audit only suggests: the tracker stays untouched until the human says yes to a specific item (step 4).
+This audit only suggests: the tracker stays untouched until the human says yes to an item (step 4).
 
-Audit the repo the arguments name, or the current one. Scratch files go under `<scratchpad>/clean-slate-audit/`.
+Audit the repo the arguments name, or the current one. Scratch goes under `<scratchpad>/clean-slate-audit/`.
 
 The commands are GitHub's; a repo's `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md` win. On a local markdown tracker, skip blockers, and PRs too if the repo has no remote.
 
@@ -68,14 +68,14 @@ Hand the report back as an artifact (RULE-046), in three parts:
 2. **Items:** one line each - `#N <title> - <bucket> - <evidence>`.
 3. **Order:** the sequence that shrinks the count fastest, noting what unblocks what. It runs: closes, merge-intos, stale PRs and needs-human calls (one human yes or answer each); then PRs ready for review; then finishes and PRs that need changes; then implements, smallest tier first.
 
-Then log the run (RULE-022): append a dated entry to `~/context/audits/<project>.md`. The headline is the distance; step 4 fills in what the human acted on.
+Then log the run (RULE-022, RULE-046): append a dated entry to `~/context/audits/<project>.md`. The headline is the distance.
 
 Done when the report's item count matches step 1's, each item has a place in the order, and the log entry is appended.
 
 ## 4. Act on a yes
 
-Run as a subagent, stop after step 3 - the driver runs this step. Wait for the human, then do exactly what they approve for each item - close, comment, label, or hand to `/ticket-runbook`.
+As a subagent, stop after step 3 - the driver runs this step. Wait for the human, then do exactly what they approve for each item - close, comment, label, or hand to `/ticket-runbook`.
 
-Who merges a PR follows the Merge policy. Opening a new issue needs its own yes.
+Who merges a PR follows the Merge policy. Opening a new issue needs its own yes. Then delete the scratch folder (RULE-044).
 
 Done when every approved action is taken, reported back one line each, and listed in the run's log entry.

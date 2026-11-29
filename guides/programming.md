@@ -77,7 +77,7 @@ A failure test asserts the exact error and the unchanged state. `is_err()` passe
 ```rust
 let cancel_result = cancel_order(&mut fixture, order_id);
 assert_eq!(cancel_result.err(), Some(OrderError::AlreadyShipped));
-assert_eq!(stock_on_hand(&fixture, item_id)?, stock_before - quantity_ordered);
+assert_eq!(stock_on_hand(&fixture, item_id)?, stock_before_cancel);
 ```
 
 **PROG-020 - Boundaries on both sides**

@@ -21,7 +21,7 @@ Each script's header says the rest. `macro-helpers.sh` holds the code every macr
 
 Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
 
-1. **Machine settings.** The macros source `~/context/machine.env`. INSTALL.md writes it with these keys - the install wizard asks for `WORKSPACE_FOLDER`, and its Machine settings step writes the rest:
+1. **Machine settings.** The macros source `~/context/machine.env`. The install wizard asks for `WORKSPACE_FOLDER`, and INSTALL.md's Machine settings step writes the rest:
 
    | Key | What it holds |
    |---|---|

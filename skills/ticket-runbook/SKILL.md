@@ -17,14 +17,14 @@ Every ticket runs these 13 steps in order. After each step, tick it in the Rollo
 
 A ticket is a GitHub issue, or a file in the repo's local markdown tracker. It arrives as an issue number, a URL or a ticket file. Handed anything else, such as a pasted description, ask for the ticket or for a go-ahead to open one.
 
-Everything about the ticket lives in one place, so one read gives the next agent all of it: `gh issue view <n> --comments`. On a local markdown tracker the ticket file stands in for the issue - the plan, Rollout checklist and log live in it - and `docs/agents/issue-tracker.md` gives the command for each `gh` call.
+Everything about the ticket lives in one place, read with `gh issue view <n> --comments`. On a local markdown tracker the ticket file stands in for the issue - the plan, Rollout checklist and log live in it, and the PR body names its path in place of `Refs #<n>` - and `docs/agents/issue-tracker.md` gives the command for each `gh` call.
 
 - **Claim:** before any other write, run `gh issue edit <n> --add-assignee @me` and add `runbook:01-plan`.
 - **Plan:** one comment that starts `## Plan` and ends with the `## Rollout` checklist. Edit that comment as the plan changes, so there's always one plan: `gh api -X PATCH repos/{owner}/{repo}/issues/comments/<comment-id> -f body=…`.
 - **Rollout:** the checklist of the 13 steps. Tick a step `- [x]` once its done-line (the step's "Done when") holds. Mark one that can't apply `- [-] … (n/a: why)`, such as no PR for a config change.
 - **Log:** one dated comment per step: `YYYY-MM-DD step N: <what happened>`.
 - **Open questions:** each is its own comment starting `**Open question:**`, so anyone can answer it in a reply.
-- **Needs human:** when a step needs a human, comment `**Needs human:** <what, in plain words>` and swap `ready-for-agent` for `ready-for-human`. Swap back once it's handled.
+- **Needs human:** when a step needs a human, comment `**Needs human:** <what, in plain words>`, swap `ready-for-agent` for `ready-for-human`, and stop with the step unticked. Swap back once it's handled; the next agent resumes at the step label.
 - **Research before asking a human.** Before flagging **Needs human** or posting an open question, try to answer it from the code, data, docs and earlier logs - up to three rounds, each logged on the issue. Flag a human if it's still open after three rounds, or if it's inherently human: approvals, deploys, prod writes, spend, a merge the merge policy gives a human, or a requester's intent no data shows. Otherwise, **bias to doing**: log the call with its evidence, and move on.
 - **Blocked:** use GitHub's native dependencies. Start a ticket only once every blocker is closed. To add an edge, get the blocker's database id with `gh api repos/{owner}/{repo}/issues/<blocker> --jq .id`, then link it with `gh api -X POST repos/{owner}/{repo}/issues/<n>/dependencies/blocked_by -F issue_id=<id>`.
 - **Closing:** the issue closes in step 13, under either merge policy. The PR body says `Refs #<n>`, so merging the fix leaves the ticket open through deploy and monitoring.
@@ -32,7 +32,7 @@ Everything about the ticket lives in one place, so one read gives the next agent
 
 ### Step labels
 
-The issue wears one `runbook:<NN>-<step>` label: the first unticked Rollout step, so the issue list shows where every ticket stands.
+The issue wears one `runbook:<NN>-<step>` label: the first unticked Rollout step.
 
 To advance, swap the label for the next step that applies, skipping `- [-]` steps: `gh issue edit <n> --remove-label runbook:03-implement --add-label runbook:04-reviews`. Remove the last label once step 13 is done. A closed issue still wearing one has work left.
 
@@ -67,7 +67,7 @@ Where a cell differs from the step, the cell replaces that part of the step and 
 | 12 Comment cleanup | as written | as written | n/a, unless a script got committed | n/a |
 | 13 Human review | as written | as written | as written | no review - step 8's read of the findings is it. Close the issue and remove the step label |
 
-For any ticket that changes prod, steps 8 to 10 run in full: the human yes, the baseline, the window and the monitoring always happen.
+For any ticket that changes prod, steps 8 to 10 run in full, never n/a.
 
 ## Steps
 

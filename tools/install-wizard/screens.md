@@ -40,7 +40,7 @@ A check's own result is `✓ pass`, `✗ fail`, or `? unverified` for one you co
 ```
 
 - One line per numbered step in `INSTALL.md`, under its own heading's name, every step every time.
-- The glyph and word take 12 columns: pad the word to 10, then one space. The step number, two spaces, the name.
+- Glyph, space, word padded to 10: 12 columns. Then a space, the step number, two spaces, the name.
 - A note goes under a `doing`, `needs you`, `failed` or `skipped` step only, 16 spaces in, at most 44 characters: what's happening, what's needed, or why.
 - During step 0 the `doing` note is the question number, `question 4 of 10`.
 

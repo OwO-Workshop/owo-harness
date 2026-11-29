@@ -69,7 +69,7 @@ ANSI SGR codes: green, yellow, red and bold red for the scales, bold and dim for
 ## Formats
 
 - Tokens: under 1,000 as is (`999`), then whole thousands, rounded (`268k`), then millions to one decimal (`1.2M`).
-- Reset countdown: the two largest units, the smaller left off when it's zero - `6d8h`, `6d`, `3h36m`, `3h`, `12m`, `<1m`. A reset already past is `now` in the usage cache - the line leaves it off.
+- Reset countdown: the two largest units, floored, the smaller left off when it's zero - `6d8h`, `6d`, `3h36m`, `3h`, `12m`, `<1m`. A reset already past is `now`, used only in the usage cache.
 
 ## Usage cache
 
@@ -87,7 +87,7 @@ With `FIELDS` filled in, pipe a sample holding only a model (`Big-Model`), a con
 
 Then:
 
-1. Add the four plan-window inputs. Done when the full line prints and `~/context/cache/usage.txt` holds a fresh six-field row.
+1. Add the four plan-window inputs. Done when all five segments print and `~/context/cache/usage.txt` holds a fresh six-field row.
 2. Pipe `not json`. Done when it prints `statusline` and exits 0.
 3. Open a new session. Done when the line shows under the prompt.
 

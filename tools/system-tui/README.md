@@ -73,7 +73,7 @@ Shared look:
 
 **MEMORY BY PROCESS** `(of <total RAM>)` - resident memory summed by process name (first 24 chars), biggest first, as many rows as fit. A row is the name (20 wide), a 12-cell bar of `percent × 3` (so a third of RAM fills it), the bytes and the percent.
 
-Summing RSS double counts shared pages. That's close enough to see who's eating the RAM.
+Summing RSS double counts shared pages - close enough to see who's eating the RAM.
 
 **AGENT SESSIONS** `<n> active (30m)` - a table with columns WHERE (16, magenta), CTX (6), AGE (5) and WORKING ON (fills), sorted by AGE, freshest first. A worker re-reads every 15 s.
 
@@ -96,7 +96,7 @@ Rust drops any row with fewer than 4 fields or a number that doesn't parse. With
 - **Sampling:** a worker runs `nettop -P -L 1 -x -J bytes_in,bytes_out` every 2 s.
 - **Rows:** they look like `Safari Web Content.1804,34156099,1198683,`. The PID follows the last `.` of the first field. Skip unparseable rows.
 - **Rate:** the saturating byte delta between two samples, over the elapsed time.
-- **AI processes** show in magenta. A process counts as AI when its lowercase name plus executable path contains any keyword from `AI_PROCESS_KEYWORDS` in the machine settings or from the built-in list of model runtimes and ML libraries: `ollama llama "lm studio" lmstudio mlx whisper stable-diffusion diffusion comfyui vllm koboldcpp huggingface torch tensorflow onnx langchain llm`.
+- **AI processes** show in magenta. A process counts as AI when its lowercase name plus executable path contains any lowercased keyword from `AI_PROCESS_KEYWORDS` in the machine settings or the built-in list of model runtimes and ML libraries: `ollama llama "lm studio" lmstudio mlx whisper stable-diffusion diffusion comfyui vllm koboldcpp huggingface torch tensorflow onnx langchain llm`.
 - **Interpreters** (`python node bun deno uv ruby java electron`) also add their first 6 argv entries to the match. Only interpreters do, so a shell started from an AI tool's folder stays unmatched.
 
 **STORAGE** - one gauge per mount point, skipping repeats and disks with zero size, as many as fit. The label is the mount point (22 chars), then `<used> / <total>`.
