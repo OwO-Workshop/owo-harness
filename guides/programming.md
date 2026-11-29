@@ -36,7 +36,7 @@ This tier proves one function or type keeps its contract, and runs every save. I
 
 **PROG-006 - 2. Integration**
 
-This tier proves the real build works against the real systems around it, and runs every PR. Run the build you ship - you test what you ship. It's also the drift check: send the calls of each saved sim case that crosses an adapter to the real system and assert the same answers. Where they disagree, the sim adapter has drifted - fix the sim.
+This tier proves the real build works against the real systems around it, and runs every PR. Run the build you ship. It's also the drift check: send the calls of each saved sim case that crosses an adapter to the real system and assert the same answers. Where they disagree, the sim adapter has drifted - fix the sim.
 
 **PROG-007 - 3. Sim**
 
@@ -206,7 +206,7 @@ An error a caller branches on is a variant of a small enum, so callers and tests
 
 **PROG-072 - Checked arithmetic returns an error**
 
-Use `checked_add(..).ok_or(OrderError::ArithmeticOverflow)?`. Use `saturating_*` only where clamping is the behavior you want, with a comment saying so.
+Use `checked_add(quantity).ok_or(OrderError::ArithmeticOverflow)?`. Use `saturating_*` only where clamping is the behavior you want, with a comment saying so.
 
 **PROG-074 - "Not found" isn't "failed"**
 
@@ -226,7 +226,7 @@ Each system has one shared logging setup, and every binary calls it first. It wr
 
 **PROG-077 - Every long-running service heartbeats**
 
-It heartbeats from the shared logging setup, and a no-data alert outside the service fires when the heartbeat stops - a dead process can't report its own death. A heartbeat says alive, not delivering, so lag and error count get watched too.
+The service heartbeats from the shared logging setup, and a no-data alert outside the service fires when the heartbeat stops - a dead process can't report its own death. A heartbeat says alive, not delivering, so lag and error count get watched too.
 
 **PROG-081 - The logger itself redacts secrets**
 

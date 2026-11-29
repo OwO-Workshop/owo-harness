@@ -61,7 +61,7 @@ Where a cell differs from the step, the cell replaces that part of the step and 
 | 6 Test | skip if the diff is unchanged since step 3 | skip if the diff is unchanged since step 3 | the dry-run output matches the plan's expected result | the hypothesis test is re-run from scratch and gives the same result |
 | 7 PR | as written | as written | n/a, unless a script or config lives in a repo | n/a. Post a `## Findings` comment on the issue: the answer, the evidence, what is still inferred, and suggested follow-up tickets |
 | 8 Sign-off and merge | as written | as written | a human yes on the exact command and its dry-run output | a human reads the findings and decides which follow-ups get opened |
-| 9 Deploy | as written | as written | run it: baseline first, inside the window, alone | n/a |
+| 9 Deploy | as written | as written | run it on step 8's yes: baseline first, inside the window, alone | n/a |
 | 10 Monitor | as written | as written | also verify the intended effect: rows, state, config live | n/a |
 | 11 Teardown | as written | as written | teardown also deletes the one-off scripts | the findings comment stands in for "it's live" |
 | 12 Comment cleanup | as written | as written | n/a, unless a script got committed | n/a |
@@ -145,7 +145,7 @@ Done when the PR is open and its body says `Refs #<n>`.
 ### 8. Sign-off and merge - `runbook:08-sign-off`
 
 - **`Merge: human`:** flag **Needs human**. A human approves and merges the PR. Change requests go back to step 3.
-- **`Merge: agent`:** merge your own PR, now that step 4's reviews and step 6's tests have passed.
+- **`Merge: agent`:** merge your own PR, now that step 4's reviews, step 6's tests and the PR's checks have passed.
 
 Either way, this sign-off covers the fix alone; step 13 reviews the rest.
 
@@ -165,7 +165,7 @@ Done when what the ticket changed is verified healthy.
 
 ### 11. Teardown - `runbook:11-teardown`
 
-Tell the requester it's live, in a comment on the issue. Then remove the worktree, the local branch and `<scratchpad>/<NN-slug>/`. The issue, its comments and the PR stay as the record, and the issue stays open for step 13.
+Tell the requester it's live, in a comment on the issue. Then remove the worktree, the local branch and `<scratchpad>/<NN-slug>/`. The issue stays open for step 13.
 
 Done when the requester is told and none of the ticket's files are left on disk.
 
@@ -173,13 +173,13 @@ Done when the requester is told and none of the ticket's files are left on disk.
 
 Run `/cleanup-comments` on the files the ticket's PR touched, in a fresh worktree on `<prefix>/<NN-slug>-comments` off `origin/main`.
 
-It ships as its own PR, so the ticket's fix stays one fix (golden rule 1). Remove the worktree once the PR is open.
+It ships as its own PR, so the ticket's fix stays one fix (golden rule 1). Remove its worktree and local branch once the PR is open or the scope needs no change.
 
 Done when the log links that PR, or says the scope needed no change.
 
 ### 13. Human review - `runbook:13-human-review`
 
-A human reviews everything the ticket left behind: any comment-cleanup PR, the issue's log and plan, and a clean disk. The merge policy decides whether that review comes before the close or after it.
+A human reviews everything the ticket left behind: any comment-cleanup PR, the issue's log and plan, and a clean disk.
 
 - **`Merge: human`:** unless the project settings say otherwise, flag **Needs human** for that review. The human merges any comment-cleanup PR, and fixes anything else in their own PR or a new ticket. Then close the issue with `gh issue close <n>` and remove the step label.
 - **`Merge: agent`:** merge any comment-cleanup PR once the repo's checks pass, close the issue with `gh issue close <n>`, remove the step label, then flag **Needs human**. The human reviews the landed code after, and anything they find becomes a new ticket. `ready-for-human` on the closed issue marks the review still owed.

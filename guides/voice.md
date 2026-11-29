@@ -1,6 +1,6 @@
 # Voice
 
-How anything written as the operator should sound: code comments, docs, PR bodies, tickets, Slack and email.
+How anything written as me should sound: code comments, docs, PR bodies, tickets, Slack and email.
 
 Rule IDs: see Rule IDs in `~/context/harness/rules/AGENTS.md`.
 

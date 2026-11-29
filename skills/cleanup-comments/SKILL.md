@@ -5,7 +5,7 @@ description: "Comment cleanup: sort and act on every code comment in a scope, th
 
 # Cleanup comments
 
-**The scope** is the path or code the arguments name. With no arguments, it's every file the current ticket's PR touched: `gh pr diff <pr> --name-only`, merged or not. With no ticket, ask the user for one.
+**The scope** is the path or code the arguments name. With no arguments, it's every file the current ticket's PR touched: `gh pr diff <pr> --name-only`, merged or not. With no ticket, ask the user for a scope.
 
 ## 1. Sort and act on every comment
 
@@ -32,17 +32,17 @@ Done when every comment in the scope is sorted and acted on.
 
 ## 2. Ratchet
 
-- **Lint rule**: add one that bans comments in the scope and lets docstrings through.
-- **Ceiling**: the count of keeps the rule covers. Only a new keep raises it, by one, in the commit that adds it.
+- **Lint rule**: add one that fails when the scope's non-docstring comments pass the ceiling.
+- **Ceiling**: the count of keeps in the scope. Only a new keep raises it, by one, in the commit that adds it.
 - **Copy**: if the repo lacks `cleanup-comments/SKILL.md`, copy this file unchanged into the folder your harness loads repo skills from, so anyone can rerun it.
 
-On a repeat run, widen the existing rule to the scope and recount the ceiling.
+On a repeat run, widen the rule to the scope and recount the ceiling.
 
 Done when the rule passes at the ceiling.
 
 ## 3. Docstrings
 
-Every struct, enum, trait and function needs a docstring, methods and private items included, plus every field, variant and constant. With no docstring syntax, the comment block right above the item is one.
+Every struct, enum, trait and function needs a docstring, methods and private items included, plus every field, variant and constant. With no docstring syntax, the comment block above the item is one.
 
 A docstring states the item's **contract**: what it does or holds, what it takes and returns, what it changes beyond its return value, when it fails and with what error, and any invariant it keeps.
 

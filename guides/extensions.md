@@ -77,7 +77,7 @@ Install from the official repo or registry the entry names.
 
 **EXT-019 - Pin by default**
 
-Write an exact version, tag or commit into the entry. `live` needs a written reason on the Version line. To freeze a live pack, pin it by INSTALL.md's Skill packs step, then write the pinned ref and the date on the Version line.
+Write an exact version, tag or commit into the entry. `live` needs a written reason on the Version line. To freeze a live pack, pin it by INSTALL.md's Skill packs step, then commit the pinned ref and the date to its Version line.
 
 **EXT-020 - Keys stay out**
 

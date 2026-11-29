@@ -11,7 +11,7 @@ This audit only suggests: the tracker stays untouched until the human says yes t
 
 Audit the repo the arguments name, or the current one. Scratch files go under `<scratchpad>/clean-slate-audit/`.
 
-The commands are GitHub's; a repo's `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md` win. On a local markdown tracker, PRs and blockers don't apply.
+The commands are GitHub's; a repo's `docs/agents/issue-tracker.md` and `docs/agents/triage-labels.md` win. On a local markdown tracker, skip blockers, and PRs too if the repo has no remote.
 
 ## 1. Gather
 
@@ -38,7 +38,7 @@ For each item, note:
 - linked PRs - match `Refs #<n>` in PR bodies too, which the `References` fields miss
 - open blockers
 
-Done when every open item has a scratch row with those fields filled.
+Done when every open item has a scratch row with those fields.
 
 ## 2. Bucket
 
@@ -68,7 +68,7 @@ Hand the report back as an artifact (RULE-046), in three parts:
 2. **Items:** one line each - `#N <title> - <bucket> - <evidence>`.
 3. **Order:** the sequence that shrinks the count fastest, noting what unblocks what. It runs: closes, merge-intos, stale PRs and needs-human calls (one human yes or answer each); then PRs ready for review; then finishes and PRs that need changes; then implements, smallest tier first.
 
-Then log the run (RULE-022): append a dated entry to `~/context/audits/<project>.md`, creating it if missing. The headline is the distance; step 4 fills in what the human acted on.
+Then log the run (RULE-022): append a dated entry to `~/context/audits/<project>.md`. The headline is the distance; step 4 fills in what the human acted on.
 
 Done when the report's item count matches step 1's, each item has a place in the order, and the log entry is appended.
 

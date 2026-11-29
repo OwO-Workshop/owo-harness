@@ -1,6 +1,6 @@
 # Dials
 
-Step 2 of `SKILL.md` draws from these menus by these rules. Each hunter's brief carries only its own lines.
+Step 2 of `SKILL.md` draws from these menus by these rules.
 
 ## The draw script
 
@@ -27,7 +27,7 @@ SEED=<seed> sh draw.sh coin "faults:hunter2:clock skew or jump"  # on or off
 SEED=<seed> sh draw.sh roll seed:hunter2 4294967296  # hunter 2's seed
 ```
 
-Each option is one `name:weight` argument, quoted if it has a space. Each choice hangs off the seed plus its key, `<dial>:<run or hunterN>`, with the option added for a coin. A dial added later leaves every old draw unchanged.
+Each option is one `name:weight` argument, quoted if it has a space. Each choice hangs off the seed plus its key, `<dial>:<run, hunterN or pairN>`, with the option added for a coin. A dial added later leaves every old draw unchanged.
 
 ## Rules
 
@@ -44,7 +44,7 @@ Each option is one `name:weight` argument, quoted if it has a space. Each choice
 | solo | 1 | One surface, drawn once. Build a tight loop on it and push it as deep as the budget goes. |
 | swarm | one per surface | Surfaces drawn without replacement, re-totalling the weights after each. Each hunter stays on its own surface. |
 | hunters | the tier's count | Each draws its own dials, surfaces with replacement, and works blind to the others. |
-| oracle | a pair per surface | A pair shares one set of dials, keyed by the pair's number. The writer states the oracle - invariants or a naive reference model - from docs and types, never the code; then the breaker hunts for inputs that violate it. |
+| oracle | a pair per surface | Surfaces drawn as for swarm; a pair shares one set of dials. The writer states the oracle - invariants or a naive reference model - from docs and types, never the code; then the breaker hunts for inputs that violate it. |
 | relay | 2 + `roll relay:run 3`, in turn | One surface, drawn once. Each hunter starts from the last one's most interesting state, handed over as a seed and a command script. |
 
 The count never passes the tier's.

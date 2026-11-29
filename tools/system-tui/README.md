@@ -79,7 +79,7 @@ Summing RSS double counts shared pages. That's close enough to see who's eating 
 
 Session logs differ by harness, so two values hold the harness's part. The install fills both from the session-log facts found in the Know your harness step of `~/context/harness/INSTALL.md`:
 
-- `SESSION_LOGS_GLOB`, from the machine settings. Every matching file modified in the last 30 minutes is one session.
+- `SESSION_LOGS_GLOB`, from the machine settings, expanded by python3's recursive `glob` - std has none. Every match modified in the last 30 minutes is one session.
 - `SESSION_READER_PY: &str` - a const, the embedded python script, written at build time. It takes the session files as arguments and prints `age\tctx\tcwd\tlabel` per session.
 
 The script's fields:

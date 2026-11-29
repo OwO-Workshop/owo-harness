@@ -56,7 +56,7 @@ Everything else is a **draw** from one **seed** the draw script makes. Read the 
 
 Write the draw to `<scratchpad>/agent-fuzzing/draw.json` as one JSON line: seed, commit, tier, rung, layout, and each hunter's dials and seed.
 
-Done when `draw.json` names every hunter's dials, every dial's value came from the draw script, and above rung 4 the layout differs from the last agent-fuzzing entry's.
+Done when `draw.json` names every hunter's dials and, above rung 4, every dial's value came from the draw script and the layout differs from the last agent-fuzzing entry's.
 
 ## 3. Hunt
 
