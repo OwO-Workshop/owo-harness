@@ -236,6 +236,10 @@ Each time you create or update an artifact, open it on my machine with `~/contex
    <the line the helper printed: the link, or the command that opens it>
 ```
 
+**RULE-049 - Diagrams look like FigJam**
+
+A diagram in an artifact looks like a FigJam board: sticky notes and rounded shapes in soft colours, curved connector arrows, short plain labels, on a light dotted canvas.
+
 ## Cleanup
 
 **RULE-044 - Clean up after**
