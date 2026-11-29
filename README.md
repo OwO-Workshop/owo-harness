@@ -22,5 +22,6 @@ It's cloned to `~/context/harness/`. This machine's own data sits beside it in `
 - `rules/AGENTS.md` - the rules every agent loads, and a map of everything else.
 - `guides/` - programming, voice, and extensions: the skill packs this harness installs, and your own skills, hooks and rules.
 - `skills/` - the skills this harness ships.
+- `suggested-extensions/` - apps worth having beside the harness. Suggestions only; nothing installs them.
 - `templates/` - blanks a machine fills in: the credentials index, and the extensions folder.
 - `tools/` - small tools every machine gets.

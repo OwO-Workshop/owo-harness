@@ -14,6 +14,10 @@ A **base pack** is a skill pack someone else maintains, installed on every machi
 
 A **personal extension** is your own skill, workflow, hook, rule, voice sample or alias. It lives in `~/context/extensions/`, by Your extensions below. A workflow of your own is a skill that names the skills it runs, in order.
 
+**EXT-028 - Suggested extension**
+
+A **suggested extension** is an app worth having beside the harness. `~/context/harness/suggested-extensions/README.md` lists them. Nothing installs them and no rule needs them.
+
 ## Your extensions
 
 **EXT-005 - Outside the clone**
