@@ -130,7 +130,13 @@ Sweep what this ticket made stale:
 
 The sweep stays inside the ticket (golden rule 1): anything stale beyond its reach goes in the log as a finding.
 
-Done when comments, docs and context have each been swept, with a log line saying what went or "nothing stale".
+**Write back.** For each thing the ticket taught you that the repo didn't say, ask in order:
+
+1. **Can a change remove it?** A clearer error, a check that fails loudly, a fix. Make it if the ticket covers it; otherwise log it as a finding (golden rule 1).
+2. **Does a home already hold this kind of thing?** A comment at the code, the unit's README, an ADR, the glossary. Put it there.
+3. **Only then is it a leftover:** one line in the log.
+
+Done when comments, docs and context have each been swept and every lesson is fixed, homed or logged, with a log line saying what went or "nothing stale".
 
 ### 6. Test - `runbook:06-test`
 
