@@ -4,6 +4,10 @@ The patterns behind the Code and Comments rules in `~/context/harness/rules/AGEN
 
 Rule IDs: see Rule IDs in `~/context/harness/rules/AGENTS.md`.
 
+**PROG-096 - Greenfield versus existing code**
+
+This guide is for greenfield projects. In an existing codebase, match its style - its paradigm, naming, layout and error handling - even where this guide says otherwise.
+
 ## TDD - test-driven development
 
 **PROG-001 - Red, green, refactor**

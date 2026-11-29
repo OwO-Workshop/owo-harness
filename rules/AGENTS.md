@@ -131,6 +131,10 @@ Findings are suggestions. I pick which become tickets. The code stays as it is u
 
 ## Code
 
+**RULE-048 - Existing code sets the style**
+
+These Code rules are for greenfield projects. In an existing codebase, match its style (PROG-096 in `~/context/harness/guides/programming.md`).
+
 **RULE-024 - Functional first**
 
 Functional first: pure functions and immutable data, `map`/`filter`/`fold` over mutating loops. Side effects (I/O, network, DB writes) live at the edges.
