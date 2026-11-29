@@ -4,7 +4,7 @@ Step 2 of `SKILL.md` draws from these menus by these rules.
 
 ## The draw script
 
-Save it as `<scratchpad>/agent-fuzzing/draw.sh`. Run with no arguments, it prints a new seed. Later calls pass that seed back in `SEED`:
+Save it as `<scratchpad>/agent-fuzzing/draw.sh`. Its first call prints the seed; later ones pass it in `SEED`:
 
 ```sh
 seed=${SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}
@@ -27,7 +27,7 @@ SEED=<seed> sh draw.sh coin "faults:hunter2:clock skew or jump"  # on or off
 SEED=<seed> sh draw.sh roll seed:hunter2 4294967296  # hunter 2's seed
 ```
 
-Each option is one `name:weight` argument, quoted if it has a space. Each choice hangs off the seed plus its key, `<dial>:<run, hunterN or pairN>`, with the option added for a coin. A dial added later leaves every old draw unchanged.
+Each option is one `name:weight` argument, quoted if it has a space. Each choice hangs off the seed plus its key: `<dial>:run` for layout and a solo or relay surface, `<dial>:pairN` for an oracle pair's dials and seed, else `<dial>:hunterN`. A coin adds the option.
 
 ## Rules
 
@@ -70,7 +70,7 @@ The surfaces from the survey.
 | suite mutation | library | Mutate the code in the worktree - flip a rounding direction, swap `<` for `<=`, drop a check. A mutant the suite misses is an unguarded invariant. |
 | static panic hunt | source | Indexing, arithmetic, casts and unwraps that can panic on bad input. Each suspect gets the test that would catch it. |
 
-A technique runs at its rung and every rung above it in step 1 of `SKILL.md`.
+A technique runs at its rung or any higher one (step 1 of `SKILL.md`).
 
 ## persona - per hunter
 

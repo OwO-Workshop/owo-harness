@@ -113,7 +113,7 @@ done
 printf '# Plan\n\n%s\n' "$request" >"$ticket_folder/plan.md"
 git -C "$ticket_folder" init -q
 
-# Pulls the reference clones first, so the working clones start from the newest main
+# Pulls every reference clone so it stays current - the working clones below come from each repo's origin, not from these
 for repo_folder in "$REFERENCE_REPOS_FOLDER"/*/; do
     [ -d "$repo_folder" ] || continue
     git -C "$repo_folder" pull -q --ff-only || echo "couldn't update $(basename "$repo_folder"), using it as is"

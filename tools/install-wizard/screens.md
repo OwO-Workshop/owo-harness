@@ -1,19 +1,19 @@
 # Install screens
 
-What the agent shows the human while it runs `INSTALL.md`: the same **sticky checklist** at the top of every message, then the **cards** for the moment. Same shapes every run, so the human always knows where the install stands.
+What the agent shows the human while it runs `INSTALL.md`: the same **sticky checklist** at the top of every message, then the **cards** for the moment. Same shapes every run, so the human knows where the install stands.
 
 ## Every message
 
-Every time you write to the human, from the first question to the final summary:
+Every time you write to the human:
 
 1. The checklist, updated.
 2. The cards for this moment: a step report for each step finished since your last message, then at most one card that asks or tells the human something - a question, the answers, a hand-over, a failure, or the final summary.
 
 Rules for every block:
 
-- Each block is its own fenced `text` code block, so it reads the same rendered or raw and its spacing holds.
+- Each block is its own fenced `text` code block, so its spacing holds rendered or raw.
 - Lines fit in 60 columns. A command or path the human will copy sits on its own line, whole - never broken. Any other value that won't fit wraps.
-- Every status is a glyph and its word, from States. An emoji goes only at the start of a block's title line, where nothing lines up after it.
+- Every status is a glyph and its word, from States. An emoji goes only at the start of a block's title line.
 - A card row is two spaces, a label padded to 8, two spaces, then the value. A value that wraps carries on under the value, 12 spaces in.
 - Commands, paths, keys and output lines are copied exactly.
 - Anything a template has no row for goes in a `Note` row, on any card.
@@ -62,7 +62,7 @@ At step 0, question 4:
 
 ## Question
 
-One per wizard question, in the Answers table's order in `README.md` beside this file.
+One per wizard question, in the Answers table's order in `README.md` beside this file. A later question, like step 7's credentials, is titled `❓ Step <n>: <what>`, with no Default or Reply row.
 
 ```text
 ❓ Question <i> of <total>: <KEY>

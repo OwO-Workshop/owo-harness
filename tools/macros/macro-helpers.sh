@@ -44,7 +44,7 @@ ask_quick_model() {
     "${QUICK_MODEL_COMMAND[@]}" "$1" </dev/null 2>/dev/null || true
 }
 
-# True when the app sits in /Applications or ~/Applications - the only two folders it checks
+# True when the app sits in /Applications or ~/Applications
 has_app() {
     [ -d "/Applications/$1.app" ] || [ -d "$HOME/Applications/$1.app" ]
 }

@@ -1,12 +1,10 @@
 # Programming guide
 
-The patterns behind the Code rules in `~/context/harness/rules/AGENTS.md`.
-
-Rule IDs: see Rule IDs in `~/context/harness/rules/AGENTS.md`.
+The patterns behind the Code rules in `~/context/harness/rules/AGENTS.md`, which also explains Rule IDs.
 
 **PROG-096 - Greenfield versus existing code**
 
-This guide is for greenfield projects. In an existing codebase, match its style - its paradigm, naming, layout and error handling - even where this guide says otherwise.
+This guide is for greenfield projects. Examples are Rust; on another stack every rule still applies, through that language's nearest equivalent. In an existing codebase, match its style - its paradigm, naming, layout and error handling - even where this guide says otherwise.
 
 ## TDD - test-driven development
 
@@ -28,7 +26,7 @@ Can't write the test yet? The design isn't settled. Settle it before any code.
 
 ## Test tiers
 
-Four tiers, each a step up. A lower tier proves the parts; a higher one proves the whole and finds what the lower ones missed.
+A lower tier proves the parts; a higher one proves the whole and finds what the lower ones missed.
 
 **PROG-005 - 1. Unit**
 
@@ -50,7 +48,7 @@ This tier, run by `/agent-fuzzing`, proves the system survives someone trying to
 
 **PROG-010 - Ship agent entry points**
 
-Every system has agent entry points: a CLI or API that reads state, triggers actions, injects faults and reports health for every part. A door that must not ship in prod is left out at build time, never switched off by a runtime flag - the same rule as sim adapters (PROG-045). A part with no entry point is a part no agent can test.
+Every system has agent entry points: a CLI or API that reads state, triggers actions, injects faults and reports health for every part. A door that must not ship in prod is left out at build time, like sim adapters (PROG-045). A part with no entry point is a part no agent can test.
 
 **PROG-012 - Output is machine-readable**
 
@@ -58,7 +56,7 @@ Entry points and sim runs put out JSON; on failure, a typed error and a nonzero 
 
 **PROG-013 - Read-only health**
 
-Health is read-only and runs outside the process it reports on. It reads state the service stored, never the service's memory or the dependency it reports on, so a hung process or a slow dependency can't hang the check. It answers with one of a fixed set of states: `ok`, `disabled` for a part that isn't configured, and a named state for each way of failing.
+Health is read-only. A long-running service's check runs outside its process and reads state the service stored, never the service's memory or the dependency it reports on, so a hung process or a slow dependency can't hang the check. It answers with one of a fixed set of states: `ok`, `disabled` for a part that isn't configured, and a named state for each way of failing.
 
 ### Every test
 
@@ -68,7 +66,7 @@ Each test then runs alone, in any order.
 
 **PROG-016 - Test through the public API**
 
-Tests go through the public API. They build requests and read state with the functions callers use, so that API gets tested for free.
+Build requests and read state with the functions callers use, so the public API gets tested for free.
 
 **PROG-019 - Assert exact error and state**
 
@@ -106,7 +104,7 @@ Websites are plain HTML, CSS and JS, with no framework. The server behind them i
 
 **PROG-026 - Few packages**
 
-Every package is someone else's code on our machines, and an attack rides in on an ordinary update. So take as few packages as possible - crates, npm and pip packages alike. A service should need a handful - std and our own code do the rest.
+Every package is someone else's code on our machines, and an attack rides in on an ordinary update. So take as few as possible, in any language. A service should need a handful - std and our own code do the rest.
 
 **PROG-027 - Hand-roll small things**
 
@@ -114,7 +112,7 @@ Hand-roll when a few lines do the job.
 
 **PROG-028 - When hand-rolling is riskier**
 
-Take the crate when hand-rolling is riskier - crypto, TLS, parsing untrusted input - and it's well audited.
+Take the package when hand-rolling is riskier - crypto, TLS, parsing untrusted input - and it's well audited.
 
 **PROG-029 - When in doubt, ask**
 
@@ -186,7 +184,7 @@ Money, and anything compared for equality, is an integer in its smallest unit - 
 
 **PROG-064 - Checks before effects**
 
-Every check in a handler passes before its first write, send or delete, so a failed check leaves nothing half-done.
+Every check in a handler or command passes before its first write, send or delete, so a failed check leaves nothing half-done.
 
 **PROG-065 - Re-derive caller input**
 
@@ -206,7 +204,7 @@ An error a caller branches on is a variant of a small enum, so callers and tests
 
 **PROG-072 - Checked arithmetic returns an error**
 
-Use `checked_add(quantity).ok_or(OrderError::ArithmeticOverflow)?`. Use `saturating_*` only where clamping is the behavior you want, with a comment saying so.
+With fixed-width integers, use `checked_add(quantity).ok_or(OrderError::ArithmeticOverflow)?`. Use `saturating_*` only where clamping is the behavior you want, with a comment saying so.
 
 **PROG-074 - "Not found" isn't "failed"**
 
@@ -218,7 +216,7 @@ A program checks all its configuration as the first thing it runs - every requir
 
 ## Logging
 
-Every service logs the same way, so one query reads them all.
+Every program logs the same way, so one query reads them all.
 
 **PROG-076 - One shared logging setup**
 

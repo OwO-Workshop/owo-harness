@@ -63,7 +63,7 @@ Drop what isn't relevant: history, ticket narratives, restatements of the next l
 
 **VOICE-016 - 3. Rewrite it**
 
-Rewrite it: what, then why, in short plain sentences - a comment usually runs one or two lines. Define a domain term once, where it's used. Done when it reads what-then-why, one idea per sentence.
+Rewrite it: what, then why, in short plain sentences - a comment usually runs one or two lines. Define a domain term once, where it's used. Done when it reads what-then-why, one idea per line.
 
 **VOICE-017 - 4. Read it once more**
 

@@ -6,7 +6,7 @@ set -euo pipefail
 
 # Every artifact lives here, so each one has a short path that survives scratch cleanup
 ARTIFACT_FOLDER="$HOME/context/artifacts"
-# One line per artifact opened: ISO date, title, target - the list of what exists, newest last
+# One line per open or pull: ISO date, title, target - the list of what exists, newest last
 ARTIFACT_LOG="$ARTIFACT_FOLDER/log.tsv"
 # Always the HTML file opened last, so a laptop can fetch it with one short command
 LATEST_POINTER="$ARTIFACT_FOLDER/latest.html"

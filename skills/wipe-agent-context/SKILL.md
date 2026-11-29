@@ -16,9 +16,9 @@ Backs up all old agent context on this machine to one zip, then wipes it, so INS
 
 A path that breaks one of these comes off the list, and you tell the human why.
 
-- **Absolute, under `$HOME`, never `$HOME` itself.** Spell `~` out to the real home folder, strip a trailing `/`, and drop any path with a `.` or `..` part, so the restore puts everything back.
+- **Absolute, under `$HOME`, never `$HOME` itself.** Spell `~` out as `$HOME`'s exact value, strip a trailing `/`, and drop any path with a `.` or `..` part, so the restore puts everything back.
 
-- **`~/context/backups`, `~/context/machine.env` and `~/context/extensions` survive** - the backups, the wizard's answers later steps read, and the human's own skills, hooks and rules. Every path sits outside them. The one exception is `~/context` itself, which is wiped around them. `extensions` still goes in the backup.
+- **`~/context/backups`, `~/context/machine.env` and `~/context/extensions` survive** - the backups, the wizard's answers later steps read, and the human's own skills, hooks and rules. Every path sits outside them; only `~/context` itself is wiped around them. `extensions` still goes in the backup. If `~/context` is a link, stop and ask the human.
 
 - **The tool's own folder, nothing wider.** Take `~/.config/<tool>` - never `~/.config`, and never just a `skills/` inside it. A folder that also holds the human's other things stays off the list.
 
@@ -44,7 +44,7 @@ Reduce each hit to its tool's folder, and hold every path to the Rules. Then sho
 
     du -sh <path>...
 
-Drop any path that doesn't exist. If nothing's left, there's nothing to wipe - stop.
+Drop paths that don't exist; if none are left, stop.
 
 Done when the human has seen every path that exists, with its size and source, and you've dropped any they want kept.
 

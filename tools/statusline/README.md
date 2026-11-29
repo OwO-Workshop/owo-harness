@@ -10,7 +10,7 @@ For example:
 
 No script ships: build this spec as one executable file, `statusline.py`, following `~/context/harness/guides/programming.md`. Use Python stdlib only, so there's nothing to pin. The harness must run a command for its status line.
 
-Step 6 of `~/context/harness/INSTALL.md` says where the file goes and how to wire it, from the status-line facts its Know your harness step found.
+Step 6 of `~/context/harness/INSTALL.md` says where the file goes and how to wire it.
 
 ## Input
 
@@ -93,4 +93,4 @@ Then:
 
 ## Uninstall
 
-Remove the status line setting that points at `statusline.py`, then delete the file from your harness's global home. Done when a new session shows no status line.
+Remove the status line setting that points at `statusline.py`, then delete the file from your harness's global home and `~/context/cache/usage.txt`. Done when a new session shows no status line.

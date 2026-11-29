@@ -19,7 +19,7 @@ A ticket is a GitHub issue, or a file in the repo's local markdown tracker. It a
 
 Everything about the ticket lives in one place, read with `gh issue view <n> --comments`. On a local markdown tracker the ticket file stands in for the issue - the plan, Rollout checklist and log live in it, and the PR body names its path in place of `Refs #<n>` - and `docs/agents/issue-tracker.md` gives the command for each `gh` call.
 
-- **Claim:** before any other write, run `gh issue edit <n> --add-assignee @me` and add `runbook:01-plan`.
+- **Claim:** before any other write, run `gh issue edit <n> --add-assignee @me --add-label runbook:01-plan`.
 - **Plan:** one comment that starts `## Plan` and ends with the `## Rollout` checklist. Edit that comment as the plan changes, so there's always one plan: `gh api -X PATCH repos/{owner}/{repo}/issues/comments/<comment-id> -f body=…`.
 - **Rollout:** the checklist of the 13 steps. Tick a step `- [x]` once its done-line (the step's "Done when") holds. Mark one that can't apply `- [-] … (n/a: why)`, such as no PR for a config change.
 - **Log:** one dated comment per step: `YYYY-MM-DD step N: <what happened>`.
@@ -155,7 +155,7 @@ Done when the PR is on `main`. For Operational, when the human yes is in the log
 
 Deploy under golden rules 4 to 7. Get my yes first: under `Merge: human` the step 8 merge is it; under `Merge: agent`, flag **Needs human** and wait. Then rollback target and baseline first, alone, inside the window.
 
-Done when the deploy has finished.
+Done when the deploy finished.
 
 ### 10. Monitor - `runbook:10-monitor`
 
