@@ -420,6 +420,10 @@ Use `checked_add(..).ok_or(OrderError::ArithmeticOverflow)?`. Use `saturating_*`
 
 A missing env var stops the app with a clear message. A fallback like `DATABASE_URL || LOCAL_DATABASE_URL` writes to the wrong database.
 
+**PROG-097 - Config check runs first**
+
+A program with configuration checks all of it as the first thing it runs - every value present, parsed and valid - before it opens a connection or does any work. A misconfiguration stops it there, with a message naming the key and what's wrong.
+
 ## Logging
 
 Every service logs the same way, so one query reads them all.
