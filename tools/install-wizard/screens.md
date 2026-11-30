@@ -7,7 +7,7 @@ What the agent shows the human while it runs `INSTALL.md`: the same **sticky che
 Every time you write to the human:
 
 1. The checklist, updated.
-2. The cards for this moment: a step report for each step finished since your last message, then at most one card that asks or tells the human something - a question, the answers, a hand-over, a failure, or the final summary.
+2. The cards for this moment: a step report for each step finished since your last message, then at most one other card - the install card, a failure, or the final summary.
 
 Rules for every block:
 
@@ -26,7 +26,7 @@ Rules for every block:
 | `▸ doing` | the step you're on now |
 | `· to do` | not started |
 | `– skipped` | not run, on purpose - the note says why |
-| `! needs you` | waiting on a **(human)** action |
+| `! needs you` | a **(human)** action, listed under Left for you |
 | `✗ failed` | its check failed |
 
 A check's own result is `✓ pass`, `✗ fail`, or `? unverified` for one you couldn't run.
@@ -42,14 +42,14 @@ A check's own result is `✓ pass`, `✗ fail`, or `? unverified` for one you co
 - One line per numbered step in `INSTALL.md`, under its own heading's name, every step every time.
 - Glyph, space, word padded to 10: 12 columns. Then a space, the step number, two spaces, the name.
 - A note goes under a `doing`, `needs you`, `failed` or `skipped` step only, 16 spaces in, at most 44 characters: what's happening, what's needed, or why.
-- During step 0 the `doing` note is the question number, `question 4 of 10`.
+- During step 0 the `doing` note says where it stands: `finding settings`, `crawling for old context`, `waiting on your reply`, `backing up`.
 
-At step 0, question 4:
+At step 0, on the card:
 
 ```text
 🧭 Install - 0 of 9 done
 ▸ doing      0  Clone, ask, and optionally wipe
-                question 4 of 10
+                waiting on your reply
 · to do      1  Lay down ~/context
 · to do      2  Know your harness
 · to do      3  Harness wiring
@@ -60,62 +60,59 @@ At step 0, question 4:
 · to do      8  Each repo
 ```
 
-## Question
+## Install card
 
-One per wizard question, in the Answers table's order in `README.md` beside this file. A later question, like step 7's credentials, is titled `❓ Step <n>: <what>`, with no Default or Reply row.
+Step 0's one question. Every later step runs without asking, so this card is the only one with a `Reply` row.
 
 ```text
-❓ Question <i> of <total>: <KEY>
+🧭 One reply, then I install
 
-  <the question, from the table>
+Wipe - zipped to ~/context/backups/, then deleted
+  <size, right-aligned in 6>  <path>  <table|crawl>
+  Keep      <~/context items kept>
+  Stays     <your own home> - I'm running out of it
+  Sessions  <harness> <id> <idle|busy> - quit or idle it
 
-  <Default|Saved>  <value>
-  Reply     nothing or "ok" keeps it, or type yours
+Settings - saved to ~/context/machine.env
+  <KEY, padded to 25>  <value>  <(saved)|(default)>
+
+  Reply     "wipe" - back up, wipe, then install
+            "install" - install over what's here
+            "<KEY> <value>" or "keep <path>" - change one
 ```
 
-- `Saved` when `~/context/machine.env` holds the key, `Default` when it doesn't. `WIPE_OLD_CONTEXT` always shows `Default   no`.
-- A key with no default shows `Default   none - this one needs an answer`, and no `Reply` row.
+- A found value has no mark. `(default)` flags one you couldn't find, so the human can check it. A value that would pass 60 columns goes on its own line under its key, 8 spaces in.
+- `WIPE_OLD_CONTEXT` isn't a row - it's the reply. The two keys that follow the reply show `yes on wipe, no on install`.
+- No old context found? Leave out the Wipe group, and the reply is `install` or a change.
+- After a change, show the card again.
 
 ```text
-❓ Question 4 of 10: WORKSPACE_FOLDER
+🧭 One reply, then I install
 
-  Where should the workspace folder go? Ticket workspaces
-  go in its tickets/, every other chat in its chats/.
+Wipe - zipped to ~/context/backups/, then deleted
+   1.2G  ~/.agent-one                 table
+    84M  ~/.agent-two                 table
+    12M  ~/.config/agent-three        crawl
+   310M  ~/context                    table
+  Keep      credentials
+  Stays     ~/.agent-one - I'm running out of it
+  Sessions  agent-two 7f3a idle - quit or idle it
 
-  Default   ~/Documents/workspace
-  Reply     nothing or "ok" keeps it, or type yours
-```
+Settings - saved to ~/context/machine.env
+  HARNESSES                  agent-one agent-two
+  MACROS_HARNESS             agent-one
+  WORKSPACE_FOLDER
+        /Users/jd/Documents/workspace  (default)
+  PROJECT_ROOT               code
+  BRANCH_HANDLE              jd
+  VOICE_SAMPLES              default  (default)
+  REFERENCE_REPOS            none  (default)
+  DELETE_SECOND_RULES_FILES  yes on wipe, no on install
+  REPLACE_STATUS_LINE        yes on wipe, no on install
 
-## Answers
-
-Shown once every key has an answer. A value that would pass 60 columns goes on its own line under its key, 8 spaces in.
-
-```text
-📋 Your answers - nothing saved yet
-
-<i, right-aligned in 4>  <KEY, padded to 25>  <value>
-
-  Saves to  ~/context/machine.env
-  Reply     "yes" saves them all, or a number to change one
-```
-
-```text
-📋 Your answers - nothing saved yet
-
-   1  WIPE_OLD_CONTEXT           no
-   2  HARNESSES                  agent-one agent-two
-   3  MACROS_HARNESS             agent-one
-   4  WORKSPACE_FOLDER
-        /Users/jd/Documents/workspace
-   5  PROJECT_ROOT               code
-   6  BRANCH_HANDLE              jd
-   7  VOICE_SAMPLES              default
-   8  REFERENCE_REPOS            none
-   9  DELETE_SECOND_RULES_FILES  no
-  10  REPLACE_STATUS_LINE        no
-
-  Saves to  ~/context/machine.env
-  Reply     "yes" saves them all, or a number to change one
+  Reply     "wipe" - back up, wipe, then install
+            "install" - install over what's here
+            "<KEY> <value>" or "keep <path>" - change one
 ```
 
 ## Step report
@@ -150,33 +147,9 @@ A step that doesn't run is `⏭️ Step <n> skipped: <step name>`, with a `Why` 
   Next      step 2, Know your harness
 ```
 
-## Hand-over
-
-For every **(human)** action. The step shows `! needs you` in the checklist until the human replies. An action its Check doesn't need, like binding the macro keys, doesn't hold the step - list it under Left for you.
-
-```text
-✋ Your turn: step <n>, <step name>
-
-  Why       <why only you can do it>
-  Do        1. <action>
-            2. <action>
-               <exact command or click, on its own line>
-  Then      reply "done" - I'll run <the check>
-```
-
-```text
-✋ Your turn: step 0, Clone, ask, and optionally wipe
-
-  Why       you asked to answer the wizard in a terminal
-  Do        1. Open a terminal outside this session.
-            2. Run:
-               bash /tmp/harness-install/tools/install-wizard/install-wizard.sh
-  Then      reply "done" - I'll run the wizard's Check
-```
-
 ## Failure
 
-When a check fails or a command errors. End on `Next` when you have something to try, or `Need` when only the human can unblock it.
+When a check fails or a command errors. End on `Next` when you have something to try, or `Need` when only the human can unblock it - the one time the install stops after step 0.
 
 ```text
 ❌ Step <n> failed: <step name>
@@ -202,7 +175,7 @@ When a check fails or a command errors. End on `Next` when you have something to
 
 ## Final summary
 
-The last card of the install. Rows reuse the checklist's columns. Every `done` row cites its check: the command or check part, and its output line, cut to fit. Leave out a group with nothing in it.
+The last card of the install. Rows reuse the checklist's columns. Every `done` row cites its check: the command or check part, and its output line, cut to fit. Leave out a group with nothing in it. Left for you holds every **(human)** item the install collected, each with its exact command or the doc that says how.
 
 ```text
 🏁 Install finished - <d> of <total> done, <n> left for you
@@ -226,11 +199,12 @@ Undo
 ```
 
 ```text
-🏁 Install finished - 8 of 9 done, 2 left for you
+🏁 Install finished - 8 of 9 done, 5 left for you
 
 Done, and the check that proves it
-✓ done       0  your 10 answers in ~/context/machine.env
-                wizard's Check: 10
+✓ done       0  wiped to ~/context/backups/2026-01-05.zip,
+                settings in ~/context/machine.env
+                Settings Check: 10
 ✓ done       1  ~/context/, with this repo in harness/
                 ls ~/context: all 10 names
 ✓ done       2  agent-one's facts in ~/context/harnesses.md
@@ -247,7 +221,7 @@ Done, and the check that proves it
                 artifact helper
                 new shell: type artifact finds it
 ✓ done       7  credentials and voice filled in
-                credentials tables: each has a row
+                credentials tables: each has a row or ?
 
 Skipped, and why
 – skipped    6  statusline - agent-one runs no status
@@ -256,8 +230,18 @@ Skipped, and why
 Left for you
 ! needs you  6  bind the macro keys
                 ~/context/harness/tools/macros/README.md
-! needs you  8  before each repo's first ticket, ask me
-                to run setup-matt-pocock-skills in it
+! needs you  7  fill the ? cells: db-main host, api-x
+                ~/context/credentials/README.md
+! needs you  8  before each repo's first ticket, type
+                there:
+                /mattpocock-skills:setup-matt-pocock-skills
+! needs you  0  resume agent-two session 7f3a - its ID
+                and folder are in the open-sessions file
+                in ~/context/backups/
+! needs you  0  optional: delete ~/.agent-one to leave it
+                bare - then redo steps 3, 4 and 6's
+                status line in a fresh session
+                skills/wipe-agent-context/SKILL.md step 5
 
 Not checked
 ? unverified 6  usage.txt row - needs a session with

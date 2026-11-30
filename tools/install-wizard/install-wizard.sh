@@ -199,134 +199,137 @@ finish() {
 # ──────────────────────────────────────────────────────────────────────────
 
 
-# Every answer this wizard saves, in the order it asks - the Answers table in tools/install-wizard/README.md is the question list, so change both together
+# Every setting this wizard saves, in order - the Settings table in tools/install-wizard/README.md says how each is found, so change both together
 ANSWER_KEYS=(WIPE_OLD_CONTEXT HARNESSES MACROS_HARNESS WORKSPACE_FOLDER PROJECT_ROOT BRANCH_HANDLE
   VOICE_SAMPLES REFERENCE_REPOS DELETE_SECOND_RULES_FILES REPLACE_STATUS_LINE)
+INSTALL_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/INSTALL.md"
 
-# ask_or_default KEY "Prompt" [DEFAULT] is ask, but it shows the saved answer, and on a first run Enter takes DEFAULT.
-# The Saved, Default and Reply rows match the Question card in tools/install-wizard/screens.md
-ask_or_default() {
-  local key="$1" prompt="$2" default="${3:-}" current
-  current=$(_existing "$key" || true)
+# set_found KEY VALUE MARK sets KEY and its card mark - found, saved or default. A saved value wins, except WIPE_OLD_CONTEXT.
+set_found() {
+  local saved=""
+  [[ "$1" == WIPE_OLD_CONTEXT ]] || saved=$(_existing "$1" || true)
+  if [[ -n "$saved" ]]; then printf -v "$1" '%s' "$saved"; printf -v "MARK_$1" saved
+  else printf -v "$1" '%s' "$2"; printf -v "MARK_$1" '%s' "$3"; fi
+}
+
+# found_or_default KEY VALUE DEFAULT is set_found, marking an empty VALUE as the default
+found_or_default() {
+  if [[ -n "$2" ]]; then set_found "$1" "$2" found; else set_found "$1" "$3" default; fi
+}
+
+# agent_commands_on_path: the first word of each Agent command in INSTALL.md's Examples table that's on PATH
+agent_commands_on_path() {
+  local command_name found=""
+  for command_name in $(grep -E '^\| Agent command \|' "$INSTALL_FILE" 2>/dev/null | grep -oE '`[^` ]+' | tr -d '`'); do
+    command -v "$command_name" >/dev/null 2>&1 && found+="$command_name "
+  done
+  printf '%s' "${found% }"
+}
+
+# busiest_project_root: of the usual code folder names, the one under $HOME holding the most git repos
+busiest_project_root() {
+  local folder count best="" best_count=0
+  for folder in code src projects dev repos work git Developer; do
+    [[ -d "$HOME/$folder" ]] || continue
+    count=$(find "$HOME/$folder" -mindepth 2 -maxdepth 3 -name .git 2>/dev/null | wc -l | tr -d ' ')
+    if (( count > best_count )); then best="$folder"; best_count=$count; fi
+  done
+  printf '%s' "$best"
+}
+
+# branch_handle_from_login: the GitHub login, else git's user.name, as up to 8 lowercase letters and digits
+branch_handle_from_login() {
+  local login
+  login=$(gh api user --jq .login 2>/dev/null || git config user.name 2>/dev/null || true)
+  printf '%s' "$login" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9' | cut -c1-8
+}
+
+# voice_samples_in_extensions: ~/context/extensions/voice.md when it's filled past its template
+voice_samples_in_extensions() {
+  local voice_file="$HOME/context/extensions/voice.md" template="${INSTALL_FILE%/INSTALL.md}/templates/extensions/voice.md"
+  [[ -f "$voice_file" ]] && ! cmp -s "$voice_file" "$template" && printf '%s' "$voice_file"
+  return 0
+}
+
+# reference_repo_urls: the origin URL of each clone in ~/context/repos/
+reference_repo_urls() {
+  local clone urls=""
+  for clone in "$HOME"/context/repos/*/; do
+    [[ -d "$clone.git" ]] && urls+="$(git -C "$clone" remote get-url origin 2>/dev/null) "
+  done
+  printf '%s' "${urls% }"
+}
+
+# normalize_paths puts WORKSPACE_FOLDER and PROJECT_ROOT in the shapes the Settings table holds
+normalize_paths() {
+  if [[ "$WORKSPACE_FOLDER" == "~" || "$WORKSPACE_FOLDER" == "~/"* ]]; then WORKSPACE_FOLDER="$HOME${WORKSPACE_FOLDER:1}"; fi
+  [[ "$WORKSPACE_FOLDER" == /* ]] || WORKSPACE_FOLDER="$HOME/$WORKSPACE_FOLDER"
+  WORKSPACE_FOLDER="${WORKSPACE_FOLDER%/}"
+  PROJECT_ROOT="${PROJECT_ROOT#\~/}"
+  PROJECT_ROOT="${PROJECT_ROOT#"$HOME"/}"
+  PROJECT_ROOT="${PROJECT_ROOT%/}"
+}
+
+# show_card prints every setting, marked saved, default or changed - the Settings half of the install card in tools/install-wizard/screens.md
+show_card() {
+  local key mark
+  _clear
+  printf '\n%s%s  Install settings - nothing saved yet%s\n\n' "$BOLD" "$BLUE" "$RESET"
+  for key in "${ANSWER_KEYS[@]}"; do
+    [[ "$key" == WIPE_OLD_CONTEXT ]] && continue
+    mark="MARK_$key"; mark="${!mark}"
+    [[ "$mark" == found ]] && mark="" || mark="($mark)"
+    printf '  %-25s  %s  %s%s%s\n' "$key" "${!key}" "$DIM" "$mark" "$RESET"
+  done
   printf '\n'
-  if [[ -n "$current" ]]; then say "Saved     $current"
-  elif [[ -n "$default" ]]; then say "Default   $default"
-  else say "Default   none - this one needs an answer"; fi
-  [[ -n "$current$default" ]] && say "Reply     Enter keeps it, or type yours"
-  ask "$key" "$prompt"
-  [[ -n "${!key}" ]] || printf -v "$key" '%s' "$default"
-}
-
-# ask_required KEY "Prompt" asks until it gets an answer - there's no default to fall back on
-ask_required() {
-  ask_or_default "$1" "$2"
-  until [[ -n "${!1}" ]]; do
-    warn "this one needs an answer"
-    ask_or_default "$1" "$2"
-  done
-}
-
-# ask_yes_no KEY "Question" DEFAULT saves yes or no, asking again until the answer is one of them
-ask_yes_no() {
-  while :; do
-    ask_or_default "$1" "$2 (yes/no)" "$3"
-    case "${!1}" in
-      [Yy]*) printf -v "$1" yes; return ;;
-      [Nn]*) printf -v "$1" no; return ;;
-    esac
-    warn "type yes or no"
-  done
+  say "Reply  wipe           the agent backs up and wipes, then installs"
+  say "       install        install over what's here, nothing deleted"
+  say "       <KEY> <value>  change one setting"
+  note "Saves to $ENV_FILE. Ctrl-C quits and saves nothing."
 }
 
 run_wizard() {
 
-TOTAL_STAGES=11
 ENV_FILE="$HOME/context/machine.env"
 
-_clear
-printf '\n%s%s  Install wizard%s\n\n' "$BOLD" "$BLUE" "$RESET"
-say "Every question the install needs from you, one at a time. Each shows its"
-say "default, or your saved answer on a re-run - Enter keeps it."
-say "Nothing is saved until the last screen, so Ctrl-C any time leaves no trace."
-pause "Press Enter to start"
+set_found WIPE_OLD_CONTEXT no default
+found_or_default HARNESSES "$(agent_commands_on_path)" ""
+found_or_default MACROS_HARNESS "${HARNESSES%% *}" ""
+set_found WORKSPACE_FOLDER "~/Documents/workspace" default
+found_or_default PROJECT_ROOT "$(busiest_project_root)" code
+found_or_default BRANCH_HANDLE "$(branch_handle_from_login)" "${USER:-$(id -un)}"
+found_or_default VOICE_SAMPLES "$(voice_samples_in_extensions)" default
+found_or_default REFERENCE_REPOS "$(reference_repo_urls)" none
+set_found DELETE_SECOND_RULES_FILES "yes on wipe, no on install" default
+set_found REPLACE_STATUS_LINE "yes on wipe, no on install" default
 
-stage "Old context"
-say "A wipe backs up every agent's old context on this machine to one zip, then"
-say "deletes it, so the install starts clean. The agent shows you the list and"
-say "asks once more before it deletes anything."
-if confirm "Wipe old agent context first?"; then WIPE_OLD_CONTEXT=yes; else WIPE_OLD_CONTEXT=no; fi
-
-stage "Harnesses"
-say "A harness is the agent command line tool that runs the work. The install"
-say "wires this harness into every one you list."
-ask_required HARNESSES "The command that starts each harness, space-separated:"
-
-stage "Macros"
-say "The new-ticket and new-chat macros start one harness, and the system"
-say "dashboard watches it."
-ask_or_default MACROS_HARNESS "Which one:" "${HARNESSES%% *}"
-until [[ " $HARNESSES " == *" $MACROS_HARNESS "* ]]; do
-  warn "pick one of: $HARNESSES"
-  ask_or_default MACROS_HARNESS "Which one:" "${HARNESSES%% *}"
+while :; do
+  show_card
+  read -e -r -p "  Reply: " reply || exit 1
+  case "$reply" in
+    wipe|install)
+      if [[ -z "$HARNESSES" || " $HARNESSES " != *" $MACROS_HARNESS "* ]]; then
+        warn "set HARNESSES, and MACROS_HARNESS to one of them, first"; pause; continue
+      fi
+      if [[ "$reply" == wipe ]]; then WIPE_OLD_CONTEXT=yes; follower=yes; else WIPE_OLD_CONTEXT=no; follower=no; fi
+      [[ "$MARK_DELETE_SECOND_RULES_FILES" == saved ]] || DELETE_SECOND_RULES_FILES=$follower
+      [[ "$MARK_REPLACE_STATUS_LINE" == saved ]] || REPLACE_STATUS_LINE=$follower
+      break ;;
+    *' '*)
+      key="${reply%% *}"
+      if [[ "$key" != WIPE_OLD_CONTEXT && " ${ANSWER_KEYS[*]} " == *" $key "* ]]; then
+        printf -v "$key" '%s' "${reply#* }"; printf -v "MARK_$key" changed
+      else warn "no setting called $key"; pause; fi ;;
+    *) warn "reply wipe, install, or <KEY> <value>"; pause ;;
+  esac
 done
 
-stage "Workspace folder"
-say "One folder for everything the macros make: tickets in its tickets/, every"
-say "other chat in its chats/. It can live anywhere."
-ask_or_default WORKSPACE_FOLDER "Workspace folder:" "~/Documents/workspace"
-if [[ "$WORKSPACE_FOLDER" == "~" || "$WORKSPACE_FOLDER" == "~/"* ]]; then WORKSPACE_FOLDER="$HOME${WORKSPACE_FOLDER:1}"; fi
-[[ "$WORKSPACE_FOLDER" == /* ]] || WORKSPACE_FOLDER="$HOME/$WORKSPACE_FOLDER"
-WORKSPACE_FOLDER="${WORKSPACE_FOLDER%/}"
-
-stage "Code"
-say "Where you keep your code. The system dashboard sizes the projects in it."
-ask_or_default PROJECT_ROOT "Folder, relative to your home folder:" "code"
-PROJECT_ROOT="${PROJECT_ROOT#\~/}"
-PROJECT_ROOT="${PROJECT_ROOT#"$HOME"/}"
-PROJECT_ROOT="${PROJECT_ROOT%/}"
-
-stage "Branch handle"
-say "Every branch an agent makes for you starts with it: <handle>/<feature-or-bug>."
-say "Use a short form of your GitHub login, like jd for janedoe."
-ask_required BRANCH_HANDLE "Branch handle:"
-
-stage "Voice"
-say "Agents write comments, docs and messages in your voice. Point at samples"
-say "of your writing - a file, a folder or a URL - or keep the default voice."
-ask_or_default VOICE_SAMPLES "Samples, or default:" "default"
-
-stage "Reference repos"
-say "Read-only clones in ~/context/repos/ that agents read for context, and that"
-say "new-ticket makes each ticket's working clones from."
-ask_or_default REFERENCE_REPOS "Clone URLs, space-separated, or none:" "none"
-
-stage "Second rules files"
-say "Some harnesses load a second global rules file beside the one this install"
-say "writes - an override, or a leftover from an older tool. Two rule sets can"
-say "disagree."
-ask_yes_no DELETE_SECOND_RULES_FILES "Delete any the agent finds?" "no"
-
-stage "Status line"
-say "The install sets each harness's status line to the one in"
-say "~/context/harness/tools/statusline/ - if the harness runs a status line command."
-ask_yes_no REPLACE_STATUS_LINE "Replace a status line that's already set?" "no"
-
-stage "Save"
-say "Your answers - nothing saved yet"
-printf '\n'
-answer_number=0
-for key in "${ANSWER_KEYS[@]}"; do
-  answer_number=$((answer_number + 1))
-  printf '  %2d  %-25s  %s\n' "$answer_number" "$key" "${!key}"
-done
-printf '\n'
-say "Saves to  $ENV_FILE"
-pause "Press Enter to save - Ctrl-C quits and saves nothing"
+normalize_paths
 mkdir -p "$(dirname "$ENV_FILE")"
 for key in "${ANSWER_KEYS[@]}"; do write_env "$key" "${!key}"; done
 
 finish
-say "Tell the agent the wizard is done - it picks the install back up from here."
+say "Tell the agent to carry on with INSTALL.md step 0 - its card shows these as saved."
 printf '\n'
 }
 

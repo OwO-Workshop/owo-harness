@@ -39,11 +39,11 @@ Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PAT
 
    Rename `$WORKSPACE_FOLDER/tickets/Template/AGENTS.md` to the rules file name of the `MACROS_HARNESS` harness - the one the macros start - from its section in `~/context/harnesses.md`.
 
-   Run `/mattpocock-skills:setup-matt-pocock-skills` in `$WORKSPACE_FOLDER/tickets/Template` - no hand-over - and pick the local markdown tracker. Every ticket copies this tracker setup.
+   Set up the tracker in `$WORKSPACE_FOLDER/tickets/Template` - no hand-over. `/mattpocock-skills:setup-matt-pocock-skills` is user-invoked (RULE-051), so read its `SKILL.md` in the pack's folder and follow it by hand: pick the local markdown tracker and take the recommended answer at every other question. Every ticket copies this tracker setup.
 
-   Done when `ls "$WORKSPACE_FOLDER/tickets/Template"` shows that rules file and `docs/agents/`.
+   Done when `ls -A "$WORKSPACE_FOLDER/tickets/Template"` shows that rules file, `.gitignore` and `docs/agents/`.
 
-3. **Bind the keys.** Any hotkey launcher that runs a shell command works - point it at the script's path, e.g. `~/context/harness/tools/macros/new-ticket.sh`. With macOS Shortcuts: a Run Shell Script action with that path, Add Keyboard Shortcut in its details, and once, Shortcuts > Settings > Advanced > Allow Running Scripts. The first press asks if the launcher may control your terminal - allow it.
+3. **Bind the keys.** Any hotkey launcher that runs a shell command works - point it at the script's path, e.g. `~/context/harness/tools/macros/new-ticket.sh`. With macOS Shortcuts: a Run Shell Script action with that path, Add Keyboard Shortcut in its details, and once, Shortcuts > Settings > Advanced > Allow Running Scripts. The first press asks if the launcher may control your terminal - allow it. Where a launcher already runs older copies of these scripts, repointing its paths is the whole job.
 
 Done when pressing the `new-chat.sh` key opens a terminal asking "What are we talking about?", and after the answer and an Enter at the confirm line the agent starts in `$WORKSPACE_FOLDER/chats/<Name>/`.
 

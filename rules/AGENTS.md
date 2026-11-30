@@ -34,6 +34,10 @@ Every rule in this harness carries a three-digit ID, in a bold header line above
 
 Every piece of code work - a fix, a PR, a greenfield build - runs these steps in order.
 
+**RULE-051 - User-invoked skills**
+
+Only I can call these pack skills: `grill-with-docs`, `wayfinder`, `to-tickets`, `setup-matt-pocock-skills`, `improve-codebase-architecture`. Where a step names one, ask me to type it. Where the step runs with no hand-over - an install step, a daily audit - read that skill's `SKILL.md` in the pack's folder and follow it by hand.
+
 **RULE-004 - 0. Setup**
 
 Once per repo, by step 8 (Each repo) of `~/context/harness/INSTALL.md`. Done when the repo has a tracker, on GitHub or local markdown, and a `Merge:` line.

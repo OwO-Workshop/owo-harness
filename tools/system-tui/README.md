@@ -67,7 +67,7 @@ Shared look:
 - **Text bar:** `█` filled, `·` empty.
 - **Gauge:** a ratatui `Gauge` in the load colour, label drawn inside.
 
-**CPU** - a gauge for global usage (`  12.3% total`), then one line per core: index (3 wide), a 20-cell bar in the load colour, and the percent.
+**CPU** - a gauge for global usage (` 12.3% total`, the percent 5 wide), then one line per core: index (3 wide), a 20-cell bar in the load colour, and the percent.
 
 **MEMORY** - two gauges, `RAM  <used> / <total>` and `SWAP <used> / <total>`.
 
@@ -79,14 +79,14 @@ Summing RSS double counts shared pages - close enough to see who's eating the RA
 
 Session logs differ by harness, so two values hold the harness's part. The install fills both from the session-log facts found in the Know your harness step of `~/context/harness/INSTALL.md`:
 
-- `SESSION_LOGS_GLOB`, from the machine settings, expanded by python3's recursive `glob` - std has none. Every match modified in the last 30 minutes is one session.
-- `SESSION_READER_PY: &str` - a const, the embedded python script, written at build time. It takes the session files as arguments and prints `age\tctx\tcwd\tlabel` per session.
+- `SESSION_LOGS_GLOB`, from the machine settings. std has no glob, so a second embedded `python3 -c` expands it under `$HOME` with recursive `glob` and prints the paths. Rust keeps the ones modified in the last 30 minutes - each is one session - and passes them to the reader. With none, the table empties and the reader doesn't run.
+- `SESSION_READER_PY: &str` - a const, the embedded python script, written at build time. It takes the live session files as arguments and prints `age\tctx\tcwd\tlabel` per session.
 
 The script's fields:
 
-- `label` (WORKING ON): the session's first user prompt, skipping text the harness injects around it. Read only the first 40 lines for it. Collapse whitespace and cut it to 150 chars.
-- `ctx` (CTX): the context size at the newest turn - every input token the model saw, cached ones included. Read only the last 64 KB for it. Shown as `149k`.
-- `cwd` (WHERE): the session's working folder. WHERE shows its last path part.
+- `label` (WORKING ON): the session's first user prompt. Read only the first 40 lines for it. Join the prompt's text blocks and skip every other block. Collapse whitespace. A prompt that then starts with `<` is wrapper text the harness injected - skip it and take the next user prompt. Cut to 150 chars. None found: empty.
+- `ctx` (CTX): the context size at the newest turn - every input token the model saw, cached ones included. Take it from the newest assistant line with usage in the last 64 KB. None there (one huge tool output can fill it): `0`. Shown as `149k`.
+- `cwd` (WHERE): the session's working folder. Not every line carries it: take it from that newest assistant line, else from the first line in the first 40 that has one. WHERE shows its last path part.
 - `age` (AGE): seconds since the file last changed.
 
 Rust drops any row with fewer than 4 fields or a number that doesn't parse. With either value empty the panel says `no session logs configured`.
@@ -109,8 +109,8 @@ Rust drops any row with fewer than 4 fields or a number that doesn't parse. With
 
 **AGENT USAGE** - plan usage read from `~/context/cache/usage.txt`, which the statusline writes - row format under Usage cache in `~/context/harness/tools/statusline/README.md`.
 
-- Re-read at most every 10 s and keep the last good row. A row needs 6 fields and an `epoch` that parses. A blank field reads as missing: its gauge shows `5h  --`, and pace shows `pace --`.
-- Two gauges, `5h  32%   ↺3h36m` and `7d  5%   ↺6d8h`, then a blank line and `pace <±n%>  <mood>`.
+- Re-read at most every 10 s and keep the last good row. A row needs at least 6 fields and an `epoch` that parses. Trim only the line ending - a trailing tab is a blank field. A blank or unparseable field (`abc`) reads as missing: its gauge shows `5h  --`, and pace shows `pace --`.
+- Two gauges, `5h  32%   ↺3h36m` and `7d  5%   ↺6d8h`, then a blank line and `pace <±n%>  <mood>`. A missing reset drops its part: `5h  32%`.
 - Mood by pace: ≥ 5 `😴 coasting` (green), > -5 `👌 on pace` (green), > -15 `🔥 burning fast` (yellow), lower `🔥🔥 torching it` (red).
 - A row older than 5 minutes adds `(stale <n>m)` to the title.
 - No file: the panel says `no usage cached - needs the statusline in a live session`.
@@ -139,7 +139,7 @@ Unit tests cover every parser and formatter:
 - The clock wrapping past midnight.
 - The bounce: positions and period (14 frames).
 - The project walk on a temp tree: projects found, their insides not.
-- The usage row: 6 fields parse; blanks read as missing; 3 fields or a bad `epoch` are rejected.
+- The usage row: 6 fields parse; blank and unparseable fields read as missing; 3 fields or a bad `epoch` are rejected.
 - The machine settings: double- and single-quoted lines read, arrays and comments skipped, missing keys default.
 - Session rows: short rows and unparseable numbers dropped.
 - The duration and token formats.
@@ -157,8 +157,29 @@ On Linux it builds and runs, but NETWORK stays empty and the machine can sleep.
 Done when:
 
 - `command -v system-tui` resolves.
-- `system-tui` draws every panel within a few seconds. DISK BY PROJECT can take longer.
-- `q` quits.
+- The pty check below prints `missing: [] exit: 0` - every panel title drawn within 4 s, and `q` quits cleanly.
+
+Drawing needs a terminal, so the check runs the dashboard in a pseudo-terminal at 160x50, sends `q` after 4 s, and keeps reading until it exits. Cells are only written when they change, so it strips escape codes and whitespace before looking for each title:
+
+    python3 - <<'EOF'
+    import os, pty, re, time, select, fcntl, termios, struct
+    pid, fd = pty.fork()
+    if pid == 0: os.execvp('system-tui', ['system-tui'])
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 160, 0, 0))
+    out, start, sent = b'', time.time(), False
+    while time.time() - start < 20:
+        if not sent and time.time() - start > 4: os.write(fd, b'q'); sent = True
+        if select.select([fd], [], [], 0.2)[0]:
+            try: chunk = os.read(fd, 65536)
+            except OSError: break
+            if not chunk: break
+            out += chunk
+    else: os.kill(pid, 9)
+    status = os.waitpid(pid, 0)[1]
+    text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]|\s', '', out.decode(errors='replace'))
+    titles = ['CPU', 'MEMORY BY PROCESS', 'AGENT SESSIONS', 'NETWORK', 'STORAGE', 'DISK BY PROJECT', 'AGENT USAGE']
+    print('missing:', [t for t in titles if t.replace(' ', '') not in text], 'exit:', os.waitstatus_to_exitcode(status))
+    EOF
 
 AGENT SESSIONS fills once a session is open. AGENT USAGE fills once the statusline is installed too.
 

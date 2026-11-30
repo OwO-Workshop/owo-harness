@@ -57,7 +57,7 @@ Add it to `rules.md` as a direct instruction, then redo the rules copy by Updati
 
 **EXT-015 - Vet copied code**
 
-A skill or hook copied from someone else is outside code: vet it by the supply-chain rules first. It has no pack entry, so its row in `~/context/extensions/README.md` is its entry: the source URL and the commit you copied it at.
+A skill or hook copied from someone else is outside code: vet it by the supply-chain rules first. It has no pack entry, so its row in `~/context/extensions/README.md` is its entry: the source URL and the commit you copied it at. A copy of a skill a base pack now ships goes to `~/context/backups/`, commit known or not, and you tell the human.
 
 ## Supply-chain rules
 
@@ -92,7 +92,7 @@ A skill pack entry has, in this order:
 1. **Title and one line** - what it is.
 2. **Source** - the one official URL it installs from, and how its releases are tagged.
 3. **Version** - `pinned` to an exact version, tag or commit, or `live` (tracks upstream), with the reason.
-4. **Called by** - which of our skills and Workflow steps call it.
+4. **Called by** - which of our skills and Workflow steps call it, and which of those skills are user-invoked.
 5. **Ruleset** - what it loads into every session, if it does.
 6. **Read first** - anything it runs or writes on the machine, if it does.
 
@@ -112,7 +112,7 @@ Names below use the `pack:skill` spelling. Each harness spells a skill its own w
 
 Engineering skills - grilling, tickets, TDD, code review, PRs, wayfinder maps.
 
-**Source:** https://github.com/mattpocock/skills (MIT). Releases are tagged like `v1.3.2`.
+**Source:** https://github.com/mattpocock/skills (MIT). Releases are tagged `vX.Y.Z`.
 
 **Version:** live. The Workflow and `/ticket-runbook` are built on these skills, and we want their fixes as they land.
 
@@ -121,11 +121,13 @@ Engineering skills - grilling, tickets, TDD, code review, PRs, wayfinder maps.
 - The Audits in `rules/AGENTS.md`: `/mattpocock-skills:improve-codebase-architecture`.
 - `/ticket-runbook`: `/mattpocock-skills:code-review` and `/mattpocock-skills:pr`, plus `/mattpocock-skills:tdd` via PROG-001.
 
+User-invoked: every skill above but `tdd`, `code-review` and `pr` - see RULE-051 in `rules/AGENTS.md`.
+
 ### Ponytail
 
 Lazy-senior-dev mode: the smallest solution that works, plus reviews that hunt over-engineering.
 
-**Source:** https://github.com/DietrichGebert/ponytail (MIT). Releases are tagged like `v5.3.3`.
+**Source:** https://github.com/DietrichGebert/ponytail (MIT). Releases are tagged `vX.Y.Z`.
 
 **Version:** live. `/ticket-runbook` runs it on every ticket, and we want its fixes as they land.
 
@@ -137,5 +139,5 @@ Lazy-senior-dev mode: the smallest solution that works, plus reviews that hunt o
 
 **Read first:**
 - Where a harness runs plugin hooks, it runs Node.js lifecycle hooks (`hooks/*.js`). Put `node` on the non-interactive shell's PATH.
-- The hooks write a per-task row to `~/.config/ponytail/band/`. After an uninstall, `rm -rf ~/.config/ponytail`.
+- From 5.x it draws a status band, adds a map of the repo's function and class names to each session, and writes a per-task row and a `board.html` to `~/.config/ponytail/band/`. It keeps each project's level in `~/.claude/ponytail-modes/`. After an uninstall, `rm -rf ~/.config/ponytail ~/.claude/ponytail-modes`.
 - Leave the plugin's optional webhook URL empty, so everything stays on the machine.
