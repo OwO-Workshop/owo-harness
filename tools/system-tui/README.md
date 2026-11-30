@@ -4,7 +4,7 @@ A full-screen terminal dashboard for a macOS dev machine: CPU, memory, memory by
 
 It holds the Mac awake while it runs. The binary is `monitor`, symlinked as `system-tui`.
 
-This is a spec, not a copy of the code. Build it as one Rust crate with one `src/main.rs`. Stack, pinning, lockfile and test rules: `~/context/harness/guides/programming.md`.
+This is a spec, not a copy of the code. Build it as one Rust crate with one `src/main.rs`, in `~/<PROJECT_ROOT>/system-tui/` - its own git repo, never inside the pull-only `~/context/harness/`. Stack, pinning, lockfile and test rules: `~/context/harness/guides/programming.md`.
 
 ## Crate
 
@@ -109,12 +109,12 @@ Rust drops any row with fewer than 4 fields or a number that doesn't parse. With
 
 **AGENT USAGE** - plan usage read from `~/context/cache/usage.txt`, which the statusline writes - row format under Usage cache in `~/context/harness/tools/statusline/README.md`.
 
-- Re-read at most every 10 s and keep the last good row. A row needs all 6 fields, and the numeric ones must parse.
+- Re-read at most every 10 s and keep the last good row. A row needs 6 fields and an `epoch` that parses. A blank field reads as missing: its gauge shows `5h  --`, and pace shows `pace --`.
 - Two gauges, `5h  32%   ↺3h36m` and `7d  5%   ↺6d8h`, then a blank line and `pace <±n%>  <mood>`.
 - Mood by pace: ≥ 5 `😴 coasting` (green), > -5 `👌 on pace` (green), > -15 `🔥 burning fast` (yellow), lower `🔥🔥 torching it` (red).
 - A row older than 5 minutes adds `(stale <n>m)` to the title.
 - No file: the panel says `no usage cached - needs the statusline in a live session`.
-- Unreadable row: it says `usage row unreadable - statusline format changed?`.
+- Unreadable row and no good row yet: it says `usage row unreadable - statusline format changed?`.
 
 **Footer**
 
@@ -139,7 +139,7 @@ Unit tests cover every parser and formatter:
 - The clock wrapping past midnight.
 - The bounce: positions and period (14 frames).
 - The project walk on a temp tree: projects found, their insides not.
-- The usage row: 6 fields parse; 3 fields or blanks are rejected.
+- The usage row: 6 fields parse; blanks read as missing; 3 fields or a bad `epoch` are rejected.
 - The machine settings: double- and single-quoted lines read, arrays and comments skipped, missing keys default.
 - Session rows: short rows and unparseable numbers dropped.
 - The duration and token formats.
@@ -165,5 +165,6 @@ AGENT SESSIONS fills once a session is open. AGENT USAGE fills once the statusli
 ## Uninstall
 
     cargo uninstall monitor && rm -f ~/.cargo/bin/system-tui
+    source ~/context/machine.env && rm -rf "$HOME/${PROJECT_ROOT:-code}/system-tui"
 
-Done when `command -v system-tui` finds nothing.
+Done when `command -v system-tui` finds nothing and the crate folder is gone.

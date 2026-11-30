@@ -8,7 +8,7 @@ For example:
 
     Big-Model 2·high │ ctx 27% 268k │ 5h 32% ⟳3h36m │ 7d 5% ⟳6d8h │ pace +4%
 
-No script ships: build this spec as one executable file, `statusline.py`, following `~/context/harness/guides/programming.md`. Use Python stdlib only, so there's nothing to pin. The harness must run a command for its status line.
+No script ships: build this spec as one executable file, `statusline.py`, in Python stdlib only, so there's nothing to pin. Of `~/context/harness/guides/programming.md`, follow only Stack (PROG-024) and Dependencies (PROG-026, PROG-027). It has no test file - Check below is its test. The harness must run a command for its status line.
 
 Step 6 of `~/context/harness/INSTALL.md` says where the file goes and how to wire it.
 

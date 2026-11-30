@@ -71,4 +71,4 @@ Read the whole piece once more. Done when every line adds something and nothing 
 
 **VOICE-018 - Lines that disagree**
 
-A line you can't parse, or one that disagrees with the code: make it true to the code, and flag it.
+A line you can't parse, or one that disagrees with the code: make it true to the code, and name it in your report - the code may be the one that's wrong.

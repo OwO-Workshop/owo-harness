@@ -176,7 +176,7 @@ Aliases: follow Install in `~/context/harness/tools/aliases/README.md`.
 
 Statusline, only if your harness runs a command for its status line: build `statusline.py` in your harness's global home from `~/context/harness/tools/statusline/README.md`, and `chmod +x` it. Fill its `FIELDS` map from the JSON your harness pipes in. Thin docs? Point the status line at `/bin/sh -c 'cat > ~/context/cache/statusline-sample.json'`, have the human open a session **(human)**, and read the file. If a status line is already set, replace it only when `REPLACE_STATUS_LINE` is `yes`. Wire it by its absolute path - `~` isn't expanded everywhere - rerunning as often as Input in its README asks. Delete the sample file once it's wired.
 
-System dashboard: an agent writes it from the Rust spec in `~/context/harness/tools/system-tui/README.md`. Write `SESSION_READER_PY` from the session-log format of the harness picked in step 5, or leave it empty if that harness has none. `caffeine` opens it.
+System dashboard: an agent writes it from the Rust spec in `~/context/harness/tools/system-tui/README.md`, in `~/<PROJECT_ROOT>/system-tui/` (its own git repo, never inside `~/context/harness/`). Write `SESSION_READER_PY` from the session-log format of the harness picked in step 5, or leave it empty if that harness has none. `caffeine` opens it.
 
 Macros: follow `~/context/harness/tools/macros/README.md`. The human binds the keys **(human)**.
 
@@ -228,7 +228,7 @@ For a harness, or a pinned pack:
 
 ## Uninstall
 
-Undo the install in reverse, for each harness in `~/context/harnesses.md` - it says where each piece went. Leave `~/context/`'s data (credentials, extensions, backups, audits, artifacts, `machine.env`) and the workspace folder alone unless the human asks - except `tickets/Template`, which the macros' Uninstall deletes.
+Undo the install in reverse, for each harness in `~/context/harnesses.md` - it says where each piece went. Keep all of `~/context/` and the workspace folder - except `tickets/Template`, which the macros' Uninstall deletes, and `~/<PROJECT_ROOT>/system-tui/`, which the system dashboard's Uninstall deletes. For a full clear, run the `wipe-agent-context` skill.
 
 1. Tools: follow Uninstall in the README of each tool step 6 set up, in reverse - artifact helper, macros, system dashboard, statusline, aliases.
 2. Skill packs: remove each with your harness's plugin mechanism, or delete its clone in `packs/` and its skill links. Then run any cleanup the pack's Read first in `extensions.md` names.

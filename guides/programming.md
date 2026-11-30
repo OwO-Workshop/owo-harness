@@ -2,9 +2,9 @@
 
 The patterns behind the Code rules in `~/context/harness/rules/AGENTS.md`, which also explains Rule IDs.
 
-**PROG-096 - Greenfield versus existing code**
+**PROG-096 - Existing code sets the style**
 
-This guide is for greenfield projects. Examples are Rust; on another stack every rule still applies, through that language's nearest equivalent. In an existing codebase, match its style - its paradigm, naming, layout and error handling - even where this guide says otherwise.
+This guide is written for greenfield projects. Examples are Rust; on another stack, use that language's nearest equivalent. In an existing codebase, do your best to match its style - its paradigm, naming and layout. That's a strong default, not a hard rule. Correctness and security hold in every codebase and outweigh its style: Handle every error (RULE-025), Test first (RULE-030), and here the TDD, Checks and Errors sections, money (PROG-057) and secrets (PROG-049, PROG-081, PROG-092). Old code that breaks them gets fixed, not copied - inside the ticket's reach, and the rest logged as a finding.
 
 ## TDD - test-driven development
 
@@ -30,7 +30,7 @@ A lower tier proves the parts; a higher one proves the whole and finds what the 
 
 **PROG-005 - 1. Unit**
 
-This tier proves one function or type keeps its contract, and runs every save. In memory, with a sim value at every seam.
+This tier proves one function or type keeps its contract, and runs every save. In memory, with a sim value at every seam (see Layout).
 
 **PROG-006 - 2. Integration**
 
@@ -38,11 +38,11 @@ This tier proves the real build works against the real systems around it, and ru
 
 **PROG-007 - 3. Sim**
 
-This tier proves the whole system holds up on sim adapters, through faults and recorded or generated data. Saved cases run every PR, long runs before every release. A sim adapter sits at every seam (see Layout), driven through the entry points. One seed drives every random choice and the sim clock; every run prints it, and seed plus commit replays the run exactly. Each run injects faults from the seed, runs a calm phase with faults off, then checks the invariants the design names.
+This tier proves the whole system holds up on sim adapters, through faults and recorded or generated data. Saved cases run every PR, long runs before every release - a tagged version, not every ticket deploy. A sim adapter sits at every seam, driven through the entry points. One seed drives every random choice and the sim clock; every run prints it, and seed plus commit replays the run exactly. Each run injects faults from the seed, runs a calm phase with faults off, then checks the invariants the design names.
 
 **PROG-008 - 4. Agent fuzzing**
 
-This tier, run by `/agent-fuzzing`, proves the system survives someone trying to break it, and runs before every release. An agent with CLI or program access to everything tries to break it, unscripted, through the agent entry points and the seams. A panic is a finding; a returned error isn't. Every real failure becomes a saved case in the lowest tier that reproduces it, so nothing gets found twice.
+This tier, run by `/agent-fuzzing`, proves the system survives someone trying to break it, and runs before every release (PROG-007). An agent with CLI or program access to everything tries to break it, unscripted, through the agent entry points and the seams. A panic is a finding; a returned error isn't. Every real failure becomes a saved case in the lowest tier that reproduces it, so nothing gets found twice.
 
 ### Agent entry points
 
@@ -94,11 +94,11 @@ Write assembly by hand when performance needs it - inline in Rust with `core::ar
 
 **PROG-024 - Bash and Python**
 
-Scripts are Bash or Python. Bash glues commands. Python takes over once the logic outgrows bash, standard library only. A script that needs a package becomes a Rust binary (PROG-023).
+Scripts are Bash or Python. Bash glues commands. Python takes over once the logic outgrows bash, standard library only. A greenfield CLI people run stays a Python script while it's stdlib-only, and becomes Rust (PROG-023) once it needs a package or ships to other people.
 
 **PROG-025 - Plain HTML, CSS and JS**
 
-Websites are plain HTML, CSS and JS, with no framework. The server behind them is Rust.
+Websites are plain HTML, CSS and JS, with no framework. By default there is no server - the page opens as a file in the browser. Add a server only when the site needs one, and write it in Rust.
 
 ## Dependencies - as few as possible
 
@@ -128,6 +128,10 @@ One package manager and one committed lockfile per project.
 
 ## Layout - seams
 
+**PROG-038 - What a seam is**
+
+A seam is anywhere the code reaches something it doesn't control: the network, storage, time, randomness, another unit. The code reaches it through an argument or a trait.
+
 **PROG-035 - Design the seams**
 
 We design the system: its units, the seams between them, an adapter for every outside system, and the invariants the sim checks. An agent writes the code behind them. Any unit can be swapped out without breaking the rest, and **a design is done when every seam has a sim.**
@@ -139,10 +143,6 @@ A unit - a crate, package or module - has one job. A few thousand lines at most,
 **PROG-037 - Dependencies point one way**
 
 A unit depends on the shared core only - no siblings, no cycles. Units talk across a seam (an API, a table), so pulling one out breaks no build.
-
-**PROG-038 - What a seam is**
-
-A seam is anywhere the code reaches something it doesn't control: the network, storage, time, randomness, another unit. The code reaches it through an argument or a trait.
 
 **PROG-039 - Sim ships with its seam**
 

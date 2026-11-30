@@ -2,7 +2,7 @@
 
 Small, common tools every machine gets. Each folder holds one tool and its README.
 
-Look here before you write something new. Once a pattern comes up twice, add it as a tool.
+Look here before you write something new. Once a pattern comes up twice, add it as a tool - in a working clone of this repo, as a PR, since `~/context/harness/` is pull-only (RULE-002).
 
 | Folder | What it is |
 |--------|------------|

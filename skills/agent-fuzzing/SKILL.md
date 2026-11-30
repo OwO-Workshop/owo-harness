@@ -103,14 +103,14 @@ Done when every finding has a suggested ticket, a drop reason, or an unresearche
 
 Merge suggested tickets that share a root cause - the same cause at the same `file:line`, not the same stack trace - and drop any an open issue already covers. Remove every worktree the run made.
 
-Hand the report back as an artifact (RULE-046 in `~/context/harness/rules/AGENTS.md`), in four parts:
+Add the report as a new tab in the project's audit artifact (RULE-046 in `~/context/harness/rules/AGENTS.md`), in four parts:
 
 1. **Headline:** seed, commit, tier, layout, and suggested tickets by rank.
 2. **Suggested tickets**, ranked: safety and leaks; then panics, hangs and lost data; then wrong answers and nondeterminism; then missing doors and contract breaks.
 3. **Dropped and unresearched:** one line each, with the reason or the replay.
 4. **Not checked:** the surfaces no hunter drew.
 
-Log the run in `~/context/audits/<project>.md` by Audits in `~/context/harness/rules/AGENTS.md` (RULE-022). Its headline is the report's, followed by the whole `draw.json` line - the log is the only memory between runs.
+Log the run in `~/context/audits/<project>.md` by Audits in `~/context/harness/rules/AGENTS.md` (RULE-022). Its headline is the report's, followed by the whole `draw.json` line - the log is the only memory between runs. The entry names the run's tab.
 
 Done when every missing-door ticket from step 1 and every finding from step 3 is in the report once, as a ticket, a merge, a drop or unresearched, no worktree is left, and the log entry is appended.
 
@@ -118,4 +118,4 @@ Done when every missing-door ticket from step 1 and every finding from step 3 is
 
 Wait for the human. File each suggested ticket they approve by RULE-006 in `~/context/harness/rules/AGENTS.md`. Then delete `<scratchpad>/agent-fuzzing/` (RULE-044).
 
-Done when every approved suggested ticket is filed, listed in the run's log entry, and only the log entry and the report are left on disk.
+Done when every approved suggested ticket is filed, listed in the run's log entry, and only the log entry and the run's tab in the audit artifact are left.

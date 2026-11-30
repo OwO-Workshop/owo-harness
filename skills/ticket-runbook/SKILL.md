@@ -5,9 +5,9 @@ description: "Ticket runbook: the 13 steps every ticket (a GitHub issue or a loc
 
 # Ticket runbook
 
-Every ticket runs these 13 steps in order. After each step, tick it in the Rollout checklist, advance its step label, post its log comment, and sync the project's living doc if it keeps one.
+Every ticket runs these 13 steps in order. After each step, tick it in the Rollout checklist, advance its step label, and post its log comment.
 
-**Project settings** live in the project's agent rules file, under "Ticket runbook": what deploys and how (or "no deploy"), its deploy window and freeze, shared code that needs extra care, outages confirmed as expected, and any change to step 13's human review. Write "none" for any the project lacks. If that section is missing, settle it with the user and add it before step 1 names the tier.
+**Project settings** live in the project's agent rules file, under "Ticket runbook": what deploys and how (or "no deploy"), whether merging to `main` deploys on its own ("merge deploys"), its deploy window and freeze, shared code that needs extra care, outages confirmed as expected, and any change to step 13's human review. Write "none" for any the project lacks. If that section is missing, settle it with the user and add it before step 1 names the tier.
 
 **Merge policy:** the repo's rules file carries `Merge: human` or `Merge: agent`. What each means, and how to set a missing line: Merge policy in `~/context/harness/rules/AGENTS.md`. Steps 8 and 13 branch on it.
 
@@ -25,10 +25,10 @@ Everything about the ticket lives in one place, read with `gh issue view <n> --c
 - **Log:** one dated comment per step: `YYYY-MM-DD step N: <what happened>`.
 - **Open questions:** each is its own comment starting `**Open question:**`, so anyone can answer it in a reply.
 - **Needs human:** when a step needs a human, comment `**Needs human:** <what, in plain words>`, swap `ready-for-agent` for `ready-for-human`, and stop with the step unticked. Swap back once it's handled; the next agent resumes at the step label.
-- **Research before asking a human.** Before flagging **Needs human** or posting an open question, try to answer it from the code, data, docs and earlier logs - up to three rounds, each logged on the issue. Flag a human if it's still open after three rounds, or if it's inherently human: approvals, deploys, prod writes, spend, a merge the merge policy gives a human, or a requester's intent no data shows. Otherwise, **bias to doing**: log the call with its evidence, and move on.
+- **Research before asking a human.** Before flagging **Needs human** or posting an open question, try to answer it from the code, data, docs and earlier logs - up to three rounds, each logged on the issue. Still open after three, RULE-011 wins: make the call, log it with its evidence, and move on. Flag a human only for a design decision that changes the overall system, or something inherently human: approvals, deploys, prod writes, spend, a merge the merge policy gives a human, or a requester's intent no data shows.
 - **Blocked:** use GitHub's native dependencies. Start a ticket only once every blocker is closed. To add an edge, get the blocker's database id with `gh api repos/{owner}/{repo}/issues/<blocker> --jq .id`, then link it with `gh api -X POST repos/{owner}/{repo}/issues/<n>/dependencies/blocked_by -F issue_id=<id>`.
 - **Closing:** the issue closes in step 13, under either merge policy. The PR body says `Refs #<n>`, so merging the fix leaves the ticket open through deploy and monitoring.
-- **Local files are scratch.** Every agent briefed on the ticket keeps its scripts, data, reviews and notes under `<scratchpad>/<NN-slug>/`, so parallel agents keep their files apart. Name that path in every brief; step 11 deletes it.
+- **Local files are scratch.** Every agent briefed on the ticket keeps its scripts, data, reviews and notes under `<scratchpad>/<NN-slug>/` (`<scratchpad>`: see `~/context/harness/rules/AGENTS.md`), so parallel agents keep their files apart. Name that path in every brief; step 11 deletes it.
 
 ### Step labels
 
@@ -75,7 +75,7 @@ For any ticket that changes prod, steps 8 to 10 run in full, never n/a.
 
 Read and claim the ticket. Research it: read the code, the data and the live systems, and find the root cause with evidence.
 
-Post the plan comment: the problem, the proven cause, what's still inferred, the smallest fix, the blast radius, the test plan, the release and monitoring plan, links to its open-question comments, and the tier with its reason.
+Post the plan comment: the problem, the proven cause, what's still inferred, the smallest fix, the blast radius, the test plan, the deploy and monitoring plan, links to its open-question comments, and the tier with its reason.
 
 What the next agent needs from your research notes goes in the log.
 
@@ -138,7 +138,7 @@ Done when both hold.
 
 ### 7. PR - `runbook:07-pr`
 
-Push `<prefix>/<NN-slug>` and open a PR against `main`. Write the body with `/mattpocock-skills:pr`: `Refs #<n>`, the issue, the fix, how it was tested, the blast radius, the release and monitoring plan, the tier, and any other notes.
+Push `<prefix>/<NN-slug>` and open a PR against `main`. Write the body with `/mattpocock-skills:pr`: `Refs #<n>`, the issue, the fix, how it was tested, the blast radius, the deploy and monitoring plan, the tier, and any other notes.
 
 Done when the PR is open and its body says `Refs #<n>`.
 
@@ -147,13 +147,15 @@ Done when the PR is open and its body says `Refs #<n>`.
 - **`Merge: human`:** flag **Needs human**. A human approves and merges the PR. Change requests go back to step 3.
 - **`Merge: agent`:** merge your own PR, now that step 4's reviews, step 6's tests and the PR's checks have passed.
 
+Where merge deploys, the merge is step 9's deploy: take its rollback target and baseline first, and under `Merge: agent` flag **Needs human** for my deploy yes before merging.
+
 Either way, this sign-off covers the fix alone; step 13 reviews the rest.
 
 Done when the PR is on `main`. For Operational, when the human yes is in the log. For Research, when the human's choice of follow-ups is in the log.
 
 ### 9. Deploy - `runbook:09-deploy`
 
-Deploy under golden rules 4 to 7. Get my yes first: under `Merge: human` the step 8 merge is it; under `Merge: agent`, flag **Needs human** and wait. Then rollback target and baseline first, alone, inside the window.
+Deploy under golden rules 4 to 7. Get my yes first: under `Merge: human` the step 8 merge is it; under `Merge: agent`, flag **Needs human** and wait, unless step 8 already got it. Then rollback target and baseline first, alone, inside the window.
 
 Done when the deploy finished.
 
@@ -194,12 +196,12 @@ Every ticket ships under these rules. Exceptions need my say-so.
 
 2. **Smallest possible fix.** The step 4 smallest-fix review holds every diff to it.
 
-3. **Prove it breaks nothing.** Before release, check the blast radius: grep every caller of each function you touched, run the tests and linter for every crate or package you touched, and write down what else could change (other services, integrations, stored rows) and why it won't. Shared code named in the project settings gets extra care.
+3. **Prove it breaks nothing.** Before deploy, check the blast radius: grep every caller of each function you touched, run the tests and linter for every crate or package you touched, and write down what else could change (other services, integrations, stored rows) and why it won't. Shared code named in the project settings gets extra care.
 
-4. **Release one at a time.** One ticket per deploy. Start the next deploy only once the last is verified healthy.
+4. **Deploy one at a time.** One ticket per deploy. Start the next deploy only once the last is verified healthy.
 
 5. **Deploy inside the window.** Prod deploys run inside the project's deploy window, clear of its freeze, and never late on a Friday.
 
-6. **Monitor after every release.** A finished deploy isn't healthy yet. Before deploying, note the rollback target (the previous release) and snapshot a baseline: what's running, how well it performs, and what it depends on. After, watch the logs and the ticket's own check until it's verified. Every system runs as well as before, or better. Anything below baseline or down blocks step 10 until it's restored (restart, rollback or fix). Old problems count too - only the outages the project settings list as confirmed expected are exempt.
+6. **Monitor after every deploy.** A finished deploy isn't healthy yet. Before deploying, note the rollback target (the previous deploy) and snapshot a baseline: what's running, how well it performs, and what it depends on. After, watch the logs and the ticket's own check until it's verified. Every system runs as well as before, or better. Anything below baseline or down blocks step 10 until it's restored (restart, rollback or fix). Old problems count too - only the outages the project settings list as confirmed expected are exempt.
 
 7. **Prod writes are human-approved.** DB writes, prod config, deploys and prod one-off jobs need my yes. Dry-run them first wherever the system allows (`BEGIN … ROLLBACK`, `--dry-run`, staging).

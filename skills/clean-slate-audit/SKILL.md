@@ -42,7 +42,7 @@ Done when every open item has a scratch row with those fields.
 
 ## 2. Bucket
 
-Put every item in exactly one bucket, with the evidence that puts it there. Read the code and `git log` on `main` before calling anything fixed or stale.
+Put every item in exactly one bucket, with the evidence that puts it there. An item that fits two takes the one that comes first in step 3's Order. Read the code and `git log` on `main` before calling anything fixed or stale.
 
 **Issues:**
 
@@ -62,15 +62,15 @@ Done when every item from step 1 has one bucket and linkable evidence.
 
 ## 3. Report
 
-Hand the report back as an artifact (RULE-046), in three parts:
+Add the report as a new tab in the project's audit artifact (RULE-046), in three parts:
 
 1. **Distance:** open issues, open PRs, and the oldest item and its age.
 2. **Items:** one line each - `#N <title> - <bucket> - <evidence>`.
-3. **Order:** the sequence that shrinks the count fastest, noting what unblocks what. It runs: closes, merge-intos, stale PRs and needs-human calls (one human yes or answer each); then PRs ready for review; then finishes and PRs that need changes; then implements, smallest tier first.
+3. **Order:** the sequence that shrinks the count fastest, noting what unblocks what. It runs: closes, merge-intos, stale PRs and needs-human calls (one human yes or answer each); then PRs ready for review; then finishes and PRs that need changes; then implements - Small, then Standard, then Operational and Research.
 
-Then log the run (RULE-022, RULE-046): append a dated entry to `~/context/audits/<project>.md`. The headline is the distance.
+Then log the run (RULE-022, RULE-046): append a dated entry to the project's log in `~/context/audits/` (named per RULE-020). The headline is the distance. The entry names the run's tab.
 
-Done when the report's item count matches step 1's, each item has a place in the order, and the log entry is appended.
+Done when the report's item count matches step 1's, each item has a place in the order, the run's tab is in the project's audit artifact, and the log entry is appended.
 
 ## 4. Act on a yes
 

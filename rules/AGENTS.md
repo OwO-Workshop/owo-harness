@@ -78,7 +78,7 @@ Each repo's rules file carries one line, set at Setup: `Merge: agent` or `Merge:
 
 **RULE-015 - Merge: human**
 
-`Merge: human` - more than one contributor. The agent opens the PR; a human merges.
+`Merge: human` - more than one contributor. You still own your branch (RULE-033): commit, push, rewrite and open the PR. Only the merge into `main` is a human's.
 
 **RULE-016 - Branch protection wins**
 
@@ -103,7 +103,7 @@ A **clean slate** is a repo with no open PRs and no open issues. Work toward it 
 
 **RULE-020 - One log per project**
 
-`~/context/audits/` holds one markdown log per project - one per ticketing system (a GitHub repo, or a project with its own local tracker).
+`~/context/audits/` holds one markdown log per project - one per ticketing system. Name it `<owner>-<repo>.md` for a GitHub repo, or `<folder>.md` after the folder of a project with its own local tracker, so every agent finds the same log.
 
 **RULE-021 - Daily audit**
 
@@ -113,9 +113,9 @@ Audit only the project you're working in. At the start of the day's first sessio
 
 Log every run, daily or manual. Append an entry to that project's log: the date, the audit, daily or manual, the headline (distance to a clean slate, top findings) and what I chose to act on.
 
-**RULE-046 - Audit report is an artifact**
+**RULE-046 - One audit artifact per project**
 
-Every audit's report is an artifact (RULE-045): the findings and suggestions, each with its evidence, so I have one thing to open, review and answer on. The log entry carries its link or path.
+Each project has one audit artifact (RULE-045), and every audit run adds its report as a new tab - never a new artifact per run. It lives with the project's log (RULE-020): the log names its link or path once, at the top. If the log names none, create the artifact and write its link there before adding your tab, so a second agent finds it. A tab, titled with the date and the audit, holds the run's findings and suggestions, each with its evidence. The run's log entry (RULE-022) names its tab.
 
 **RULE-023 - Findings are suggestions**
 
@@ -123,17 +123,21 @@ Findings are suggestions. I pick which become tickets. The code stays as it is u
 
 ## Code
 
+**RULE-025 - Handle every error**
+
+Handle every error, in tests too: propagate it with context, or log it and recover on purpose. Never swallow one or crash on one. `unwrap()`, `expect()` and bare `except:` stay out of the code. An impossible state - one only a bug in our own code can reach - gets an assert (PROG-068). Outside input gets an error, never a panic.
+
+**RULE-030 - Test first**
+
+Test first, always (TDD).
+
 **RULE-048 - Existing code sets the style**
 
-These Code rules are for greenfield projects. In an existing codebase, match its style (PROG-096 in `~/context/harness/guides/programming.md`).
+In an existing codebase, do your best to match its style - paradigm, naming, layout. That's a strong default, not a hard rule. RULE-025 and RULE-030 hold everywhere and outweigh it: old code that breaks them gets fixed, not copied (PROG-096 in `~/context/harness/guides/programming.md`).
 
 **RULE-024 - Functional first**
 
 Functional first: pure functions and immutable data, `map`/`filter`/`fold` over mutating loops. Side effects (I/O, network, DB writes) live at the edges.
-
-**RULE-025 - Handle every error**
-
-Handle every error, in tests too: propagate it with context, or log it and recover on purpose. Never swallow one or crash on one. `unwrap()`, `expect()` and bare `except:` stay out of the code. An impossible state - one only a bug in our own code can reach - gets an assert (PROG-068). Outside input gets an error, never a panic.
 
 **RULE-027 - Shared logic, one function**
 
@@ -146,10 +150,6 @@ Write plain functions a reader can follow, in place of macros, metaprogramming o
 **RULE-029 - Long, plain names**
 
 Use long, plain names: `pending_withdrawal_amount` over `pwa`. Standard short forms are fine: `rpc`, `id`, `url`, `db`, and `i`/`j`/`k`.
-
-**RULE-030 - Test first**
-
-Test first, always (TDD).
 
 ## Git
 
@@ -195,7 +195,7 @@ A report that says done, fixed, works or passes cites its evidence: the command 
 
 **RULE-043 - Written as me**
 
-Anything written as me: my voice, formatted for the medium.
+Anything written as me: my voice, per the voice guide (`~/context/harness/guides/voice.md`), formatted for the medium.
 
 **RULE-045 - Artifact**
 
@@ -218,3 +218,5 @@ Give me every command on one line where you can. Anything longer goes in a file:
 **RULE-044 - Clean up after**
 
 When a task or workspace is done, delete what it left behind: worktrees, scratch files, dead-end notes. Ask only when a deletion isn't clearly safe.
+
+`<scratchpad>` in a skill is your harness's session scratch folder, or `$TMPDIR/<repo>` where it has none.

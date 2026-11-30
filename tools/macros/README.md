@@ -53,7 +53,7 @@ Remove each key binding, then `source ~/context/machine.env && rm -rf "$WORKSPAC
 
 ## A new macro
 
-Copy the pattern of `new-chat.sh`:
+Make it in a working clone of this repo, as a PR - `~/context/harness/` is pull-only (RULE-002). Copy the pattern of `new-chat.sh`:
 
 1. Put the values a person may change as variables at the top of the header.
 2. `source "$(dirname "$0")/macro-helpers.sh"`, then `reopen_in_terminal_unless_interactive "$0"` before the first question.

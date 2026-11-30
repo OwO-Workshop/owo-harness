@@ -16,7 +16,7 @@ A **personal extension** is your own skill, workflow, hook, rule, voice sample o
 
 **EXT-028 - Suggested extension**
 
-A **suggested extension** is an app worth having beside the harness. `~/context/harness/suggested-extensions/README.md` lists them. Nothing installs them and no rule needs them.
+A **suggested extension** is an app worth having beside the harness. `~/context/harness/extensions/suggested/README.md` lists them, in this clone, not your `~/context/extensions/`. Nothing installs them and no rule needs them.
 
 ## Your extensions
 
@@ -57,7 +57,7 @@ Add it to `rules.md` as a direct instruction, then redo the rules copy by Updati
 
 **EXT-015 - Vet copied code**
 
-A skill or hook copied from someone else is outside code: vet it by the supply-chain rules first.
+A skill or hook copied from someone else is outside code: vet it by the supply-chain rules first. It has no pack entry, so its row in `~/context/extensions/README.md` is its entry: the source URL and the commit you copied it at.
 
 ## Supply-chain rules
 
@@ -73,7 +73,7 @@ Read the installer, the plugin manifest, and every hook or MCP server it starts.
 
 **EXT-018 - One source**
 
-Install from the official repo or registry the entry names.
+Install or copy from the official repo or registry the entry names.
 
 **EXT-019 - Pin by default**
 

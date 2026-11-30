@@ -6,6 +6,8 @@ Each row says where a credential lives. It stays there, and a scoped script in `
 
 - **Where:** the secret's name in its secret store, or a file path.
 - **Real access:** what the credential can actually do, checked by reading its grants or scopes.
+- **Access:** the login's level on the box - read-only user, sudo or root.
+- **Exposure:** who can reach the box - public internet, VPN or private subnet.
 
 ## Boxes
 

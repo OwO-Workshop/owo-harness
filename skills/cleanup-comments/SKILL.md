@@ -14,7 +14,7 @@ Step 3 owns docstrings. A comment a tool reads (a shebang, lint directive or lic
 - **Tautology**: repeats what the code shows. Delete it.
 - **Stale**: off the Keep list, and describes code that has changed. Delete it.
 - **Excuse**: lets a hack slide, so it spreads. Delete it and report the hack as a finding, in the ticket's log if any. An issue opens only on my go-ahead.
-- **Decision record**: an important, non-obvious decision. Move it into an ADR (`/mattpocock-skills:domain-modeling`).
+- **Decision record**: an important, non-obvious decision - move it into an ADR (`/mattpocock-skills:domain-modeling`). Or a true, non-obvious reason that sits on no check - move it into the item's docstring.
 - **Keep**: on the Keep list below. Make it true to the code.
 
 **The Keep list:**
@@ -38,7 +38,7 @@ Done when the rule covers the scope and passes at the ceiling.
 
 ## 3. Docstrings
 
-In the scope, every struct, enum, trait and function needs a docstring, methods and private items included, plus every field, variant and constant. With no docstring syntax, the comment block above the item is one.
+In the scope, every struct, enum, trait and function needs a docstring, methods and private items included, plus every field, variant and constant. With no docstring syntax, the comment block above the item is one. Skip a function whose name is its whole contract - its docstring could only restate the name.
 
 A docstring states the item's **contract**: what it does or holds, what it takes and returns, what it changes beyond its return value, when it fails and with what error, and any invariant it keeps.
 
