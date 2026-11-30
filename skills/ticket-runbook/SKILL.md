@@ -9,7 +9,7 @@ Every ticket runs these 13 steps in order. After each step, tick it in the Rollo
 
 **Project settings** live in the project's agent rules file, under "Ticket runbook": what deploys and how (or "no deploy"), whether merging to `main` deploys on its own ("merge deploys"), its deploy window and freeze, shared code that needs extra care, outages confirmed as expected, and any change to step 13's human review. Write "none" for any the project lacks. If that section is missing, settle it with the user and add it before step 1 names the tier.
 
-**Merge policy:** the repo's rules file carries `Merge: human` or `Merge: agent`. What each means, and how to set a missing line: Merge policy in `~/context/harness/rules/AGENTS.md`. Steps 8 and 13 branch on it.
+**Merging into `main`** needs a human's yes unless it's permitted: RULE-013 in `~/context/harness/rules/AGENTS.md`. Steps 8 and 13 branch on it.
 
 **Branches** are `<prefix>/<NN-slug>`. `<prefix>` is your `<handle>` (RULE-033 in `~/context/harness/rules/AGENTS.md`) and `<NN>` is the issue number.
 
@@ -25,9 +25,9 @@ Everything about the ticket lives in one place, read with `gh issue view <n> --c
 - **Log:** one dated comment per step: `YYYY-MM-DD step N: <what happened>`.
 - **Open questions:** each is its own comment starting `**Open question:**`, so anyone can answer it in a reply.
 - **Needs human:** when a step needs a human, comment `**Needs human:** <what, in plain words>`, swap `ready-for-agent` for `ready-for-human`, and stop with the step unticked. Swap back once it's handled; the next agent resumes at the step label.
-- **Research before asking a human.** Before flagging **Needs human** or posting an open question, try to answer it from the code, data, docs and earlier logs - up to three rounds, each logged on the issue. Still open after three, RULE-011 wins: make the call, log it with its evidence, and move on. Flag a human only for a design decision that changes the overall system, or something inherently human: approvals, deploys, prod writes, spend, a merge the merge policy gives a human, or a requester's intent no data shows.
+- **Research before asking a human.** Before flagging **Needs human** or posting an open question, try to answer it from the code, data, docs and earlier logs - up to three rounds, each logged on the issue. Still open after three, RULE-011 wins: make the call, log it with its evidence, and move on. Flag a human only for a design decision that changes the overall system, or something inherently human: approvals, deploys, prod writes, spend, a merge into `main` that isn't permitted, or a requester's intent no data shows.
 - **Blocked:** use GitHub's native dependencies. Start a ticket only once every blocker is closed. To add an edge, get the blocker's database id with `gh api repos/{owner}/{repo}/issues/<blocker> --jq .id`, then link it with `gh api -X POST repos/{owner}/{repo}/issues/<n>/dependencies/blocked_by -F issue_id=<id>`.
-- **Closing:** the issue closes in step 13, under either merge policy. The PR body says `Refs #<n>`, so merging the fix leaves the ticket open through deploy and monitoring.
+- **Closing:** the issue closes in step 13. The PR body says `Refs #<n>`, so merging the fix leaves the ticket open through deploy and monitoring.
 - **Local files are scratch.** Every agent briefed on the ticket keeps its scripts, data, reviews and notes under `<scratchpad>/<NN-slug>/` (`<scratchpad>`: see `~/context/harness/rules/AGENTS.md`), so parallel agents keep their files apart. Name that path in every brief; step 11 deletes it.
 
 ### Step labels
@@ -144,10 +144,10 @@ Done when the PR is open and its body says `Refs #<n>`.
 
 ### 8. Sign-off and merge - `runbook:08-sign-off`
 
-- **`Merge: human`:** flag **Needs human**. A human approves and merges the PR. Change requests go back to step 3.
-- **`Merge: agent`:** merge your own PR, now that step 4's reviews, step 6's tests and the PR's checks have passed.
+- **Merge not permitted:** flag **Needs human** to ask for the merge, and merge on the yes. Change requests go back to step 3.
+- **Merge permitted:** merge your own PR once step 4's reviews, step 6's tests and the PR's checks have passed.
 
-Where merge deploys, the merge is step 9's deploy: take its rollback target and baseline first, and under `Merge: agent` flag **Needs human** for my deploy yes before merging.
+Where merge deploys, the merge is step 9's deploy: take its rollback target and baseline first, and get my deploy yes before merging.
 
 Either way, this sign-off covers the fix alone; step 13 reviews the rest.
 
@@ -155,7 +155,7 @@ Done when the PR is on `main`. For Operational, when the human yes is in the log
 
 ### 9. Deploy - `runbook:09-deploy`
 
-Deploy under golden rules 4 to 7. Get my yes first: under `Merge: human` the step 8 merge is it; under `Merge: agent`, flag **Needs human** and wait, unless step 8 already got it. Then rollback target and baseline first, alone, inside the window.
+Deploy under golden rules 4 to 7. Get my yes first: a yes at step 8 counts; without one, flag **Needs human** and wait. Then rollback target and baseline first, alone, inside the window.
 
 Done when the deploy finished.
 
@@ -183,10 +183,10 @@ Done when the log links that PR, or says the scope needed no change.
 
 A human reviews everything the ticket left behind: any comment-cleanup PR, the issue's log and plan, and a clean disk.
 
-- **`Merge: human`:** unless the project settings say otherwise, flag **Needs human** for that review. The human merges any comment-cleanup PR, and fixes anything else in their own PR or a new ticket. Then close the issue with `gh issue close <n>` and remove the step label.
-- **`Merge: agent`:** merge any comment-cleanup PR once the repo's checks pass, close the issue with `gh issue close <n>`, remove the step label, then flag **Needs human**. The human reviews the landed code after, and anything they find becomes a new ticket. `ready-for-human` on the closed issue marks the review still owed.
+- **Merge not permitted:** unless the project settings say otherwise, flag **Needs human** for that review and to ask for the merge of any comment-cleanup PR. Merge it on the yes; the human fixes anything else in their own PR or a new ticket. Then close the issue with `gh issue close <n>` and remove the step label.
+- **Merge permitted:** merge any comment-cleanup PR once the repo's checks pass, close the issue with `gh issue close <n>`, remove the step label, then flag **Needs human**. The human reviews the landed code after, and anything they find becomes a new ticket. `ready-for-human` on the closed issue marks the review still owed.
 
-Done when any comment-cleanup PR is merged or closed, the issue is closed with no step label, and the human's review is in the log (`Merge: human`) or flagged as owed (`Merge: agent`).
+Done when any comment-cleanup PR is merged or closed, the issue is closed with no step label, and the human's review is in the log, or flagged as owed when merging is permitted.
 
 ## Golden rules for code
 

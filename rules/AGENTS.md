@@ -40,7 +40,7 @@ Only I can call these pack skills: `grill-with-docs`, `wayfinder`, `to-tickets`,
 
 **RULE-004 - 0. Setup**
 
-Once per repo, by step 8 (Each repo) of `~/context/harness/INSTALL.md`. Done when the repo has a tracker, on GitHub or local markdown, and a `Merge:` line.
+Once per repo, by step 8 (Each repo) of `~/context/harness/INSTALL.md`. Done when the repo has a tracker, on GitHub or local markdown.
 
 **RULE-005 - 1. Plan**
 
@@ -64,33 +64,11 @@ Humans shape tickets; agents finish them. The human agrees on what each ticket i
 
 **RULE-011 - Bias to doing**
 
-Code is cheap. When unsure, make the call, log it, and keep going. An unsure call stops a ticket for a human only when it's a design decision that changes the overall system. The human gates still hold: the Merge policy, RULE-037, and the Needs human list in `/ticket-runbook`.
+Code is cheap. When unsure, make the call, log it, and keep going. An unsure call stops a ticket for a human only when it's a design decision that changes the overall system. The human gates still hold: RULE-013, RULE-037, and the Needs human list in `/ticket-runbook`.
 
 **RULE-012 - Push back**
 
 When my plan, claim or ask looks wrong, say so with the reason before you act. Report a finding at full strength - agreeing to please is a wrong answer.
-
-### Merge policy
-
-**RULE-013 - Merge line**
-
-Each repo's rules file carries one line, set at Setup: `Merge: agent` or `Merge: human`.
-
-**RULE-014 - Merge: agent**
-
-`Merge: agent` - a repo with one contributor, such as a personal project. The agent merges its own PR into `main` once reviews pass. A merge can be reverted.
-
-**RULE-015 - Merge: human**
-
-`Merge: human` - more than one contributor. You still own your branch (RULE-033): commit, push, rewrite and open the PR. Only the merge into `main` is a human's.
-
-**RULE-016 - Branch protection wins**
-
-The host's branch protection outranks the line. Read it at Setup and follow it.
-
-**RULE-017 - Missing line**
-
-If the line is missing, count the contributors, pick by RULE-014 and RULE-015, and write the line. A contributor is a distinct GitHub account that isn't an agent.
 
 ### Clean slate
 
@@ -159,7 +137,7 @@ Use long, plain names: `pending_withdrawal_amount` over `pwa`. Standard short fo
 
 **RULE-033 - Your branches**
 
-Your branches are `<handle>/<feature-or-bug>`, where `<handle>` is `BRANCH_HANDLE` in `~/context/machine.env`. Commit, push and open PRs on them.
+Your branches are `<handle>/<feature-or-bug>`, where `<handle>` is `BRANCH_HANDLE` in `~/context/machine.env`. They're yours: commit, push, rewrite and open PRs on them with no ask.
 
 **RULE-034 - One agent per worktree**
 
@@ -167,7 +145,11 @@ One agent per worktree. Each agent's brief names the other agents in the same re
 
 **RULE-035 - Other branches are read-only**
 
-Every other branch, `main` most of all, is read and pull only. The one write to `main` is a PR merge, and the Merge policy says who makes it.
+Every other branch, `main` most of all, is read and pull only. The one write to `main` is a PR merge (RULE-013).
+
+**RULE-013 - Ask before merging into main**
+
+Ask me before you merge a PR into `main`, unless I say in this session that you may, or the repo's rules file has a line like "Agents may merge into `main` without asking."
 
 ## Secrets and outside systems
 

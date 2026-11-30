@@ -193,9 +193,7 @@ Check: every table in both credentials files has a row, or a `?` listed under Le
 
 Nothing runs here at install - it goes under Left for you. Before a repo's first ticket, the human types `/mattpocock-skills:setup-matt-pocock-skills` in a session in it, spelled the way their harness calls a skill **(human)** - it's user-invoked, by RULE-051 in `rules/AGENTS.md`. It sets up the repo's tracker and labels - step 0 of the Workflow in `rules/AGENTS.md`.
 
-Then write the repo's `Merge:` line into its rules file, by Merge policy in `~/context/harness/rules/AGENTS.md`.
-
-Check: the repo has `docs/agents/`, and `grep -n '^Merge:' <repo rules file>` prints one line.
+Check: the repo has `docs/agents/`.
 
 ## Updating
 

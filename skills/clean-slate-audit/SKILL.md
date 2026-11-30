@@ -76,6 +76,6 @@ Done when the report's item count matches step 1's, each item has a place in the
 
 As a subagent, stop after step 3 - the driver runs this step. Wait for the human, then do exactly what they approve for each item - close, comment, label, or hand to `/ticket-runbook`.
 
-Who merges a PR follows the Merge policy. Opening a new issue needs its own yes. Then delete the scratch folder (RULE-044).
+Merging a PR into `main` follows RULE-013. Opening a new issue needs its own yes. Then delete the scratch folder (RULE-044).
 
 Done when every approved action is taken, reported back one line each, and listed in the run's log entry.
