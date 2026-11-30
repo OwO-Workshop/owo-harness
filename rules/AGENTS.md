@@ -137,7 +137,7 @@ Use long, plain names: `pending_withdrawal_amount` over `pwa`. Standard short fo
 
 **RULE-033 - Your branches**
 
-Your branches are `<handle>/<feature-or-bug>`, where `<handle>` is `BRANCH_HANDLE` in `~/context/machine.env`. They're yours: commit, push, rewrite and open PRs on them with no ask.
+Your branches are `<handle>/<feature-or-bug>`, where `<handle>` is `BRANCH_HANDLE` in `~/context/machine.env`. You have full autonomy over them: commit, push, rewrite, delete and open PRs with no ask.
 
 **RULE-034 - One agent per worktree**
 
