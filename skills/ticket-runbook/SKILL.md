@@ -65,7 +65,7 @@ Where a cell differs from the step, the cell replaces that part of the step and 
 | 10 Monitor | as written | as written | also verify the intended effect: rows, state, config live | n/a |
 | 11 Teardown | as written | as written | teardown also deletes the one-off scripts | the findings comment stands in for "it's live" |
 | 12 Comment cleanup | as written | as written | n/a, unless a script got committed | n/a |
-| 13 Human review | as written | as written | as written | no review - step 8's read of the findings is it. Close the issue and remove the step label |
+| 13 Human review | as written | as written | as written | no review - step 8's read of the findings is it. Close the issue with step 13's script |
 
 For any ticket that changes prod, steps 8 to 10 run in full, never n/a.
 
@@ -132,7 +132,7 @@ On the final diff, prove both:
 - **It fixes the issue.** The regression test passes, and fails with the fix reverted, which proves it tests the bug. Where possible, also check against real prod data or a real fixture.
 - **It breaks nothing else.** The repo's documented checks (named in its CI config or agent rules file: the full test suite and the linter) pass for every crate or package touched, and golden rule 3's blast-radius check is written up in the log.
 
-If either fails, go back to step 3 and log it as `step 6: back to step 3, round <n>`. After the third round, flag **Needs human** with the three failures. When the tier skips this step, step 3's runs stand in, and step 4's blast-radius review is the log's write-up.
+If either fails, go back to step 3 and log it as `step 6: back to step 3, round <n>`. After the third round, flag **Needs human** with the three failures. When a human swaps the ticket back to `ready-for-agent`, log `step 6: rounds reset` and count rounds from that line. When the tier skips this step, step 3's runs stand in, and step 4's blast-radius review is the log's write-up.
 
 Done when both hold.
 
@@ -182,7 +182,7 @@ Done when the log links that PR, or says the scope needed no change.
 
 A human reviews everything the ticket left behind: any comment-cleanup PR, the issue's log and plan, and a clean disk.
 
-Merge any comment-cleanup PR by RULE-013 once the repo's checks pass. Close the issue with `gh issue close <n>` and remove the step label. Then, unless the project settings say otherwise, flag **Needs human** for the review: `ready-for-human` on the closed issue marks it still owed, and anything the human finds becomes a new ticket.
+Merge any comment-cleanup PR by RULE-013 once the repo's checks pass. Close the issue with `~/context/harness/tools/ticket-close/ticket-close.sh <n>`, never by hand: it refuses while a step from 1 to 12 is unticked or ticked with no log comment, and it removes the step label. Finish what it lists, then run it again. Then, unless the project settings say otherwise, flag **Needs human** for the review: `ready-for-human` on the closed issue marks it still owed, and anything the human finds becomes a new ticket.
 
 Done when any comment-cleanup PR is merged or closed, the issue is closed with no step label, and the human's review is in the log or flagged as owed.
 
