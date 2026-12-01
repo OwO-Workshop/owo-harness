@@ -25,7 +25,7 @@ Everything about the ticket lives in one place, read with `gh issue view <n> --c
 - **Log:** one dated comment per step: `YYYY-MM-DD step N: <what happened>`.
 - **Open questions:** each is its own comment starting `**Open question:**`, so anyone can answer it in a reply.
 - **Needs human:** when a step needs a human, comment `**Needs human:** <what, in plain words>`, swap `ready-for-agent` for `ready-for-human`, and stop with the step unticked. Swap back once it's handled; the next agent resumes at the step label.
-- **Research before asking a human.** Before flagging **Needs human** or posting an open question, try to answer it from the code, data, docs and earlier logs - up to three rounds, each logged on the issue. Still open after three, RULE-011 wins: make the call, log it with its evidence, and move on. Flag a human only for a design decision that changes the overall system, or something inherently human: approvals, deploys, prod writes, spend, a merge into `main` that isn't permitted, or a requester's intent no data shows.
+- **Research before asking a human.** Before flagging **Needs human** or posting an open question, try to answer it from the code, data, docs and earlier logs - up to three rounds, each logged on the issue. Still open after three, RULE-011 wins: make the call, log it with its evidence, and move on. Flag a human only for a design decision that changes the overall system, or something inherently human: approvals, deploys, prod writes, spend, a merge into `main` that isn't permitted, a requester's intent no data shows, or a fix still failing step 6 after three rounds.
 - **Blocked:** use GitHub's native dependencies. Start a ticket only once every blocker is closed. To add an edge, get the blocker's database id with `gh api repos/{owner}/{repo}/issues/<blocker> --jq .id`, then link it with `gh api -X POST repos/{owner}/{repo}/issues/<n>/dependencies/blocked_by -F issue_id=<id>`.
 - **Closing:** the issue closes in step 13. The PR body says `Refs #<n>`, so merging the fix leaves the ticket open through deploy and monitoring.
 - **Local files are scratch.** Every agent briefed on the ticket keeps its scripts, data, reviews and notes under `<scratchpad>/<NN-slug>/` (`<scratchpad>`: see `~/context/harness/rules/AGENTS.md`), so parallel agents keep their files apart. Name that path in every brief; step 11 deletes it.
@@ -132,7 +132,7 @@ On the final diff, prove both:
 - **It fixes the issue.** The regression test passes, and fails with the fix reverted, which proves it tests the bug. Where possible, also check against real prod data or a real fixture.
 - **It breaks nothing else.** The repo's documented checks (named in its CI config or agent rules file: the full test suite and the linter) pass for every crate or package touched, and golden rule 3's blast-radius check is written up in the log.
 
-If either fails, go back to step 3. When the tier skips this step, step 3's runs stand in, and step 4's blast-radius review is the log's write-up.
+If either fails, go back to step 3 and log it as `step 6: back to step 3, round <n>`. After the third round, flag **Needs human** with the three failures. When the tier skips this step, step 3's runs stand in, and step 4's blast-radius review is the log's write-up.
 
 Done when both hold.
 

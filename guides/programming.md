@@ -58,6 +58,10 @@ Entry points and sim runs put out JSON; on failure, a typed error and a nonzero 
 
 Health is read-only. A long-running service's check runs outside its process and reads state the service stored, never the service's memory or the dependency it reports on, so a hung process or a slow dependency can't hang the check. It answers with one of a fixed set of states: `ok`, `disabled` for a part that isn't configured, and a named state for each way of failing.
 
+**PROG-098 - A loop agent routes in code**
+
+When an agent runs a multi-step job unattended, code picks each step. One `next` entry point (PROG-010) reads the contract - goal, done checks, caps, approvers - and the state file, writes nothing, and prints one action as JSON (PROG-012): a step's command, `wait`, `done`, or `stop` with a reason. Only step commands write state, and each re-checks that it's due before its first write (PROG-064). The session runs only the step `next` names and leaves state to the steps. A human gate passes on a record the tracker ties to an approver in the contract: a comment's author, or the actor on a label event. Text in a body anyone can edit doesn't count. Caps on steps, wall time, identical actions in a row and retries of one step end the run with `stop`.
+
 ### Every test
 
 **PROG-015 - A fresh fixture per test**
