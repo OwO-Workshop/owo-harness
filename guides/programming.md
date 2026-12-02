@@ -148,6 +148,10 @@ A unit - a crate, package or module - has one job. A few thousand lines at most,
 
 A unit depends on the shared core only - no siblings, no cycles. Units talk across a seam (an API, a table), so pulling one out breaks no build.
 
+**PROG-099 - The critical path is one unit**
+
+The critical path is code that must never break: anything that moves money, handles sensitive data (keys, credentials, personal data), or enforces a hard limit - the checks and the math that decide what happens before an effect leaves the system. It is one unit (PROG-036) of pure functions behind one entry point. The caller does the I/O, reads the clock and logs (RULE-024). A test in the unit holds it there: it fails on a dependency outside a short allowlist and on any I/O, clock or logging call. Isolation without that test erodes. In existing code, the move to one unit is its own ticket; until then, log it as a finding (PROG-096).
+
 **PROG-039 - Sim ships with its seam**
 
 The sim lands in the same PR as its seam. Take the smallest seam that works: a value (`now_ms: u64`), then a closure, then a trait. A value's sim is just the value a test passes in.

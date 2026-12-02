@@ -7,7 +7,7 @@ description: "Ticket runbook: the 13 steps every ticket (a GitHub issue or a loc
 
 Every ticket runs these 13 steps in order. After each step, tick it in the Rollout checklist, advance its step label, and post its log comment.
 
-**Project settings** live in the project's agent rules file, under "Ticket runbook": what deploys and how (or "no deploy"), whether merging to `main` deploys on its own ("merge deploys"), its deploy window and freeze, shared code that needs extra care, outages confirmed as expected, and any change to step 13's human review. Write "none" for any the project lacks. If that section is missing, settle it with the user and add it before step 1 names the tier.
+**Project settings** live in the project's agent rules file, under "Ticket runbook": what deploys and how (or "no deploy"), whether merging to `main` deploys on its own ("merge deploys"), its deploy window and freeze, shared code that needs extra care and the critical path (PROG-099 in `~/context/harness/guides/programming.md`), outages confirmed as expected, and any change to step 13's human review. Write "none" for any the project lacks. If that section is missing, settle it with the user and add it before step 1 names the tier.
 
 **Merging into `main`** follows RULE-013 in `~/context/harness/rules/AGENTS.md`: ask first, unless it's permitted.
 
@@ -194,7 +194,7 @@ Every ticket ships under these rules. Exceptions need my say-so.
 
 2. **Smallest possible fix.** The step 4 smallest-fix review holds every diff to it.
 
-3. **Prove it breaks nothing.** Before deploy, check the blast radius: grep every caller of each function you touched, run the tests and linter for every crate or package you touched, and write down what else could change (other services, integrations, stored rows) and why it won't. Shared code named in the project settings gets extra care.
+3. **Prove it breaks nothing.** Before deploy, check the blast radius: grep every caller of each function you touched, run the tests and linter for every crate or package you touched, and write down what else could change (other services, integrations, stored rows) and why it won't. Shared code and the critical path named in the project settings get extra care: the PR title starts with `[critical]`, and I read its diff before the step 8 yes.
 
 4. **Deploy one at a time.** One ticket per deploy. Start the next deploy only once the last is verified healthy.
 
