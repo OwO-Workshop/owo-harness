@@ -25,7 +25,7 @@ Only `harness/` is this repo. The rest belongs to this machine and stays out of 
 
 ## What you show the human
 
-Every message you send the human during the install opens with the sticky install checklist, then holds the cards for the moment: the install card, a step report, a failure, or the final summary. The templates and their rules are in `tools/install-wizard/screens.md` - read it from `/tmp/harness-install/tools/install-wizard/screens.md` right after step 0's clone.
+Every message you send the human during the install opens with the sticky install checklist, then holds the cards for the moment: the install card, a step report, a failure, or the final summary. The templates and their rules are in `tools/install-wizard/screens.md` - read it from `/tmp/harness-install/tools/install-wizard/screens.md` right after step 0's clone. Where `cargo` is installed, show them in the browser control panel instead: follow `/tmp/harness-install/skills/control-panel/SKILL.md` with entry point `install`, and its page stands in for the cards.
 
 ## 0. Clone, ask, and optionally wipe
 
@@ -174,7 +174,9 @@ Macros: follow `~/context/harness/tools/macros/README.md`. Binding the keys goes
 
 Artifact helper: nothing to build - the script ships in `~/context/harness/tools/artifact/`, and the `artifact` alias came with the aliases.
 
-Check: a new shell has `artifact`, `caffeine` opens the dashboard, the statusline, if wired, shows in a new session, `~/context/cache/usage.txt` holds a row once a session with plan limits has run, and `bash ~/context/harness/tools/artifact/test.sh` ends with `all checks passed`.
+Control panel: `cargo install --path ~/context/harness/tools/control-panel`. The human opens it by typing `/control-panel`.
+
+Check: a new shell has `artifact`, `caffeine` opens the dashboard, the statusline, if wired, shows in a new session, `~/context/cache/usage.txt` holds a row once a session with plan limits has run, `bash ~/context/harness/tools/artifact/test.sh` ends with `all checks passed`, and `control-panel status` prints `"running":false`.
 
 ## 7. Make it yours
 
@@ -204,6 +206,7 @@ Then, for each harness in `~/context/harnesses.md`:
 - Re-copy the rules, extensions appended: `cat ~/context/harness/rules/AGENTS.md ~/context/extensions/rules.md > <its global rules file>`.
 - Skill links update on their own. Copies get re-copied. A new skill folder, shipped or your own, gets linked by Harness wiring.
 - Plugin packs update through the harness. Cloned packs get a `git pull`.
+- If the pull changed `tools/control-panel/`, rebuild it: `cargo install --path ~/context/harness/tools/control-panel`.
 - A live pack ships new hook code on its own, and it runs every session. Read what changed in each pack's hooks since the commit you last read - the installed one, the first time - by Read before you run in `~/context/harness/guides/extensions.md`, then note the commit you read up to in `~/context/harnesses.md`.
 
 Check: `cat ~/context/harness/rules/AGENTS.md ~/context/extensions/rules.md | diff - <each global rules file>` prints nothing.

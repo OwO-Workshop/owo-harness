@@ -1,0 +1,13 @@
+[package]
+name = "control-panel"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "A local server and agent CLI that let a coding agent drive a browser control panel"
+publish = false
+
+[dependencies]
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
