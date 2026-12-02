@@ -94,7 +94,7 @@ Rust for anything that ships as a service, a library or a binary people run. All
 
 **PROG-095 - Hand-written assembly**
 
-Write assembly by hand when performance needs it - inline in Rust with `core::arch::asm!` or `global_asm!`, or a standalone assembly file for the target. A multi-platform app carries a version for every system it targets. It's `unsafe`, so each block carries its `// SAFETY:` comment (the Keep list in `/cleanup-comments`) and falls under Handle every error (RULE-025). A unit test (PROG-005) holds each version to the same answers as a plain Rust one, and CI runs that test on every target the app ships for.
+Write assembly by hand only when performance needs it, and only for the architectures the program ships to and needs it on - inline in Rust with `core::arch::asm!` or `global_asm!`, or a standalone assembly file for the target. Gate each path so it compiles only for its target: `#[cfg(target_arch = "...")]`, plus `#[cfg(target_feature = "...")]` or a Cargo feature where it needs a CPU feature. Every other build falls back to plain Rust with the same behaviour. The Rust fallback compiles on every target, so a unit test (PROG-005) can run both on the same inputs, edge cases included, and assert they agree. CI runs that test on every target that builds the assembly. Assembly is `unsafe`, so each block carries its `// SAFETY:` comment (the Keep list in `/cleanup-comments`) and falls under Handle every error (RULE-025).
 
 **PROG-024 - Bash and Python**
 
