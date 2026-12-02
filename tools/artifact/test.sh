@@ -108,6 +108,32 @@ run_local pull devbox > /dev/null
 check "pull stores the host's latest" cmp -s "$scratch_folder/remote-latest.html" "$artifact_folder/devbox-latest.html"
 check "pull opens it" [ "$(cat "$opened_record")" = "$artifact_folder/devbox-latest.html" ]
 
+# Opened twice within 30 seconds - a hook and the agent both open each new artifact, so the second only prints the block
+rm -f "$opened_record"
+run_local open "Twice" "https://example.com/twice" > /dev/null
+output="$(run_local open "Twice" "https://example.com/twice")"
+check "a second open within 30 seconds launches nothing" [ "$(wc -l < "$opened_record" | tr -d ' ')" -eq 1 ]
+check "a second open still prints the block" contains "$output" "📄 Artifact - Twice"
+
+# The hook - opens the artifact a publish returns, and skips every other call
+hook_path="$(dirname "$script_path")/hook.sh"
+run_hook() {
+    printf '%s' "$1" | env -i HOME="$fake_home" PATH="$fake_bin:$PATH" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$hook_path"
+}
+printf '<html><title>Hook Page</title></html>\n' > "$scratch_folder/hook-page.html"
+rm -f "$opened_record"
+run_hook "{\"tool_input\":{\"file_path\":\"$scratch_folder/hook-page.html\"},\"tool_response\":\"Published at https://example.com/artifact/AbC123 (Version 1)\"}"
+check "hook opens a published artifact" [ "$(cat "$opened_record")" = "https://example.com/artifact/AbC123" ]
+check "hook takes the page's title" contains "$(last_log_line)" "	Hook Page	https://example.com/artifact/AbC123"
+rm -f "$opened_record"
+run_hook '{"tool_input":{"action":"read","url":"https://example.com/artifact/Read1"},"tool_response":"the page"}'
+check "hook skips a read" nothing_opened
+run_hook '{"tool_input":{"url":"https://example.com/artifact/Up1","asset":true},"tool_response":"uploaded"}'
+check "hook skips an asset upload" nothing_opened
+run_hook '{"tool_input":{"type_url":"https://example.com/artifact/Type1","title":"From Type"},"tool_response":"Created https://example.com/artifact/New1"}'
+check "hook opens the new artifact, not its type" [ "$(cat "$opened_record")" = "https://example.com/artifact/New1" ]
+check "hook falls back to the title field" contains "$(last_log_line)" "	From Type	https://example.com/artifact/New1"
+
 # Bad input - each exits non-zero and says what to do
 expect_failure() {
     local description="$1"

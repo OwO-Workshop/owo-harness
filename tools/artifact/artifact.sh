@@ -10,6 +10,9 @@ ARTIFACT_FOLDER="$HOME/context/artifacts"
 ARTIFACT_LOG="$ARTIFACT_FOLDER/log.tsv"
 # Always the HTML file opened last, so a laptop can fetch it with one short command
 LATEST_POINTER="$ARTIFACT_FOLDER/latest.html"
+# The last target opened here and when: a hook and the agent both open each new artifact, and the second open stays quiet
+OPENED_STAMP="$ARTIFACT_FOLDER/.last-opened"
+QUIET_SECONDS=30
 # How many artifacts list prints
 LIST_LENGTH=10
 # Whether a terminal reads our output - tested once here, since inside a $( ) stdout is always a pipe
@@ -131,6 +134,19 @@ open_target() {
     if ! is_url "$target"; then
         block_line="$(default_opener) $(short_path "$target")"
     fi
+
+    # On open, the same target opened under QUIET_SECONDS ago only prints the block - a reopen always launches
+    local now last_time="" last_target=""
+    now="$(date +%s)"
+    if [ "${3:-}" = quiet-repeat ] && [ -f "$OPENED_STAMP" ]; then
+        read -r last_time last_target < "$OPENED_STAMP" || true
+        case "$last_time" in '' | *[!0-9]*) last_time=0 ;; esac
+        if [ "$last_target" = "$target" ] && [ $((now - last_time)) -lt "$QUIET_SECONDS" ]; then
+            print_block "$title" "$block_line"
+            return 0
+        fi
+    fi
+
     if ! command -v "$opener" > /dev/null 2>&1; then
         print_block "$title" "$block_line"
         fail "no $opener on this machine - install it, or open the line above by hand"
@@ -139,6 +155,7 @@ open_target() {
         print_block "$title" "$block_line"
         fail "$opener could not open $target - open the line above by hand"
     fi
+    printf '%s %s\n' "$now" "$target" > "$OPENED_STAMP" 2> /dev/null || true
     print_block "$title" "$block_line"
 }
 
@@ -170,7 +187,7 @@ register_and_open() {
 
     printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$title" "$target" >> "$ARTIFACT_LOG" ||
         fail "could not write $ARTIFACT_LOG - check $ARTIFACT_FOLDER is writable"
-    open_target "$title" "$target"
+    open_target "$title" "$target" quiet-repeat
 }
 
 # The log, newest first, each target once - an artifact updated three times is still one artifact

@@ -189,7 +189,7 @@ When there is a lot to give me, or you need my feedback on it, make an **artifac
 
 **RULE-047 - Artifact link**
 
-Each time you create or update an artifact, run `~/context/harness/tools/artifact/artifact.sh open "<title>" <link-or-path>`. Put the block it prints in your message, apart from the text around it, and repeat it at the end of every later message while the artifact is still the thing to read.
+Each time you create or update an artifact, open it in my default browser: run `~/context/harness/tools/artifact/artifact.sh open "<title>" <link-or-path>`. Run it even where a hook already opened it - a second open within 30 seconds only prints the block. Put the block it prints in your message, apart from the text around it, and repeat it at the end of every later message while the artifact is still the thing to read.
 
 **RULE-049 - Diagrams look like FigJam**
 

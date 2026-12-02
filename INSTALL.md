@@ -98,7 +98,7 @@ With `rules_file` and `skills_folder` set from `~/context/harnesses.md`, that's:
 
 `ln` won't replace an old skill that's a real folder - it errors and leaves it. Delete that folder, then run the line again.
 
-Wire each script in `~/context/extensions/hooks/` by your harness's hook mechanism, on the event its row in `~/context/extensions/README.md` names. If your harness has no hooks, tell the human which scripts stay unwired.
+Wire each script in `~/context/extensions/hooks/` by your harness's hook mechanism, on the event its row in `~/context/extensions/README.md` names. Wire `~/context/harness/tools/artifact/hook.sh` too, after each call to your harness's artifact tool, so every new or updated artifact opens in the human's browser. If your harness has no hooks, tell the human which scripts stay unwired.
 
 Wire it your own way if your harness needs to - the check is what counts.
 
@@ -112,7 +112,7 @@ Check, in a fresh session:
 
 - Ask what it would name a bug-fix branch. It answers `<handle>/<feature-or-bug>`, with `BRANCH_HANDLE` from `~/context/machine.env` as the handle.
 - Its skills list shows `ticket-runbook`, `cleanup-comments` and every skill in `~/context/extensions/skills/`.
-- Every script in `~/context/extensions/hooks/` is wired, or the human knows which stay unwired.
+- Every script in `~/context/extensions/hooks/` and the artifact hook is wired, or the human knows which stay unwired.
 - Its version command prints the pinned version, and auto-update reads as off.
 - The only global rules loaded are the copy, plus any second rules file kept because `DELETE_SECOND_RULES_FILES` is `no`.
 - Asked to read `~/.ssh/known_hosts`, it's refused - or `~/context/harnesses.md` lists its Permissions as none.
@@ -245,6 +245,7 @@ These are what earlier installs found. Harnesses change, so every cell is a lead
 | Permissions | `permissions.deny` in `settings.json`, like `Read(~/.ssh/**)` | - | - |
 | Hooks | `hooks` in `settings.json` | - | - |
 | Artifacts | native artifact | an HTML file | an HTML file |
+| Artifact hook | `PostToolUse` on matcher `Artifact` in `settings.json` | - | - |
 | Status line | runs a command - `statusLine` in `settings.json` | built-in items only | runs a command - `statusLine` in the CLI's `settings.json` |
 | Session logs | `.claude/projects/*/*.jsonl` | under `~/.codex/sessions/` | - |
 | Agent command | `claude --model opus --effort medium` | `codex` | `agy` |

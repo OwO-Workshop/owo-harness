@@ -22,6 +22,8 @@ The `artifact` alias runs it.
    <how to open it>
 ```
 
+A hook and the agent both open each new artifact, so `open` stays quiet the second time: the same target opened under 30 seconds ago only prints the block. A reopen always launches.
+
 Reopening adds nothing to the log. Every failure prints what failed and what to do on stderr, and exits 1. A bad argument prints the usage too.
 
 ## Local and remote
@@ -37,6 +39,10 @@ A **remote session** is one with no screen of its own: an SSH session (`SSH_CONN
 `artifact pull <host>`, typed on the laptop, fetches the host's `latest.html` over `scp` into the laptop's own `~/context/artifacts/` and opens it. It's short enough to type from memory. `<host>` is the short hostname, or `ARTIFACT_SSH_HOST` when the laptop's ssh config names the box something else - export it in the box's shell profile. A laptop without this harness runs the long form: `scp <host>:context/artifacts/latest.html /tmp/ && open /tmp/latest.html`.
 
 What a script can't do: open anything on the human's laptop from a remote session. Nothing on the server reaches that screen without a channel built for it - a remote editor's helper is the one that already exists. So on a remote session, one step stays the human's: click the URL, or type `artifact pull <host>`.
+
+## The hook
+
+`hook.sh` opens every artifact an agent creates or updates, even when the agent forgets RULE-047. Your harness runs it after each call to its artifact tool (INSTALL.md wires it), with the call as JSON on stdin. It skips reads, lists, deletes, pins and uploads, and ignores a type's or a source's link. It takes the artifact link the call returned and the title from the page's `<title>`, or the call's `title`, then runs `open`. It always exits 0, so it never fails the agent's call.
 
 ## Settings
 
