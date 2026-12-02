@@ -74,7 +74,7 @@ When my plan, claim or ask looks wrong, say so with the reason before you act. R
 
 **RULE-018 - Clean slate**
 
-A **clean slate** is a repo with no open PRs and no open issues. Work toward it - open work piles up into messy code. Triage, work or close old tickets before you open new ones.
+A **clean slate** is a repo with no open PRs and no open issues. Work toward it - open work piles up into messy code. Triage, work or close old tickets before you open new ones. Merge each PR once its reviews and checks pass, as far as the merge level allows (RULE-013).
 
 ### Audits
 
@@ -137,7 +137,7 @@ Use long, plain names: `pending_withdrawal_amount` over `pwa`. Standard short fo
 
 **RULE-033 - Your branches**
 
-Your branches are `<handle>/<feature-or-bug>`, where `<handle>` is `BRANCH_HANDLE` in `~/context/machine.env`. You have full autonomy over them: commit, push, rewrite, delete and open PRs with no ask.
+Your branches are `<handle>/<feature-or-bug>`, where `<handle>` is `BRANCH_HANDLE` in `~/context/machine.env`. You have full autonomy over them: commit, push, rewrite, delete and open PRs with no ask. Merging a PR follows RULE-013.
 
 **RULE-034 - One agent per worktree**
 
@@ -145,11 +145,17 @@ One agent per worktree. Each agent's brief names the other agents in the same re
 
 **RULE-035 - Other branches are read-only**
 
-Every other branch, `main` most of all, is read and pull only. The one write to `main` is a PR merge (RULE-013).
+Every other branch is read and pull only, unless the merge level lets you merge into it (RULE-013). The one write to `main` is a PR merge.
 
-**RULE-013 - Ask before merging into main**
+**RULE-013 - Merge level**
 
-Ask me before you merge a PR into `main`, unless I say in this session that you may, or the repo's rules file has a line like "Agents may merge into `main` without asking."
+Each repo has a merge level: how far you merge your own PRs once their reviews and checks pass.
+
+- **Restrictive** - push your own branches and open PRs; a human presses merge on every PR.
+- **Branch dominion** - merge and rebase on any branch except `main` (or `master`). A PR into `main` merges when a human presses merge, or when I tell you in this session to merge it.
+- **Free rein** - merge into any branch, `main` included.
+
+The repo's agent rules file names its level under Ticket runbook (`- Merge level: Branch dominion`), and my machine rules may name one for a group of repos. Where both do, the stricter holds; where neither does, it's Restrictive. The host's branch protection outranks every level. Every level keeps RULE-037 and golden rules 3 and 7 of `/ticket-runbook`.
 
 ## Secrets and outside systems
 
