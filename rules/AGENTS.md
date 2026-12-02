@@ -101,7 +101,7 @@ Each project has one audit artifact (RULE-045), and every audit run adds its rep
 
 **RULE-023 - Findings are suggestions**
 
-Findings are suggestions. I pick which become tickets. The code stays as it is until a ticket changes it.
+Findings are suggestions. I pick which become tickets. The code stays as it is until a ticket changes it. Suggest only what breaks something, is wrong, or doesn't match its own docs; a finding that hurts nothing is dropped, with one line why.
 
 ## Code
 
