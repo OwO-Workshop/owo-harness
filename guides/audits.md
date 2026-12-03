@@ -1,0 +1,36 @@
+# Audits guide
+
+How recurring and manual repo audits are scheduled, logged, reported, and acted on.
+
+Rule IDs: see `rules/AGENTS.md` (`RULE-001`).
+
+## Audits
+
+- `clean-slate-audit` - how far the repo is from a clean slate, and the shortest way back.
+- `improve-codebase-architecture` - where the architecture could be deeper or simpler.
+- `ponytail-audit` - what's over-engineered and can go.
+- `agent-fuzzing` - what breaks when a team of agents tries to break it.
+
+## Daily audit scheduling (`RULE-021`)
+
+`RULE-021` (Daily audit) is enforced automatically by the driver-only `SessionStart` hook, spending zero tokens when an audit has already run today or when running inside a subagent.
+
+When the hook triggers on the day's first session in a project (no entry dated today in its log), audit only the project you're working in and run the audit that ran longest ago there - one never run counts as oldest. Run it in a subagent, or in the driver for an audit that dispatches subagents of its own (`agent-fuzzing`).
+
+## Logging, artifacts, and findings
+
+**RULE-020 - One log per project**
+
+`$OWO_HOME/audits/` holds one markdown log per project - one per ticketing system. Name it `<owner>-<repo>.md` for a GitHub repo, or `<folder>.md` after the folder of a project with its own local tracker, so every agent finds the same log.
+
+**RULE-022 - Log every run**
+
+Log every run, daily or manual. Append an entry to that project's log: the date, the audit, daily or manual, the headline (distance to a clean slate, top findings) and what I chose to act on.
+
+**RULE-046 - One audit artifact per project**
+
+Each project has one audit artifact (RULE-045 in `skills/artifact/SKILL.md`), and every audit run adds its report as a new tab - never a new artifact per run. It lives with the project's log (RULE-020): the log names its link or path once, at the top. If the log names none, create the artifact and write its link there before adding your tab, so a second agent finds it. A tab, titled with the date and the audit, holds the run's findings and suggestions, each with its evidence. The run's log entry (RULE-022) names its tab.
+
+**RULE-023 - Findings are suggestions**
+
+Findings are suggestions. I pick which become tickets. The code stays as it is until a ticket changes it. Suggest only what breaks something, is wrong, or doesn't match its own docs; a finding that hurts nothing is dropped, with one line why.

@@ -5,7 +5,7 @@ description: "Clean slate audit: measure how far a repo is from a clean slate, s
 
 # Clean slate audit
 
-**Clean slate** is defined in RULE-018 (`$OWO_HOME/harness/rules/AGENTS.md`).
+**Clean slate** is defined in RULE-018 (`guides/workflow.md`; relative guide paths resolve from the plugin root or `$OWO_HOME/harness/` on a manual clone).
 
 This audit only suggests: the tracker stays untouched until the human says yes to an item (step 4).
 
@@ -62,13 +62,13 @@ Done when every item from step 1 has one bucket and linkable evidence.
 
 ## 3. Report
 
-Add the report as a new tab in the project's audit artifact (RULE-046), in three parts:
+Add the report as a new tab in the project's audit artifact (RULE-046 in `guides/audits.md`), in three parts:
 
 1. **Distance:** open issues, open PRs, and the oldest item and its age.
 2. **Items:** one line each - `#N <title> - <bucket> - <evidence>`.
 3. **Order:** the sequence that shrinks the count fastest, noting what unblocks what. It runs: closes, merge-intos, stale PRs and needs-human calls (one human yes or answer each); then PRs ready for review; then finishes and PRs that need changes; then implements - Small, then Standard, then Operational and Research.
 
-Then log the run (RULE-022, RULE-046): append a dated entry to the project's log in `$OWO_HOME/audits/` (named per RULE-020). The headline is the distance. The entry names the run's tab.
+Then log the run (RULE-022, RULE-046 in `guides/audits.md`): append a dated entry to the project's log in `$OWO_HOME/audits/` (named per RULE-020 in `guides/audits.md`). The headline is the distance. The entry names the run's tab.
 
 Done when the report's item count matches step 1's, each item has a place in the order, the run's tab is in the project's audit artifact, and the log entry is appended.
 
@@ -76,6 +76,6 @@ Done when the report's item count matches step 1's, each item has a place in the
 
 As a subagent, stop after step 3 - the driver runs this step. Wait for the human, then do exactly what they approve for each item - close, comment, label, or hand to `ticket-runbook`.
 
-Merging a PR follows the repo's merge level (RULE-013). Opening a new issue needs its own yes. Then delete the scratch folder (RULE-044).
+Merging a PR follows the repo's merge level (RULE-013 in `guides/workflow.md`). Opening a new issue needs its own yes. Then delete the scratch folder (RULE-044).
 
 Done when every approved action is taken, reported back one line each, and listed in the run's log entry.
