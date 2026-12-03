@@ -2,7 +2,14 @@
 
 An extension is anything layered on top of this harness: a skill pack it installs, or your own skills, workflows, hooks and rules. Each kind has one home and one shape, so adding one means copying an entry or a folder.
 
-Rule IDs: see Rule IDs in `$OWO_HOME/harness/rules/AGENTS.md`.
+Rule IDs: see Rule IDs in `rules/AGENTS.md`.
+
+## Retired rule IDs
+
+Rule IDs are permanent (`RULE-001`); retired numbers stay reserved and are never reused.
+
+- **`RULE-002`** *(retired — formerly "Harness clone is pull-only")*: native plugin installs live in each harness's managed read-only plugin cache and update via `owo-sync` or the harness's plugin manager rather than a manual `$OWO_HOME/harness/` git clone. Personal edits still belong outside the shipped harness in `$OWO_HOME/extensions/` (`EXT-005`).
+- **`RULE-051`** *(retired — formerly "User-invoked skills")*: replaced by standard `agentskills.io` YAML frontmatter `disable-model-invocation: true` on user-invoked skills, enforced directly by the harness rather than by prose in `rules/AGENTS.md`.
 
 ## Kinds
 
@@ -16,17 +23,17 @@ A **personal extension** is your own skill, workflow, hook, rule, voice sample o
 
 **EXT-028 - Suggested extension**
 
-A **suggested extension** is an app worth having beside the harness. `$OWO_HOME/harness/extensions/suggested/README.md` lists them, in this clone, not your `$OWO_HOME/extensions/`. Nothing installs them and no rule needs them.
+A **suggested extension** is an app worth having beside the harness. `extensions/suggested/README.md` lists them, in this harness, not your `$OWO_HOME/extensions/`. Nothing installs them and no rule needs them.
 
 ## Your extensions
 
-**EXT-005 - Outside the clone**
+**EXT-005 - Outside the shipped harness**
 
-`$OWO_HOME/extensions/` sits beside the clone, outside its git, so the clone stays pull-only and nothing personal lands in this public repo.
+`$OWO_HOME/extensions/` sits outside the shipped harness (plugin cache or `$OWO_HOME/harness/` clone), so updates stay clean and nothing personal lands in this public repo.
 
 **EXT-007 - Seeded at install**
 
-INSTALL.md step 1 seeds it from `$OWO_HOME/harness/templates/extensions/`, and never overwrites a file that's there.
+INSTALL.md step 1 seeds it from `templates/extensions/`, and never overwrites a file that's there.
 
 | Path | What it holds | How it loads |
 |------|---------------|--------------|
@@ -114,14 +121,14 @@ Engineering skills - grilling, tickets, TDD, code review, PRs, wayfinder maps.
 
 **Source:** https://github.com/mattpocock/skills (MIT). Releases are tagged `vX.Y.Z`.
 
-**Version:** live. The Workflow and `ticket-runbook` are built on these skills, and we want their fixes as they land.
+**Version:** pinned. Pinned via `.claude-plugin/marketplace.json` and bumped deliberately with `owo-sync bump` (per `EXT-019`).
 
 **Called by:**
-- The Workflow in `rules/AGENTS.md`: `setup-matt-pocock-skills` (step 0, via INSTALL.md), `grill-with-docs`, `wayfinder` and `to-tickets`.
-- The Audits in `rules/AGENTS.md`: `improve-codebase-architecture`.
+- The Workflow in `rules/AGENTS.md` and `guides/workflow.md`: `setup-matt-pocock-skills` (step 0, via `INSTALL.md`), `grill-with-docs`, `wayfinder` and `to-tickets`.
+- The Audits in `guides/audits.md`: `improve-codebase-architecture`.
 - `ticket-runbook`: `code-review` and `pr`, plus `tdd` via PROG-001.
 
-User-invoked: every skill above but `tdd`, `code-review` and `pr` - see RULE-051 in `rules/AGENTS.md`.
+User-invoked: every skill above but `tdd`, `code-review` and `pr` - marked `disable-model-invocation: true` in frontmatter (`RULE-051` retired).
 
 ### Ponytail
 
@@ -129,11 +136,11 @@ Lazy-senior-dev mode: the smallest solution that works, plus reviews that hunt o
 
 **Source:** https://github.com/DietrichGebert/ponytail (MIT). Releases are tagged `vX.Y.Z`.
 
-**Version:** live. `ticket-runbook` runs it on every ticket, and we want its fixes as they land.
+**Version:** pinned. Pinned via `.claude-plugin/marketplace.json` and bumped deliberately with `owo-sync bump` (per `EXT-019`).
 
 **Called by:**
 - `ticket-runbook` step 4: `ponytail-review`.
-- The Audits in `rules/AGENTS.md`: `ponytail-audit`.
+- The Audits in `guides/audits.md`: `ponytail-audit`.
 
 **Ruleset:** the pack loads its own ruleset every session at level `full`, so `rules/AGENTS.md` carries none of it. Set `PONYTAIL_DEFAULT_MODE` (`lite`/`full`/`ultra`/`off`) to change the level.
 
