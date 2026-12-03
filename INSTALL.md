@@ -217,7 +217,7 @@ Check: `cat "$OWO_HOME/harness/rules/AGENTS.md" "$OWO_HOME/extensions/rules.md" 
 
 ### Migrating from `~/context`
 
-Existing installs at `~/context` keep working with no manual changes: whenever `OWO_HOME` is unset and `~/.owo` does not exist, `tools/lib/owo-home.sh` and `control-panel` automatically resolve `$OWO_HOME` to `~/context`.
+Existing installs at `~/context` keep working with no manual changes: whenever `OWO_HOME` is unset and `~/.owo` does not exist, `tools/lib/owo-home.sh`, `owo-monitor`, `statusline.py`, and `control-panel` automatically resolve `$OWO_HOME` to `~/context`.
 
 To migrate a machine to the default `~/.owo` layout:
 

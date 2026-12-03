@@ -3,7 +3,7 @@ set -euo pipefail
 # Regression tests for tools/statusline/statusline.py (Bash 3.2+ compatible).
 # Run: bash tools/statusline/test.sh
 
-script_dir="$(cd "$(dirname "$0")" && pwd)"
+script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 statusline_path="$script_dir/statusline.py"
 
 scratch_folder="$(mktemp -d "${TMPDIR:-/tmp}/statusline-test.XXXXXX")"
@@ -162,7 +162,23 @@ check_contains "pace -3% uses green ANSI 32" $'\033[32mpace -3%\033[0m' "$pace_g
 check_contains "pace -10% uses yellow ANSI 33" $'\033[33mpace -10%\033[0m' "$pace_yellow_out"
 check_contains "pace -20% uses red ANSI 31" $'\033[31mpace -20%\033[0m' "$pace_red_out"
 
-# 10. Invalid JSON and non-object JSON print statusline and exit 0
+# 10. Unparseable plan fields do not overwrite an existing valid usage.txt
+prior_row="$(cat "$cache_file")"
+printf '%s' '{"model":{"display_name":"M"},"context_window":{"used_percentage":20},"rate_limits":{"five_hour":{"used_percentage":"n/a","resets_at":""}}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$fresh_owo" NO_COLOR=1 python3 "$statusline_path" >/dev/null
+check_eq "unparseable plan fields preserve prior valid usage.txt" "$prior_row" "$(cat "$cache_file")"
+
+# 11. Overflowing numbers isolate to their own segment and control chars are scrubbed
+overflow_out="$(printf '%s' '{"model":{"display_name":"Safe\nModel\u001b[31m"},"effort":{"level":"hi\tgh"},"context_window":{"used_percentage":20,"total_input_tokens":1e400}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" NO_COLOR=1 python3 "$statusline_path")"
+check_eq "overflowing token count drops only tokens and scrubs control chars" "Safe Model [31m·hi gh │ ctx 20% │ plan n/a" "$overflow_out"
+
+huge_int_tokens="$(python3 -c 'print(10**400)')"
+huge_out="$(printf '{"model":{"display_name":"Huge"},"context_window":{"used_percentage":%s,"total_input_tokens":%s}}' "$huge_int_tokens" "$huge_int_tokens" \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" NO_COLOR=1 python3 "$statusline_path")"
+check_eq "10**400 integer overflow degrades only context segment" "Huge │ ctx -- │ plan n/a" "$huge_out"
+
+# 12. Invalid JSON and non-object JSON print statusline and exit 0
 set +e
 bad_out="$(printf 'not json' | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" NO_COLOR=1 python3 "$statusline_path")"
 bad_rc=$?

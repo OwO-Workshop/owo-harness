@@ -65,7 +65,7 @@ jobs:
         run: cargo test --manifest-path tools/monitor/Cargo.toml --locked
 
       - name: OwO Monitor Clippy
-        run: cargo clippy --manifest-path tools/monitor/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path tools/monitor/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Control panel Rust tests
         run: cargo test --manifest-path tools/control-panel/Cargo.toml --locked

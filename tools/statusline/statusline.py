@@ -30,7 +30,6 @@ NO_COLOR = bool(os.environ.get("NO_COLOR"))
 
 # ANSI SGR palette aligned with owo-brand-kit/tokens/tokens.json (green=32, yellow=33, red=31).
 _SGR = {
-    "reset": "0",
     "dim": "2",
     "bold": "1",
     "green": "32",
@@ -46,6 +45,7 @@ WINDOW_THRESHOLDS = [(50, "green"), (80, "yellow"), (90, "red"), (101, "bold_red
 # Length of the 7-day plan quota window in seconds, used for even-burn pace calculation.
 SEVEN_DAYS_SECONDS = 7 * 24 * 3600
 
+# Default and legacy harness home directory names under $HOME (4-step $OWO_HOME contract).
 DEFAULT_OWO_DIR_NAME = ".owo"
 LEGACY_OWO_DIR_NAME = "context"
 
@@ -120,12 +120,12 @@ def extract_field(data, fields, name):
 
 
 def _parse_finite_float(value):
-    """Parse a finite numeric value while rejecting booleans, NaN, and infinities."""
+    """Parse a finite numeric value while rejecting booleans, NaN, infinities, and overflows."""
     if value is None or isinstance(value, bool):
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(number):
         return None
@@ -133,12 +133,14 @@ def _parse_finite_float(value):
 
 
 def _parse_int(value):
-    """Parse an integer value while rejecting booleans and non-numeric inputs."""
+    """Parse a finite integer value while rejecting booleans, non-finite floats, and overflows."""
     if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
         return None
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -163,10 +165,13 @@ def fmt_tokens(value):
     count = _parse_int(value)
     if count is None or count < 0:
         return ""
-    if count >= 1_000_000:
-        return "{:.1f}M".format(count / 1_000_000.0)
-    if count >= 1_000:
-        return "{}k".format(int(round(count / 1_000.0)))
+    try:
+        if count >= 1_000_000:
+            return "{:.1f}M".format(count / 1_000_000.0)
+        if count >= 1_000:
+            return "{}k".format(int(round(count / 1_000.0)))
+    except OverflowError:
+        return ""
     return str(count)
 
 
@@ -204,10 +209,26 @@ def pace_delta(seven_used_raw, seven_resets_raw, now=None):
 def cache_usage(plan_values, now=None):
     """Atomically write one 6-field tab-separated row to `$OWO_HOME/cache/usage.txt`.
 
-    Creates `$OWO_HOME/cache` with mode 0700, refuses symlinked cache directories fail-closed,
-    and writes via `mkstemp` (mode 0600) + `os.replace`. Swallows I/O failures silently so the
-    status line still prints.
+    Skips writing when no parsed plan metric is valid so transient malformed payloads never
+    clobber the last good cached row. Creates `$OWO_HOME/cache` with mode 0700, refuses
+    symlinked cache directories fail-closed, and writes via `mkstemp` (mode 0600) + `os.replace`.
+    Swallows I/O failures silently so the status line still prints.
     """
+    current = int(time.time()) if now is None else now
+    row = [
+        current,
+        pct_num(plan_values["five_hour_used_percentage"]),
+        fmt_reset(plan_values["five_hour_resets_at"], current),
+        pct_num(plan_values["seven_day_used_percentage"]),
+        fmt_reset(plan_values["seven_day_resets_at"], current),
+        pace_delta(
+            plan_values["seven_day_used_percentage"],
+            plan_values["seven_day_resets_at"],
+            current,
+        ),
+    ]
+    if not any(value not in (None, "") for value in row[1:]):
+        return
     owo_home = resolve_owo_home()
     if not owo_home:
         return
@@ -220,25 +241,12 @@ def cache_usage(plan_values, now=None):
             return
         os.makedirs(cache_dir, mode=0o700, exist_ok=True)
         dir_stat = os.lstat(cache_dir)
-        if not stat.S_ISDIR(dir_stat.st_mode) or stat.S_ISLNK(dir_stat.st_mode):
+        if not stat.S_ISDIR(dir_stat.st_mode):
             return
         if hasattr(os, "geteuid") and dir_stat.st_uid != os.geteuid():
             return
         os.chmod(cache_dir, 0o700)
 
-        current = int(time.time()) if now is None else now
-        row = [
-            current,
-            pct_num(plan_values["five_hour_used_percentage"]),
-            fmt_reset(plan_values["five_hour_resets_at"], current),
-            pct_num(plan_values["seven_day_used_percentage"]),
-            fmt_reset(plan_values["seven_day_resets_at"], current),
-            pace_delta(
-                plan_values["seven_day_used_percentage"],
-                plan_values["seven_day_resets_at"],
-                current,
-            ),
-        ]
         line = "\t".join("" if value is None else str(value) for value in row) + "\n"
         fd, tmp_path = tempfile.mkstemp(prefix=".usage.", suffix=".tmp", dir=cache_dir)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -254,12 +262,18 @@ def cache_usage(plan_values, now=None):
                 pass
 
 
+def _clean_single_line(raw):
+    """Strip non-printable control characters and collapse whitespace to one safe display line."""
+    if not isinstance(raw, str):
+        return ""
+    printable = "".join(ch if ch.isprintable() else " " for ch in raw)
+    return " ".join(printable.split())
+
+
 def seg_model(data, fields):
     """Render `<model>·<effort>` with `?` when model is absent."""
-    raw_model = extract_field(data, fields, "model")
-    model = raw_model.strip() if isinstance(raw_model, str) and raw_model.strip() else "?"
-    raw_effort = extract_field(data, fields, "effort")
-    effort = raw_effort.strip() if isinstance(raw_effort, str) and raw_effort.strip() else ""
+    model = _clean_single_line(extract_field(data, fields, "model")) or "?"
+    effort = _clean_single_line(extract_field(data, fields, "effort"))
     label = paint(model, "bold")
     return label + paint("·" + effort, "dim") if effort else label
 

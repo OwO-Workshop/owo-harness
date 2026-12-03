@@ -100,4 +100,6 @@ EOF
 cargo uninstall owo-monitor && rm -f ~/.cargo/bin/system-tui
 ```
 
+If migrating from an older `system-tui` install that built a `monitor` binary, also run `cargo uninstall monitor`.
+
 Done when `command -v owo-monitor` finds nothing.

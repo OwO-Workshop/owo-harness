@@ -34,7 +34,10 @@ unset _owo_script _owo_dir _owo_tools_dir
 # OwO Monitor (tools/monitor) - keeps the machine awake while open
 alias caffeine='owo-monitor'
 alias monitor='owo-monitor'
-alias system-tui='owo-monitor'
+# Alias legacy system-tui only once owo-monitor is installed so pre-upgrade installs keep working
+if command -v owo-monitor >/dev/null 2>&1; then
+    alias system-tui='owo-monitor'
+fi
 
 # Start a chat or a ticket from a terminal - the same scripts the macro keys run (tools/macros)
 alias new-chat='"$OWO_HOME/harness/tools/macros/new-chat.sh"'

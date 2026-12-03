@@ -110,12 +110,10 @@ struct MachineConfig {
     project_root: Option<String>,
 }
 
-/// Immutable startup context shared with render helpers and background workers.
+/// Immutable startup context shared with render helpers.
 struct AppConfig {
     /// Resolved `$OWO_HOME` path used for reading `cache/usage.txt`, if `OWO_HOME` or `HOME` is set.
     owo_home: Option<PathBuf>,
-    /// Resolved projects directory scanned by the `du` worker.
-    projects_dir: PathBuf,
     /// Human-readable projects root label (`~/...` when under `$HOME`) shown in the panel title.
     projects_display: String,
     /// Lowercased process keywords from `$OWO_HOME/machine.env` for AI process highlighting.
@@ -149,36 +147,52 @@ static AWAKE: OnceLock<bool> = OnceLock::new();
 /// Embedded Python reader for active JSONL session transcripts.
 /// Receives `SESSION_LOGS_GLOB` via `sys.argv[1]` (never string-interpolated) so the crate needs no JSON dep.
 const SESSION_SCAN: &str = r"
-import glob, json, os, sys, time
+import glob, json, math, os, stat, sys, time
 
 if len(sys.argv) < 2 or not sys.argv[1]:
     sys.exit(0)
+
+def nonneg_int(val):
+    if val is None or isinstance(val, bool):
+        return 0
+    if isinstance(val, float) and not math.isfinite(val):
+        return 0
+    try:
+        n = int(val)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return n if n > 0 else 0
 
 pattern = os.path.expanduser(sys.argv[1])
 if not os.path.isabs(pattern):
     pattern = os.path.join(os.path.expanduser('~'), pattern)
 
+open_flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
 now = time.time()
 for path in glob.glob(pattern, recursive=True):
-    if os.path.islink(path) or not os.path.isfile(path):
-        continue
     try:
-        age = now - os.path.getmtime(path)
-        size = os.path.getsize(path)
+        fd = os.open(path, open_flags)
     except OSError:
         continue
-    if age > 1800:
-        continue
     try:
-        with open(path, errors='replace') as fh:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            continue
+        age = now - st.st_mtime
+        size = st.st_size
+        if age > 1800:
+            os.close(fd)
+            continue
+        with os.fdopen(fd, 'rb') as fh:
             label = ''
             fallback_cwd = ''
             for _ in range(40):
-                line = fh.readline()
-                if not line:
+                raw_line = fh.readline()
+                if not raw_line:
                     break
                 try:
-                    record = json.loads(line)
+                    record = json.loads(raw_line.decode('utf-8', errors='replace'))
                 except ValueError:
                     continue
                 if not isinstance(record, dict):
@@ -187,7 +201,10 @@ for path in glob.glob(pattern, recursive=True):
                     fallback_cwd = record['cwd']
                 if label or record.get('type') != 'user':
                     continue
-                content = (record.get('message') or {}).get('content')
+                msg = record.get('message')
+                if not isinstance(msg, dict):
+                    continue
+                content = msg.get('content')
                 if isinstance(content, str):
                     text = content
                 elif isinstance(content, list):
@@ -202,11 +219,12 @@ for path in glob.glob(pattern, recursive=True):
                 if text and not text.startswith('<'):
                     label = text[:150]
             fh.seek(max(0, size - 65536))
-            chunk_lines = fh.read().splitlines()
+            chunk_lines = fh.read().decode('utf-8', errors='replace').splitlines()
             if size > 65536 and chunk_lines:
                 chunk_lines = chunk_lines[1:]
             ctx = 0
             cwd = fallback_cwd
+            found_usage = False
             for line in reversed(chunk_lines):
                 try:
                     record = json.loads(line)
@@ -214,22 +232,28 @@ for path in glob.glob(pattern, recursive=True):
                     continue
                 if not isinstance(record, dict):
                     continue
-                usage = (record.get('message') or {}).get('usage')
+                msg = record.get('message')
+                if not isinstance(msg, dict):
+                    continue
+                usage = msg.get('usage')
                 if not isinstance(usage, dict):
                     continue
                 iterations = usage.get('iterations')
                 if isinstance(iterations, list) and iterations and isinstance(iterations[-1], dict):
                     usage = iterations[-1]
                 ctx = sum(
-                    int(usage.get(k) or 0)
+                    nonneg_int(usage.get(k))
                     for k in ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
                 )
                 if isinstance(record.get('cwd'), str) and record['cwd']:
                     cwd = record['cwd']
+                found_usage = True
                 break
+            if not found_usage and not label:
+                continue
             clean_cwd = ' '.join(cwd.split())
             clean_label = ' '.join(label.split())
-            print('\t'.join(str(x) for x in (int(age), ctx, clean_cwd, clean_label)))
+            print('\t'.join(str(x) for x in (int(max(0, age)), ctx, clean_cwd, clean_label)))
     except OSError:
         continue
 ";
@@ -255,7 +279,6 @@ fn main() -> std::io::Result<()> {
 
     let app_config = AppConfig {
         owo_home,
-        projects_dir: projects_dir.clone(),
         projects_display,
         ai_keywords: machine.ai_process_keywords,
         sessions_configured: machine.session_logs_glob.is_some(),
@@ -271,8 +294,7 @@ fn main() -> std::io::Result<()> {
     let dirs: Arc<Mutex<DirUsage>> = Arc::default();
     {
         let dirs = dirs.clone();
-        let root = app_config.projects_dir.clone();
-        std::thread::spawn(move || du_loop(&dirs, &root));
+        std::thread::spawn(move || du_loop(&dirs, &projects_dir));
     }
 
     let sessions: Arc<Mutex<Sessions>> = Arc::default();
@@ -283,16 +305,16 @@ fn main() -> std::io::Result<()> {
 
     let mut sys = System::new_all();
     let mut disks = Disks::new_with_refreshed_list();
-    let mut last = Instant::now() - Duration::from_secs(1);
+    let mut last: Option<Instant> = None;
     let start = Instant::now();
 
     ratatui::run(|terminal| loop {
-        if last.elapsed() >= Duration::from_millis(1000) {
+        if last.is_none_or(|prev| prev.elapsed() >= Duration::from_millis(1000)) {
             sys.refresh_cpu_all();
             sys.refresh_memory();
             sys.refresh_processes(ProcessesToUpdate::All, true);
             disks.refresh(true);
-            last = Instant::now();
+            last = Some(Instant::now());
         }
         let rates = lock_recover(&net).clone();
         let dir_usage = lock_recover(&dirs).clone();
@@ -494,8 +516,6 @@ fn caffeinate() {
     let _ = AWAKE.set(ok);
 }
 
-// ---------- network sampling (macOS `nettop`) ----------
-
 /// Polls `nettop` every 2 seconds and publishes per-PID byte-rate deltas into `shared`.
 fn net_loop(shared: &Mutex<NetRates>) {
     let mut prev: HashMap<u32, (u64, u64)> = HashMap::new();
@@ -552,14 +572,13 @@ fn parse_nettop(s: &str) -> HashMap<u32, (u64, u64)> {
         .collect()
 }
 
-// ---------- agent sessions ----------
-
 /// Polls active session transcripts every 15 seconds via `python3 -c`, passing `glob_pattern` in argv.
 fn session_loop(shared: &Mutex<Sessions>, glob_pattern: &str) {
     loop {
         if let Ok(output) = Command::new("python3")
             .args(["-c", SESSION_SCAN, glob_pattern])
             .output()
+            && output.status.success()
         {
             *lock_recover(shared) = parse_sessions(&String::from_utf8_lossy(&output.stdout));
         }
@@ -587,8 +606,6 @@ fn parse_sessions(out: &str) -> Sessions {
     sessions.sort_by_key(|session| session.age);
     sessions
 }
-
-// ---------- project disk usage (`du`) ----------
 
 // ponytail: re-walk + `du -sk` every 30 min, no incremental watching. A cold scan of
 // ~26 projects (~500G, Rust target dirs) takes ~2.5 min, so don't shorten this without
@@ -661,8 +678,6 @@ fn parse_du(s: &str, root: &str) -> DirUsage {
         .collect()
 }
 
-// ---------- rendering ----------
-
 /// Renders the full 8-panel dashboard and footer bar into `frame`.
 #[allow(clippy::too_many_arguments)]
 fn draw(
@@ -727,9 +742,10 @@ fn draw(
 /// Renders the `AGENT USAGE` panel from `$OWO_HOME/cache/usage.txt`, supporting partial rows.
 fn draw_agent_usage(frame: &mut Frame, area: Rect, owo_home: Option<&Path>, no_color: bool) {
     let usage = agent_usage(owo_home);
+    // saturating_sub + max(0) - future or extreme timestamps clamp age to zero instead of overflowing
     let age = usage
         .as_ref()
-        .map_or(0, |row| epoch().saturating_sub(row.ts));
+        .map_or(0, |row| epoch().saturating_sub(row.ts).max(0));
     let title = if age > USAGE_STALE_SECS {
         format!(" AGENT USAGE  (stale {}m) ", age / 60)
     } else {
@@ -1111,8 +1127,6 @@ fn proc_table<'a>(
     .block(Block::default().borders(Borders::ALL).title(title.to_string()))
 }
 
-// ---------- helpers ----------
-
 /// Returns foreground style for `color`, omitting ANSI colour when `no_color` is set.
 fn fg_style(color: Color, no_color: bool) -> Style {
     if no_color {
@@ -1140,13 +1154,17 @@ fn is_ai(proc_info: &sysinfo::Process, extra_keywords: &[String]) -> bool {
         .exe()
         .map(|path| path.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let cmd_args: Vec<String> = proc_info
-        .cmd()
-        .iter()
-        .take(6)
-        .map(|arg| arg.to_string_lossy().to_lowercase())
-        .collect();
-    is_ai_match(&name_lower, &exe_lower, &cmd_args, extra_keywords)
+    if INTERPRETERS.iter().any(|interp| name_lower.contains(interp)) {
+        let cmd_args: Vec<String> = proc_info
+            .cmd()
+            .iter()
+            .take(6)
+            .map(|arg| arg.to_string_lossy().to_lowercase())
+            .collect();
+        is_ai_match(&name_lower, &exe_lower, &cmd_args, extra_keywords)
+    } else {
+        is_ai_match(&name_lower, &exe_lower, &[], extra_keywords)
+    }
 }
 
 /// Pure matcher for AI process classification against name, executable path, and interpreter argv.
@@ -1156,11 +1174,13 @@ fn is_ai_match(
     cmd_args_lower: &[String],
     extra_keywords: &[String],
 ) -> bool {
-    let mut hay = String::with_capacity(name_lower.len() + exe_lower.len());
+    let mut hay = String::with_capacity(name_lower.len() + exe_lower.len() + 2);
     hay.push_str(name_lower);
+    hay.push(' ');
     hay.push_str(exe_lower);
     if INTERPRETERS.iter().any(|interp| name_lower.contains(interp)) {
         for arg in cmd_args_lower.iter().take(6) {
+            hay.push(' ');
             hay.push_str(arg);
         }
     }
@@ -1182,9 +1202,10 @@ fn rate_of(rates: &NetRates, pid: Pid) -> (f64, f64) {
 
 /// Builds a ratatui gauge coloured by [`load_color`], honouring `no_color`.
 fn gauge<'a>(percent: f32, label: &str, no_color: bool) -> Gauge<'a> {
+    let finite_pct = if percent.is_finite() { percent } else { 0.0 };
     Gauge::default()
-        .gauge_style(fg_style(load_color(percent), no_color))
-        .ratio((percent as f64 / 100.0).clamp(0.0, 1.0))
+        .gauge_style(fg_style(load_color(finite_pct), no_color))
+        .ratio((finite_pct as f64 / 100.0).clamp(0.0, 1.0))
         .label(label.to_string())
 }
 
@@ -1230,6 +1251,7 @@ fn agent_usage(owo_home: Option<&Path>) -> Option<Usage> {
     static LAST: Mutex<(i64, Option<Usage>)> = Mutex::new((0, None));
     let now = epoch();
     let mut last = lock_recover(&LAST);
+    // saturating_sub - clock step backwards stays below USAGE_POLL_SECS rather than overflowing
     if now.saturating_sub(last.0) >= USAGE_POLL_SECS {
         last.0 = now;
         if let Some(usage) = read_usage(owo_home) {
@@ -1317,13 +1339,27 @@ fn tz_offset() -> i64 {
     })
 }
 
-/// Parses an RFC-style UTC offset such as `-0530` into signed seconds (`-19800`).
+/// Parses an RFC-style UTC offset (`+HHMM` or `-HHMM`, e.g. `-0530` -> `-19800`).
 fn parse_tz(s: &str) -> Option<i64> {
-    let (sign, hm) = s.split_at(s.len().checked_sub(4)?);
-    let hours = hm.get(..2)?.parse::<i64>().ok()?;
-    let mins = hm.get(2..4)?.parse::<i64>().ok()?;
+    if !s.is_ascii() || s.len() != 5 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let sign = match bytes[0] {
+        b'+' => 1_i64,
+        b'-' => -1_i64,
+        _ => return None,
+    };
+    if !bytes[1..].iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let hours = s[1..3].parse::<i64>().ok()?;
+    let mins = s[3..5].parse::<i64>().ok()?;
+    if hours >= 24 || mins >= 60 {
+        return None;
+    }
     let secs = hours.checked_mul(3600)?.checked_add(mins.checked_mul(60)?)?;
-    Some(if sign.starts_with('-') { -secs } else { secs })
+    secs.checked_mul(sign)
 }
 
 /// Formats token counts as raw under 1000 or floored thousands (`149032 -> 149k`).
@@ -1361,9 +1397,9 @@ fn bytes(b: u64) -> String {
     }
 }
 
-/// Formats bytes/sec throughput, rendering `-` below 1 B/s.
+/// Formats bytes/sec throughput, rendering `-` below 1 B/s or on non-finite values.
 fn rate(bps: f64) -> String {
-    if bps < 1.0 {
+    if !bps.is_finite() || bps < 1.0 {
         "-".into()
     } else {
         format!("{}/s", bytes(bps as u64))
@@ -1379,17 +1415,32 @@ mod tests {
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    fn fresh_temp_dir(prefix: &str) -> Result<PathBuf, std::io::Error> {
-        let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!(
-            "owo-monitor-{prefix}-{}-{id}",
-            std::process::id()
-        ));
-        if dir.exists() {
-            fs::remove_dir_all(&dir)?;
+    /// RAII temporary test directory removed automatically when dropped.
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Result<Self, std::io::Error> {
+            let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = env::temp_dir().join(format!(
+                "owo-monitor-{prefix}-{}-{id}",
+                std::process::id()
+            ));
+            if dir.exists() {
+                fs::remove_dir_all(&dir)?;
+            }
+            fs::create_dir_all(&dir)?;
+            Ok(Self(dir))
         }
-        fs::create_dir_all(&dir)?;
-        Ok(dir)
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
@@ -1401,10 +1452,15 @@ mod tests {
         assert_eq!(bytes(512), "512B");
         assert_eq!(bytes(2048), "2.0K");
         assert_eq!(rate(0.4), "-");
+        assert_eq!(rate(f64::NAN), "-");
+        assert_eq!(rate(f64::INFINITY), "-");
         assert_eq!(rate(2048.0), "2.0K/s");
         assert_eq!(bar(50.0, 4), "██··");
+        assert_eq!(bar(f32::NAN, 4), "····");
         assert_eq!(pct(1, 4), 25.0);
         assert_eq!(pct(1, 0), 0.0);
+        let _ = gauge(f32::NAN, "nan", false);
+        let _ = gauge(f32::INFINITY, "inf", true);
     }
 
     #[test]
@@ -1423,6 +1479,11 @@ mod tests {
         assert_eq!(parse_tz("-0530"), Some(-19_800));
         assert_eq!(parse_tz("+0200"), Some(7_200));
         assert_eq!(parse_tz("nope"), None);
+        assert_eq!(parse_tz("ééééé"), None);
+        assert_eq!(parse_tz("+-100"), None);
+        assert_eq!(parse_tz("foo0530"), None);
+        assert_eq!(parse_tz("+2500"), None);
+        assert_eq!(parse_tz("+0560"), None);
         assert_eq!(clock_str(0), "00:00:00");
         assert_eq!(clock_str(-1), "23:59:59");
         assert_eq!(clock_str(86_399 + 86_400), "23:59:59");
@@ -1439,43 +1500,39 @@ mod tests {
 
     #[test]
     fn resolves_owo_home_precedence() -> TestResult {
-        let root = fresh_temp_dir("owo-home")?;
-        let explicit = root.join("explicit");
+        let root = TempDirGuard::new("owo-home")?;
+        let explicit = root.path().join("explicit");
         let explicit_trailing = format!("{}/", explicit.display());
 
-        // 1. Explicit OWO_HOME wins over everything and strips trailing slash.
         assert_eq!(
-            resolve_owo_home_from(Some(OsStr::new(&explicit_trailing)), Some(root.as_os_str())),
+            resolve_owo_home_from(
+                Some(OsStr::new(&explicit_trailing)),
+                Some(root.path().as_os_str())
+            ),
             Some(explicit)
         );
 
-        // 4. Fresh home defaults to ~/.owo.
-        let fresh_home = root.join("fresh");
+        let fresh_home = root.path().join("fresh");
         fs::create_dir_all(&fresh_home)?;
         assert_eq!(
             resolve_owo_home_from(None, Some(fresh_home.as_os_str())),
             Some(fresh_home.join(".owo"))
         );
 
-        // 3. Legacy ~/context fallback when ~/.owo is absent.
-        let legacy_home = root.join("legacy");
+        let legacy_home = root.path().join("legacy");
         fs::create_dir_all(legacy_home.join("context"))?;
         assert_eq!(
             resolve_owo_home_from(None, Some(legacy_home.as_os_str())),
             Some(legacy_home.join("context"))
         );
 
-        // 2. ~/.owo wins over ~/context when both exist.
         fs::create_dir_all(legacy_home.join(".owo"))?;
         assert_eq!(
             resolve_owo_home_from(None, Some(legacy_home.as_os_str())),
             Some(legacy_home.join(".owo"))
         );
 
-        // Both missing returns None.
         assert_eq!(resolve_owo_home_from(None, None), None);
-
-        fs::remove_dir_all(&root)?;
         Ok(())
     }
 
@@ -1497,11 +1554,9 @@ UNQUOTED_VALUE=ignored
         );
         assert_eq!(cfg.ai_process_keywords, vec!["codex", "opencode", "aider"]);
 
-        // Empty values and missing keys fall back cleanly to defaults.
         let empty = parse_machine_env("PROJECT_ROOT=\"\"\nSESSION_LOGS_GLOB=''\n");
         assert_eq!(empty, MachineConfig::default());
 
-        // Single-quoted escaped apostrophe round-trips properly.
         let escaped = parse_machine_env("PROJECT_ROOT='team'\\''s-code'\n");
         assert_eq!(escaped.project_root.as_deref(), Some("team's-code"));
     }
@@ -1510,7 +1565,6 @@ UNQUOTED_VALUE=ignored
     fn resolves_projects_dir_and_display_label() {
         let home = Path::new("/home/user");
 
-        // OWO_PROJECTS_DIR overrides PROJECT_ROOT.
         assert_eq!(
             resolve_projects_dir(Some("/var/work/"), Some("projects/alpha"), home),
             PathBuf::from("/var/work")
@@ -1524,7 +1578,6 @@ UNQUOTED_VALUE=ignored
             PathBuf::from("/home/user/projects/tilde")
         );
 
-        // PROJECT_ROOT used when OWO_PROJECTS_DIR is unset or empty.
         assert_eq!(
             resolve_projects_dir(Some(""), Some("projects/beta"), home),
             PathBuf::from("/home/user/projects/beta")
@@ -1534,13 +1587,11 @@ UNQUOTED_VALUE=ignored
             PathBuf::from("/opt/repos")
         );
 
-        // Default is $HOME/code.
         assert_eq!(
             resolve_projects_dir(None, None, home),
             PathBuf::from("/home/user/code")
         );
 
-        // Display label shortens $HOME prefix to ~.
         assert_eq!(
             display_root_label(Path::new("/home/user/projects/alpha"), home),
             "~/projects/alpha"
@@ -1551,7 +1602,6 @@ UNQUOTED_VALUE=ignored
 
     #[test]
     fn parses_full_and_partial_usage_rows() {
-        // Full 6-field row parses completely.
         assert_eq!(
             parse_usage("100\t27\t1h31m\t18\t6d5h\t-7\n"),
             Some(Usage {
@@ -1564,7 +1614,6 @@ UNQUOTED_VALUE=ignored
             })
         );
 
-        // Trailing empty pace field preserves all 6 fields (regression test for trim_end bug).
         assert_eq!(
             parse_usage("1700000000\t32\t3h\t5\t6d\t\n"),
             Some(Usage {
@@ -1577,7 +1626,6 @@ UNQUOTED_VALUE=ignored
             })
         );
 
-        // Blank and unparseable individual fields degrade to None instead of dropping the row.
         assert_eq!(
             parse_usage("100\tabc\t\t18\t\tnot-int\r\n"),
             Some(Usage {
@@ -1601,26 +1649,25 @@ UNQUOTED_VALUE=ignored
             })
         );
 
-        // Fewer than 6 fields or unparseable epoch are rejected.
         assert_eq!(parse_usage("100\t27\t1h31m\n"), None);
         assert_eq!(parse_usage("bad-epoch\t27\t1h31m\t18\t6d5h\t-7\n"), None);
     }
 
     #[test]
     fn finds_projects_including_agents_md_without_descending_into_them() -> TestResult {
-        let root = fresh_temp_dir("proj-walk")?;
-        fs::create_dir_all(root.join("projects/alpha/docs"))?;
-        fs::create_dir_all(root.join("projects/alpha/context"))?;
-        fs::create_dir_all(root.join("projects/beta/.git"))?;
-        fs::create_dir_all(root.join("projects/gamma/nested/docs"))?;
-        fs::write(root.join("projects/gamma/AGENTS.md"), "# Agent rules\n")?;
-        fs::create_dir_all(root.join("projects/empty-container/sub"))?;
+        let root = TempDirGuard::new("proj-walk")?;
+        fs::create_dir_all(root.path().join("projects/alpha/docs"))?;
+        fs::create_dir_all(root.path().join("projects/alpha/context"))?;
+        fs::create_dir_all(root.path().join("projects/beta/.git"))?;
+        fs::create_dir_all(root.path().join("projects/gamma/nested/docs"))?;
+        fs::write(root.path().join("projects/gamma/AGENTS.md"), "# Agent rules\n")?;
+        fs::create_dir_all(root.path().join("projects/empty-container/sub"))?;
 
         let mut found = Vec::new();
-        find_projects(&root, 0, &mut found);
+        find_projects(root.path(), 0, &mut found);
         let mut labels: Vec<String> = Vec::with_capacity(found.len());
         for path in &found {
-            labels.push(path.strip_prefix(&root)?.display().to_string());
+            labels.push(path.strip_prefix(root.path())?.display().to_string());
         }
         labels.sort();
         assert_eq!(
@@ -1644,8 +1691,6 @@ UNQUOTED_VALUE=ignored
                 label: "add a clock".to_string(),
             }]
         );
-
-        fs::remove_dir_all(&root)?;
         Ok(())
     }
 
@@ -1660,27 +1705,38 @@ UNQUOTED_VALUE=ignored
             &["python3".to_string(), "run_vllm.py".to_string()],
             &[],
         ));
-        // Non-interpreter shell running inside an AI folder is not flagged via argv.
         assert!(!is_ai_match(
             "zsh",
             "/bin/zsh",
             &["zsh".to_string(), "/home/user/ollama/script.sh".to_string()],
             &custom,
         ));
+        assert!(!is_ai_match("shell", "mtool", &[], &[]));
     }
 
     #[test]
-    fn session_scan_reads_jsonl_and_skips_wrappers_and_symlinks() -> TestResult {
-        let root = fresh_temp_dir("sessions")?;
-        let transcript = root.join("session-1.jsonl");
+    fn session_scan_reads_jsonl_and_skips_wrappers_malformed_empty_and_symlinks() -> TestResult {
+        let root = TempDirGuard::new("sessions")?;
+        let transcript = root.path().join("session-1.jsonl");
         let lines = [
-            r#"{"type":"user","cwd":"/home/user/projects/alpha","message":{"content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"user","cwd":"/home/user/projects/alpha","message":"non-dict-should-not-crash"}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
             r#"{"type":"user","message":{"content":[{"type":"text","text":"build   owo-monitor"}]}}"#,
-            r#"{"type":"assistant","message":{"usage":{"input_tokens":1000,"cache_creation_input_tokens":500,"cache_read_input_tokens":2500}}}"#,
+            r#"{"type":"assistant","message":"non-dict-assistant"}"#,
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":1000,"cache_creation_input_tokens":"bad","cache_read_input_tokens":2500}}}"#,
         ];
         fs::write(&transcript, format!("{}\n", lines.join("\n")))?;
 
-        let pattern = root.join("*.jsonl");
+        let metadata_only = root.path().join("session-empty.jsonl");
+        fs::write(&metadata_only, r#"{"type":"system","cwd":"/home/user"}"#)?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(&transcript, root.path().join("session-link.jsonl"))?;
+        }
+
+        let pattern = root.path().join("*.jsonl");
         let output = Command::new("python3")
             .args(["-c", SESSION_SCAN, &pattern.to_string_lossy()])
             .output()?;
@@ -1688,18 +1744,15 @@ UNQUOTED_VALUE=ignored
 
         let parsed = parse_sessions(&String::from_utf8_lossy(&output.stdout));
         assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].tokens, 4000);
+        assert_eq!(parsed[0].tokens, 3500);
         assert_eq!(parsed[0].cwd, "/home/user/projects/alpha");
         assert_eq!(parsed[0].label, "build owo-monitor");
 
-        // Empty glob prints nothing and succeeds cleanly.
         let empty = Command::new("python3")
             .args(["-c", SESSION_SCAN, ""])
             .output()?;
         assert!(empty.status.success());
         assert!(empty.stdout.is_empty());
-
-        fs::remove_dir_all(&root)?;
         Ok(())
     }
 
@@ -1708,16 +1761,14 @@ UNQUOTED_VALUE=ignored
     fn find_projects_skips_symlinks() -> TestResult {
         use std::os::unix::fs::symlink;
 
-        let root = fresh_temp_dir("symlink-walk")?;
-        let real_project = root.join("alpha");
+        let root = TempDirGuard::new("symlink-walk")?;
+        let real_project = root.path().join("alpha");
         fs::create_dir_all(real_project.join(".git"))?;
-        symlink(&real_project, root.join("alpha-link"))?;
+        symlink(&real_project, root.path().join("alpha-link"))?;
 
         let mut found = Vec::new();
-        find_projects(&root, 0, &mut found);
+        find_projects(root.path(), 0, &mut found);
         assert_eq!(found, vec![real_project]);
-
-        fs::remove_dir_all(&root)?;
         Ok(())
     }
 
