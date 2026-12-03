@@ -5,7 +5,7 @@ description: "Clean slate audit: measure how far a repo is from a clean slate, s
 
 # Clean slate audit
 
-**Clean slate** is defined in RULE-018 (`~/context/harness/rules/AGENTS.md`).
+**Clean slate** is defined in RULE-018 (`$OWO_HOME/harness/rules/AGENTS.md`).
 
 This audit only suggests: the tracker stays untouched until the human says yes to an item (step 4).
 
@@ -68,7 +68,7 @@ Add the report as a new tab in the project's audit artifact (RULE-046), in three
 2. **Items:** one line each - `#N <title> - <bucket> - <evidence>`.
 3. **Order:** the sequence that shrinks the count fastest, noting what unblocks what. It runs: closes, merge-intos, stale PRs and needs-human calls (one human yes or answer each); then PRs ready for review; then finishes and PRs that need changes; then implements - Small, then Standard, then Operational and Research.
 
-Then log the run (RULE-022, RULE-046): append a dated entry to the project's log in `~/context/audits/` (named per RULE-020). The headline is the distance. The entry names the run's tab.
+Then log the run (RULE-022, RULE-046): append a dated entry to the project's log in `$OWO_HOME/audits/` (named per RULE-020). The headline is the distance. The entry names the run's tab.
 
 Done when the report's item count matches step 1's, each item has a place in the order, the run's tab is in the project's audit artifact, and the log entry is appended.
 

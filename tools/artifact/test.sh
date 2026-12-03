@@ -1,22 +1,36 @@
 #!/bin/bash
 set -euo pipefail
 # The checks for artifact.sh - run it with: bash tools/artifact/test.sh
-# Every run gets a throwaway HOME and a fake opener, so no browser opens and the real ~/context is never touched
+# Every run gets a throwaway HOME and a fake opener, so no browser opens and the real $OWO_HOME is never touched
 
 script_path="$(cd "$(dirname "$0")" && pwd)/artifact.sh"
 scratch_folder="$(mktemp -d)"
 trap 'rm -rf "$scratch_folder"' EXIT
 
 fake_home="$scratch_folder/home"
-artifact_folder="$fake_home/context/artifacts"
+artifact_folder="$fake_home/.owo/artifacts"
 opened_record="$scratch_folder/opened"
 fake_bin="$scratch_folder/bin"
 mkdir -p "$fake_home" "$fake_bin"
 
 # The fake opener writes down what it was asked to open, in place of a browser
 printf '#!/bin/bash\nprintf "%%s\\n" "$1" >> "%s"\n' "$opened_record" > "$fake_bin/fake-opener"
-# The fake scp copies a local file in place of fetching one from a host - the source's host: part is dropped
-printf '#!/bin/bash\ncp "%s/remote-latest.html" "${@: -1}"\n' "$scratch_folder" > "$fake_bin/scp"
+# The fake scp serves files from $scratch_folder/remotes/<host>/<relpath> so tests cover both .owo and legacy context/ pull paths
+cat > "$fake_bin/scp" <<EOF
+#!/bin/bash
+set -euo pipefail
+src="\${@: -2:1}"
+dst="\${@: -1}"
+host="\${src%%:*}"
+rel="\${src#*:}"
+target="$scratch_folder/remotes/\$host/\$rel"
+if [ -f "\$target" ]; then
+    cp "\$target" "\$dst"
+    exit 0
+fi
+echo "scp: \$rel: No such file or directory" >&2
+exit 1
+EOF
 chmod +x "$fake_bin/fake-opener" "$fake_bin/scp"
 
 failure_count=0
@@ -101,12 +115,41 @@ check "reopening adds no log line" [ "$(wc -l < "$artifact_folder/log.tsv" | tr 
 run_local open "Audit Report: Q4!" "$scratch_folder/page.html" > /dev/null
 check "an update keeps one entry in list" [ "$(run_local list | grep -c 'Audit Report')" -eq 1 ]
 
-# Pull - fetches the host's latest file and opens it here
-echo '<html><body>from devbox</body></html>' > "$scratch_folder/remote-latest.html"
+# Pull - fetches the host's latest file from .owo first, and falls back to legacy context/ for mixed-version hosts
+mkdir -p "$scratch_folder/remotes/devbox/.owo/artifacts"
+echo '<html><body>from devbox</body></html>' > "$scratch_folder/remotes/devbox/.owo/artifacts/latest.html"
 rm -f "$opened_record"
 run_local pull devbox > /dev/null
-check "pull stores the host's latest" cmp -s "$scratch_folder/remote-latest.html" "$artifact_folder/devbox-latest.html"
+check "pull stores the host's latest (.owo)" cmp -s "$scratch_folder/remotes/devbox/.owo/artifacts/latest.html" "$artifact_folder/devbox-latest.html"
 check "pull opens it" [ "$(cat "$opened_record")" = "$artifact_folder/devbox-latest.html" ]
+
+mkdir -p "$scratch_folder/remotes/legacybox/context/artifacts"
+echo '<html><body>from legacybox</body></html>' > "$scratch_folder/remotes/legacybox/context/artifacts/latest.html"
+rm -f "$opened_record"
+run_local pull legacybox > /dev/null
+check "pull falls back to legacy context/artifacts/latest.html" cmp -s "$scratch_folder/remotes/legacybox/context/artifacts/latest.html" "$artifact_folder/legacybox-latest.html"
+check "pull fallback opens it" [ "$(cat "$opened_record")" = "$artifact_folder/legacybox-latest.html" ]
+
+set +e
+pull_err="$(run_local pull missingbox)"
+pull_rc=$?
+set -e
+check "pull fails when neither remote path exists" [ "$pull_rc" -ne 0 ]
+check "pull failure explains what to check" contains "$pull_err" "could not fetch latest.html from missingbox"
+
+# Explicit OWO_HOME overrides default ~/.owo
+explicit_owo="$scratch_folder/explicit-owo"
+rm -f "$opened_record"
+env -i HOME="$fake_home" OWO_HOME="$explicit_owo" PATH="$fake_bin:$PATH" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Explicit Home" "$scratch_folder/page.html" > /dev/null
+check "explicit OWO_HOME stores artifact under OWO_HOME/artifacts" cmp -s "$scratch_folder/page.html" "$explicit_owo/artifacts/explicit-home.html"
+
+# Legacy ~/context fallback when ~/.owo is absent
+legacy_home="$scratch_folder/legacy-home"
+mkdir -p "$legacy_home/context"
+rm -f "$opened_record"
+env -i HOME="$legacy_home" PATH="$fake_bin:$PATH" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Legacy Home" "$scratch_folder/page.html" > /dev/null
+check "legacy ~/context fallback stores artifact under ~/context/artifacts" cmp -s "$scratch_folder/page.html" "$legacy_home/context/artifacts/legacy-home.html"
+check "legacy ~/context fallback does not create ~/.owo" [ ! -e "$legacy_home/.owo" ]
 
 # Opened twice within 30 seconds - a hook and the agent both open each new artifact, so the second only prints the block
 rm -f "$opened_record"

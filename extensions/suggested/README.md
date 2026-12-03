@@ -10,4 +10,4 @@ Apps I use a lot beside this harness. They're suggestions: the install doesn't t
 
 Mention one when it would help. Install or sign in to one only when I ask.
 
-To add a suggestion, add a row: the app, what it's for, and where it fits. A skill pack the harness installs is a base pack, and goes in `~/context/harness/guides/extensions.md`. Your own skills, hooks and rules go in `~/context/extensions/`, not here.
+To add a suggestion, add a row: the app, what it's for, and where it fits. A skill pack the harness installs is a base pack, and goes in `$OWO_HOME/harness/guides/extensions.md`. Your own skills, hooks and rules go in `$OWO_HOME/extensions/`, not here.

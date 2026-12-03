@@ -3,7 +3,7 @@
 Closes a ticket at step 13 of `/ticket-runbook`, the one checked way to close it. It refuses while any Rollout step from 1 to 12 is unticked, or ticked with no `step N:` log comment; a step marked `- [-]` (n/a) needs no log. Once every step passes, it closes the issue and removes its `runbook:` labels. Other labels stay.
 
 ```
-~/context/harness/tools/ticket-close/ticket-close.sh <issue> [--repo <owner/repo>] [--dry-run]
+"$OWO_HOME/harness/tools/ticket-close/ticket-close.sh" <issue> [--repo <owner/repo>] [--dry-run]
 ```
 
 - `--repo` names the repo when you run it outside a clone, as after step 11's teardown.
@@ -19,7 +19,7 @@ Nothing to build or install: it runs from the harness clone. Uninstall with the 
 ## Check
 
 ```
-bash ~/context/harness/tools/ticket-close/test.sh
+bash "$OWO_HOME/harness/tools/ticket-close/test.sh"
 ```
 
 Prints `all checks passed`. It runs against a fake `gh`, so it touches no repo.

@@ -2,15 +2,15 @@
 
 How anything written as me should sound: code comments, docs, PR bodies, tickets, Slack and email.
 
-Rule IDs: see Rule IDs in `~/context/harness/rules/AGENTS.md`.
+Rule IDs: see Rule IDs in `$OWO_HOME/harness/rules/AGENTS.md`.
 
-Which comments and docstrings to write lives in `~/context/harness/skills/cleanup-comments/SKILL.md`: the Keep list in step 1, and step 3.
+Which comments and docstrings to write lives in `$OWO_HOME/harness/skills/cleanup-comments/SKILL.md`: the Keep list in step 1, and step 3.
 
 These defaults establish a direct, plain-English baseline until you override them in extensions/voice.md.
 
 **VOICE-001 - Your samples win**
 
-`~/context/extensions/voice.md`, once filled in, wins over the defaults.
+`$OWO_HOME/extensions/voice.md`, once filled in, wins over the defaults.
 
 ## Code comments
 

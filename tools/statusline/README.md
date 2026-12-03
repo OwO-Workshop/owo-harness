@@ -8,9 +8,9 @@ For example:
 
     Big-Model 2·high │ ctx 27% 268k │ 5h 32% ⟳3h36m │ 7d 5% ⟳6d8h │ pace +4%
 
-No script ships: build this spec as one executable file, `statusline.py`, in Python stdlib only, so there's nothing to pin. Of `~/context/harness/guides/programming.md`, follow only Stack (PROG-024) and Dependencies (PROG-026, PROG-027). It has no test file - Check below is its test. The harness must run a command for its status line.
+No script ships: build this spec as one executable file, `statusline.py`, in Python stdlib only, so there's nothing to pin. Of `$OWO_HOME/harness/guides/programming.md`, follow only Stack (PROG-024) and Dependencies (PROG-026, PROG-027). It has no test file - Check below is its test. The harness must run a command for its status line.
 
-Step 6 of `~/context/harness/INSTALL.md` says where the file goes and how to wire it.
+Step 6 of `$OWO_HOME/harness/INSTALL.md` says where the file goes and how to wire it.
 
 ## Input
 
@@ -73,7 +73,7 @@ ANSI SGR codes: green, yellow, red and bold red for the scales, bold and dim for
 
 ## Usage cache
 
-Every run with any plan-window input present also writes one row to `~/context/cache/usage.txt`. The system dashboard (`~/context/harness/tools/system-tui/`) reads it. The path names no harness, so every agent shares it.
+Every run with any plan-window input present also writes one row to `$OWO_HOME/cache/usage.txt`. The system dashboard (`$OWO_HOME/harness/tools/system-tui/`) reads it. The path names no harness, so every agent shares it.
 
 The row is tab-separated, then a newline: `epoch`, `5h %`, `5h reset`, `7d %`, `7d reset`, `pace`. `epoch` is now, in whole seconds. The resets are in the reset countdown format. The percentages and pace are whole numbers. A missing value is an empty field.
 
@@ -87,10 +87,10 @@ With `FIELDS` filled in, pipe a sample holding only a model (`Big-Model`), a con
 
 Then:
 
-1. Add the four plan-window inputs. Done when all five segments print and `~/context/cache/usage.txt` holds a fresh six-field row.
+1. Add the four plan-window inputs. Done when all five segments print and `$OWO_HOME/cache/usage.txt` holds a fresh six-field row.
 2. Pipe `not json`. Done when it prints `statusline` and exits 0.
 3. Open a new session. Done when the line shows under the prompt.
 
 ## Uninstall
 
-Remove the status line setting that points at `statusline.py`, then delete the file from your harness's global home and `~/context/cache/usage.txt`. Done when a new session shows no status line.
+Remove the status line setting that points at `statusline.py`, then delete the file from your harness's global home and `$OWO_HOME/cache/usage.txt`. Done when a new session shows no status line.

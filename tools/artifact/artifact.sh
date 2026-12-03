@@ -4,8 +4,10 @@ set -euo pipefail
 # On a remote session it launches nothing, and prints the block with the shortest thing that opens it from the laptop
 # Usage is in usage() below, and the README beside this script
 
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/owo-home.sh"
+
 # Every artifact lives here, so each one has a short path that survives scratch cleanup
-ARTIFACT_FOLDER="$HOME/context/artifacts"
+ARTIFACT_FOLDER="$OWO_HOME/artifacts"
 # One line per open or pull: ISO date, title, target - the list of what exists, newest last
 ARTIFACT_LOG="$ARTIFACT_FOLDER/log.tsv"
 # Always the HTML file opened last, so a laptop can fetch it with one short command
@@ -225,7 +227,8 @@ pull_latest() {
     mkdir -p "$ARTIFACT_FOLDER" || fail "could not make $ARTIFACT_FOLDER - check your home folder is writable"
     local local_copy
     local_copy="$ARTIFACT_FOLDER/$(safe_name "$title").html"
-    scp -q "$host:context/artifacts/latest.html" "$local_copy" ||
+    scp -q "$host:.owo/artifacts/latest.html" "$local_copy" 2>/dev/null ||
+        scp -q "$host:context/artifacts/latest.html" "$local_copy" ||
         fail "could not fetch latest.html from $host - check ssh $host works, and that an HTML artifact was opened there"
     register_and_open "$title" "$local_copy"
 }

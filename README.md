@@ -5,8 +5,8 @@ A base harness for any coding agent, part of **The OwO Line**: the rules every a
 ```mermaid
 %%{init: {"flowchart": {"curve": "basis"}}}%%
 flowchart TB
-    extensions("<b>your extensions</b><br/>skills, hooks, rules, voice<br/>~/context/extensions/")
-    harness("<b>this harness</b><br/>rules, guides, skills, tools, packs<br/>~/context/harness/")
+    extensions("<b>your extensions</b><br/>skills, hooks, rules, voice<br/>$OWO_HOME/extensions/")
+    harness("<b>this harness</b><br/>rules, guides, skills, tools, packs<br/>$OWO_HOME/harness/")
     coding("<b>your coding harness</b><br/>the agent that runs the work")
     extensions -- "sits on" --> harness
     harness -- "sits on" --> coding
@@ -20,7 +20,7 @@ flowchart TB
 
 Each layer sits on the one below it: this harness is a soft layer over your coding harness, and your own extensions sit on top.
 
-It's cloned to `~/context/harness/`. This machine's own data sits beside it in `~/context/`, outside this repo - `INSTALL.md` maps the layout.
+It's cloned to `$OWO_HOME/harness/` (`$OWO_HOME` defaults to `~/.owo`, and automatically falls back to `~/context` on existing installs when unset and `~/.owo` is absent). This machine's own data sits beside it in `$OWO_HOME/`, outside this repo - `INSTALL.md` maps the layout.
 
 ## Install
 
@@ -36,7 +36,7 @@ It clones the repo and follows `INSTALL.md`. It asks you one thing: back up and 
 - `rules/AGENTS.md` - the rules every agent loads, and a map of everything else.
 - `guides/` - programming, voice, and extensions: the skill packs this harness installs, and your own skills, hooks and rules.
 - `skills/` - the skills this harness ships.
-- `extensions/suggested/` - apps worth having beside the harness. Suggestions only; nothing installs them. Not `~/context/extensions/`, the machine's own.
+- `extensions/suggested/` - apps worth having beside the harness. Suggestions only; nothing installs them. Not `$OWO_HOME/extensions/`, the machine's own.
 - `templates/` - blanks a machine fills in: the credentials index, and the extensions folder.
 - `tools/` - small tools every machine gets.
 

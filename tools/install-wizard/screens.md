@@ -50,7 +50,7 @@ At step 0, on the card:
 🧭 Install - 0 of 9 done
 ▸ doing      0  Clone, ask, and optionally wipe
                 waiting on your reply
-· to do      1  Lay down ~/context
+· to do      1  Lay down $OWO_HOME
 · to do      2  Know your harness
 · to do      3  Harness wiring
 · to do      4  Skill packs
@@ -67,13 +67,13 @@ Step 0's one question. Every later step runs without asking, so this card is the
 ```text
 🧭 One reply, then I install
 
-Wipe - zipped to ~/context/backups/, then deleted
+Wipe - zipped to $OWO_HOME/backups/, then deleted
   <size, right-aligned in 6>  <path>  <table|crawl>
-  Keep      <~/context items kept>
+  Keep      <$OWO_HOME items kept>
   Stays     <your own home> - I'm running out of it
   Sessions  <harness> <id> <idle|busy> - quit or idle it
 
-Settings - saved to ~/context/machine.env
+Settings - saved to $OWO_HOME/machine.env
   <KEY, padded to 25>  <value>  <(saved)|(default)>
 
   Reply     "wipe" - back up, wipe, then install
@@ -89,16 +89,16 @@ Settings - saved to ~/context/machine.env
 ```text
 🧭 One reply, then I install
 
-Wipe - zipped to ~/context/backups/, then deleted
+Wipe - zipped to ~/.owo/backups/, then deleted
    1.2G  ~/.agent-one                 table
     84M  ~/.agent-two                 table
     12M  ~/.config/agent-three        crawl
-   310M  ~/context                    table
+   310M  ~/.owo                       table
   Keep      credentials
   Stays     ~/.agent-one - I'm running out of it
   Sessions  agent-two 7f3a idle - quit or idle it
 
-Settings - saved to ~/context/machine.env
+Settings - saved to ~/.owo/machine.env
   HARNESSES                  agent-one agent-two
   MACROS_HARNESS             agent-one
   WORKSPACE_FOLDER
@@ -131,17 +131,17 @@ One per step, when its check is done. Each part of the step's Check line gets it
 A step that doesn't run is `⏭️ Step <n> skipped: <step name>`, with a `Why` row in place of `Did` and `Check`.
 
 ```text
-✅ Step 1 done: Lay down ~/context
+✅ Step 1 done: Lay down $OWO_HOME
 
-  Did       moved the clone to ~/context/harness, made the
+  Did       moved the clone to ~/.owo/harness, made the
             folders, copied both templates (cp -n kept 0)
-  Check     ✓ pass  git -C ~/context/harness status
+  Check     ✓ pass  git -C ~/.owo/harness status
                     nothing to commit, working tree clean
-            ✓ pass  ls ~/context
+            ✓ pass  ls ~/.owo
                     artifacts audits backups cache
                     credentials extensions harness
                     machine.env repos secret-access
-            ✓ pass  ls ~/context/extensions
+            ✓ pass  ls ~/.owo/extensions
                     README.md aliases.zsh hooks rules.md
                     skills voice.md
   Next      step 2, Know your harness
@@ -164,7 +164,7 @@ When a check fails or a command errors. End on `Next` when you have something to
 ```text
 ❌ Step 5 failed: Machine settings
 
-  Ran       bash -c 'source ~/context/machine.env &&
+  Ran       bash -c 'source ~/.owo/machine.env &&
             "${QUICK_MODEL_COMMAND[@]}" "say hi"'
   Output    bash: agent-one-quick: command not found
   Cause     QUICK_MODEL_COMMAND names a command that isn't
@@ -202,12 +202,12 @@ Undo
 🏁 Install finished - 8 of 9 done, 5 left for you
 
 Done, and the check that proves it
-✓ done       0  wiped to ~/context/backups/2026-01-05.zip,
-                settings in ~/context/machine.env
+✓ done       0  wiped to ~/.owo/backups/2026-01-05.zip,
+                settings in ~/.owo/machine.env
                 Settings Check: 10
-✓ done       1  ~/context/, with this repo in harness/
-                ls ~/context: all 10 names
-✓ done       2  agent-one's facts in ~/context/harnesses.md
+✓ done       1  ~/.owo/, with this repo in harness/
+                ls ~/.owo: all 10 names
+✓ done       2  agent-one's facts in ~/.owo/harnesses.md
                 18 of 18 facts have a value and a source
 ✓ done       3  rules copy at ~/.agent-one/AGENTS.md,
                 25 skills linked, 2 hooks wired
@@ -229,15 +229,15 @@ Skipped, and why
 
 Left for you
 ! needs you  6  bind the macro keys
-                ~/context/harness/tools/macros/README.md
+                ~/.owo/harness/tools/macros/README.md
 ! needs you  7  fill the ? cells: db-main host, api-x
-                ~/context/credentials/README.md
+                ~/.owo/credentials/README.md
 ! needs you  8  before each repo's first ticket, type
                 there:
                 /mattpocock-skills:setup-matt-pocock-skills
 ! needs you  0  resume agent-two session 7f3a - its ID
                 and folder are in the open-sessions file
-                in ~/context/backups/
+                in ~/.owo/backups/
 ! needs you  0  optional: delete ~/.agent-one to leave it
                 bare - then redo steps 3, 4 and 6's
                 status line in a fresh session
@@ -248,7 +248,7 @@ Not checked
                 plan limits
 
 Undo
-  Ask me to run Uninstall in ~/context/harness/INSTALL.md.
+  Ask me to run Uninstall in ~/.owo/harness/INSTALL.md.
   It removes the rules copy, skill links, hooks and tools.
-  ~/context/ data and the workspace folder stay.
+  ~/.owo/ data and the workspace folder stay.
 ```

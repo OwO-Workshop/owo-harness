@@ -4,7 +4,7 @@ A full-screen terminal dashboard for a macOS dev machine: CPU, memory, memory by
 
 It holds the Mac awake while it runs. The binary is `monitor`, symlinked as `system-tui`.
 
-This is a spec, not a copy of the code. Build it as one Rust crate with one `src/main.rs`, in `~/<PROJECT_ROOT>/system-tui/` - its own git repo, never inside the pull-only `~/context/harness/`. Stack, pinning, lockfile and test rules: `~/context/harness/guides/programming.md`.
+This is a spec, not a copy of the code. Build it as one Rust crate with one `src/main.rs`, in `~/<PROJECT_ROOT>/system-tui/` - its own git repo, never inside the pull-only `$OWO_HOME/harness/`. Stack, pinning, lockfile and test rules: `$OWO_HOME/harness/guides/programming.md`.
 
 ## Crate
 
@@ -26,7 +26,7 @@ Beyond those three crates, everything goes through the standard library or a she
 
 ## Machine settings
 
-The values that differ per machine come from `~/context/machine.env`, which INSTALL.md writes. Read it once at start-up. The file is bash, so take only lines of the form `NAME="value"` or `NAME='value'`, strip the quotes, and skip every other line. A missing file or key falls back to the default.
+The values that differ per machine come from `$OWO_HOME/machine.env`, which INSTALL.md writes. Read it once at start-up. The file is bash, so take only lines of the form `NAME="value"` or `NAME='value'`, strip the quotes, and skip every other line. A missing file or key falls back to the default.
 
 | Key | What it holds | Default |
 |---|---|---|
@@ -77,7 +77,7 @@ Summing RSS double counts shared pages - close enough to see who's eating the RA
 
 **AGENT SESSIONS** `<n> active (30m)` - a table with columns WHERE (16, magenta), CTX (6), AGE (5) and WORKING ON (fills), sorted by AGE, freshest first. A worker re-reads every 15 s.
 
-Session logs differ by harness, so two values hold the harness's part. The install fills both from the session-log facts found in the Know your harness step of `~/context/harness/INSTALL.md`:
+Session logs differ by harness, so two values hold the harness's part. The install fills both from the session-log facts found in the Know your harness step of `$OWO_HOME/harness/INSTALL.md`:
 
 - `SESSION_LOGS_GLOB`, from the machine settings. std has no glob, so a second embedded `python3 -c` expands it under `$HOME` with recursive `glob` and prints the paths. Rust keeps the ones modified in the last 30 minutes - each is one session - and passes them to the reader. With none, the table empties and the reader doesn't run.
 - `SESSION_READER_PY: &str` - a const, the embedded python script, written at build time. It takes the live session files as arguments and prints `age\tctx\tcwd\tlabel` per session.
@@ -107,7 +107,7 @@ Rust drops any row with fewer than 4 fields or a number that doesn't parse. With
 - **Project:** a folder holding `.git`, `context`, `docs` or `AGENTS.md`. The walk stops there, so a repo's own `docs/` stays inside it. Other folders are walked through.
 - **Sizing:** one `du -s -k <paths…>` call for all projects. Rescan every 30 minutes - a cold scan of a large tree takes minutes.
 
-**AGENT USAGE** - plan usage read from `~/context/cache/usage.txt`, which the statusline writes - row format under Usage cache in `~/context/harness/tools/statusline/README.md`.
+**AGENT USAGE** - plan usage read from `$OWO_HOME/cache/usage.txt`, which the statusline writes - row format under Usage cache in `$OWO_HOME/harness/tools/statusline/README.md`.
 
 - Re-read at most every 10 s and keep the last good row. A row needs at least 6 fields and an `epoch` that parses. Trim only the line ending - a trailing tab is a blank field. A blank or unparseable field (`abc`) reads as missing: its gauge shows `5h  --`, and pace shows `pace --`.
 - Two gauges, `5h  32%   ↺3h36m` and `7d  5%   ↺6d8h`, then a blank line and `pace <±n%>  <mood>`. A missing reset drops its part: `5h  32%`.
@@ -186,6 +186,6 @@ AGENT SESSIONS fills once a session is open. AGENT USAGE fills once the statusli
 ## Uninstall
 
     cargo uninstall monitor && rm -f ~/.cargo/bin/system-tui
-    source ~/context/machine.env && rm -rf "$HOME/${PROJECT_ROOT:-code}/system-tui"
+    source "$OWO_HOME/machine.env" && rm -rf "$HOME/${PROJECT_ROOT:-code}/system-tui"
 
 Done when `command -v system-tui` finds nothing and the crate folder is gone.

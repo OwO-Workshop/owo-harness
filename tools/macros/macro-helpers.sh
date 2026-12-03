@@ -2,15 +2,17 @@
 # The code every macro shares - each macro sources it, it's never run on its own
 # macOS only - the terminals are driven with AppleScript
 
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/owo-home.sh"
+
 # Which agent the macros run lives in this machine's settings, outside the repo - INSTALL.md writes the file
 # A hotkey runs a macro without your shell profile, so a ~/.zshrc export never reaches it
-MACHINE_SETTINGS_FILE="$HOME/context/machine.env"
+MACHINE_SETTINGS_FILE="$OWO_HOME/machine.env"
 
 # Sources the machine settings, or stops the macro with what's missing
 # Call it after reopen_in_terminal_unless_interactive, so the error lands in a window you can see
 load_agent_config() {
     if [ ! -f "$MACHINE_SETTINGS_FILE" ]; then
-        echo "macros: no machine settings at $MACHINE_SETTINGS_FILE - write it as ~/context/harness/INSTALL.md says" >&2
+        echo "macros: no machine settings at $MACHINE_SETTINGS_FILE - write it as $OWO_HOME/harness/INSTALL.md says" >&2
         exit 1
     fi
     source "$MACHINE_SETTINGS_FILE"

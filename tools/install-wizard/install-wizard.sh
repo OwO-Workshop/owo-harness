@@ -203,6 +203,7 @@ finish() {
 ANSWER_KEYS=(WIPE_OLD_CONTEXT HARNESSES MACROS_HARNESS WORKSPACE_FOLDER PROJECT_ROOT BRANCH_HANDLE
   VOICE_SAMPLES REFERENCE_REPOS DELETE_SECOND_RULES_FILES REPLACE_STATUS_LINE)
 INSTALL_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/INSTALL.md"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/owo-home.sh"
 
 # set_found KEY VALUE MARK sets KEY and its card mark - found, saved or default. A saved value wins, except WIPE_OLD_CONTEXT.
 set_found() {
@@ -244,17 +245,17 @@ branch_handle_from_login() {
   printf '%s' "$login" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9' | cut -c1-8
 }
 
-# voice_samples_in_extensions: ~/context/extensions/voice.md when it's filled past its template
+# voice_samples_in_extensions: $OWO_HOME/extensions/voice.md when it's filled past its template
 voice_samples_in_extensions() {
-  local voice_file="$HOME/context/extensions/voice.md" template="${INSTALL_FILE%/INSTALL.md}/templates/extensions/voice.md"
+  local voice_file="$OWO_HOME/extensions/voice.md" template="${INSTALL_FILE%/INSTALL.md}/templates/extensions/voice.md"
   [[ -f "$voice_file" ]] && ! cmp -s "$voice_file" "$template" && printf '%s' "$voice_file"
   return 0
 }
 
-# reference_repo_urls: the origin URL of each clone in ~/context/repos/
+# reference_repo_urls: the origin URL of each clone in $OWO_HOME/repos/
 reference_repo_urls() {
   local clone urls=""
-  for clone in "$HOME"/context/repos/*/; do
+  for clone in "$OWO_HOME"/repos/*/; do
     [[ -d "$clone.git" ]] && urls+="$(git -C "$clone" remote get-url origin 2>/dev/null) "
   done
   printf '%s' "${urls% }"
@@ -290,7 +291,7 @@ show_card() {
 
 run_wizard() {
 
-ENV_FILE="$HOME/context/machine.env"
+ENV_FILE="$OWO_HOME/machine.env"
 
 set_found WIPE_OLD_CONTEXT no default
 found_or_default HARNESSES "$(agent_commands_on_path)" ""

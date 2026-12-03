@@ -2,9 +2,9 @@
 
 One key, one script. Each macro opens the right folder in a new terminal and starts the agent there, already briefed.
 
-Bind them to spare keys and the whole Workflow in `~/context/harness/rules/AGENTS.md` starts from a key press. macOS only: the terminals are driven with AppleScript.
+Bind them to spare keys and the whole Workflow in `$OWO_HOME/harness/rules/AGENTS.md` starts from a key press. macOS only: the terminals are driven with AppleScript.
 
-Each is also a shell command, `new-ticket` and `new-chat`, from `~/context/harness/tools/aliases/aliases.zsh`. Typed in a terminal, it asks its question right there.
+Each is also a shell command, `new-ticket` and `new-chat`, from `$OWO_HOME/harness/tools/aliases/aliases.zsh`. Typed in a terminal, it asks its question right there.
 
 Every answer is a whole line that waits for Enter, so dictated text sits there until you send it. After the last answer a macro says what it's about to make or reopen and waits for Enter again - nothing is made before that, so Ctrl-C there leaves nothing behind. That Enter starts the agent, with its first prompt already sent.
 
@@ -21,7 +21,7 @@ Each script's header says the rest. `macro-helpers.sh` holds the code every macr
 
 Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
 
-1. **Machine settings.** The macros source `~/context/machine.env`. The install wizard asks for `WORKSPACE_FOLDER`, and INSTALL.md's Machine settings step writes the rest:
+1. **Machine settings.** The macros source `$OWO_HOME/machine.env`. The install wizard asks for `WORKSPACE_FOLDER`, and INSTALL.md's Machine settings step writes the rest:
 
    | Key | What it holds |
    |---|---|
@@ -31,29 +31,29 @@ Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PAT
    | `QUICK_MODEL_COMMAND` | A small fast model, no tools, no saved session - the prompt goes last |
    | `WORKSPACE_FOLDER` | Tickets land in its `tickets/`, chats in its `chats/` |
 
-   Done when `bash -c 'source ~/context/machine.env && "${QUICK_MODEL_COMMAND[@]}" "say hi"'` prints an answer.
+   Done when `bash -c 'source "$OWO_HOME/machine.env" && "${QUICK_MODEL_COMMAND[@]}" "say hi"'` prints an answer.
 
 2. **Ticket template.**
 
-       source ~/context/machine.env && mkdir -p "$WORKSPACE_FOLDER/tickets" && { [ -d "$WORKSPACE_FOLDER/tickets/Template" ] || cp -R ~/context/harness/tools/macros/ticket-template "$WORKSPACE_FOLDER/tickets/Template"; }
+       source "$OWO_HOME/machine.env" && mkdir -p "$WORKSPACE_FOLDER/tickets" && { [ -d "$WORKSPACE_FOLDER/tickets/Template" ] || cp -R "$OWO_HOME/harness/tools/macros/ticket-template" "$WORKSPACE_FOLDER/tickets/Template"; }
 
-   Rename `$WORKSPACE_FOLDER/tickets/Template/AGENTS.md` to the rules file name of the `MACROS_HARNESS` harness - the one the macros start - from its section in `~/context/harnesses.md`.
+   Rename `$WORKSPACE_FOLDER/tickets/Template/AGENTS.md` to the rules file name of the `MACROS_HARNESS` harness - the one the macros start - from its section in `$OWO_HOME/harnesses.md`.
 
    Set up the tracker in `$WORKSPACE_FOLDER/tickets/Template` - no hand-over. `/mattpocock-skills:setup-matt-pocock-skills` is user-invoked (RULE-051), so read its `SKILL.md` in the pack's folder and follow it by hand: pick the local markdown tracker and take the recommended answer at every other question. Every ticket copies this tracker setup.
 
    Done when `ls -A "$WORKSPACE_FOLDER/tickets/Template"` shows that rules file, `.gitignore` and `docs/agents/`.
 
-3. **Bind the keys.** Any hotkey launcher that runs a shell command works - point it at the script's path, e.g. `~/context/harness/tools/macros/new-ticket.sh`. With macOS Shortcuts: a Run Shell Script action with that path, Add Keyboard Shortcut in its details, and once, Shortcuts > Settings > Advanced > Allow Running Scripts. The first press asks if the launcher may control your terminal - allow it. Where a launcher already runs older copies of these scripts, repointing its paths is the whole job.
+3. **Bind the keys.** Any hotkey launcher that runs a shell command works - point it at the script's path, e.g. `$OWO_HOME/harness/tools/macros/new-ticket.sh`. With macOS Shortcuts: a Run Shell Script action with that path, Add Keyboard Shortcut in its details, and once, Shortcuts > Settings > Advanced > Allow Running Scripts. The first press asks if the launcher may control your terminal - allow it. Where a launcher already runs older copies of these scripts, repointing its paths is the whole job.
 
 Done when pressing the `new-chat.sh` key opens a terminal asking "What are we talking about?", and after the answer and an Enter at the confirm line the agent starts in `$WORKSPACE_FOLDER/chats/<Name>/`.
 
 ## Uninstall
 
-Remove each key binding, then `source ~/context/machine.env && rm -rf "$WORKSPACE_FOLDER/tickets/Template"`. Your tickets and chats stay. Done when no macro key opens a terminal.
+Remove each key binding, then `source "$OWO_HOME/machine.env" && rm -rf "$WORKSPACE_FOLDER/tickets/Template"`. Your tickets and chats stay. Done when no macro key opens a terminal.
 
 ## A new macro
 
-Make it in a working clone of this repo, as a PR - `~/context/harness/` is pull-only (RULE-002). Copy the pattern of `new-chat.sh`:
+Make it in a working clone of this repo, as a PR - `$OWO_HOME/harness/` is pull-only (RULE-002). Copy the pattern of `new-chat.sh`:
 
 1. Put the values a person may change as variables at the top of the header.
 2. `source "$(dirname "$0")/macro-helpers.sh"`, then `reopen_in_terminal_unless_interactive "$0"` before the first question.
