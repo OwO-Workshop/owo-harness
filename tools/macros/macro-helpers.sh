@@ -8,8 +8,10 @@ while [ -L "$_owo_script" ]; do
     _owo_script="$(readlink "$_owo_script")"
     case "$_owo_script" in /*) ;; *) _owo_script="$_owo_dir/$_owo_script" ;; esac
 done
-source "$(cd -P "$(dirname "$_owo_script")/.." && pwd)/lib/owo-home.sh"
-unset _owo_script _owo_dir
+_owo_lib_dir="$(cd -P "$(dirname "$_owo_script")/.." && pwd)/lib"
+source "$_owo_lib_dir/owo-home.sh"
+source "$_owo_lib_dir/owo-mux.sh"
+unset _owo_script _owo_dir _owo_lib_dir
 
 # Which agent the macros run lives in this machine's settings, outside the repo - INSTALL.md writes the file
 # A hotkey runs a macro without your shell profile, so a ~/.zshrc export never reaches it
@@ -58,13 +60,31 @@ has_app() {
     [ -d "/Applications/$1.app" ] || [ -d "$HOME/Applications/$1.app" ]
 }
 
-# Opens a new terminal window and runs a command in it, in your own shell with your full PATH
-# iTerm2 if you have it, else Ghostty ( 1.3 or newer, the first that speaks AppleScript ), else Terminal
-# Takes the command, already quoted for a shell - it goes in as an argument, so quotes in it never break the AppleScript
-open_in_terminal() {
+# Launches a shell command in a new OwO Mux session over control.sock when live.
+open_in_owo_mux() {
     local command_line="$1"
-    if has_app iTerm; then
-        osascript - "$command_line" >/dev/null <<'APPLESCRIPT'
+    can_use_owo_mux || return 1
+    local socket_path work_dir login_shell
+    socket_path="$(owo_mux_socket_path)" || return 1
+    work_dir="${PWD:-${HOME:-/}}"
+    login_shell="${SHELL:-}"
+    if [ -z "$login_shell" ]; then
+        if [ -x /bin/zsh ]; then
+            login_shell="/bin/zsh"
+        else
+            login_shell="/bin/bash"
+        fi
+    fi
+    owo-mux ctl --socket "$socket_path" sessions create \
+        --cwd "$work_dir" \
+        --program "$login_shell" \
+        --arg "-lic" \
+        --arg "$command_line" </dev/null >/dev/null 2>&1
+}
+
+open_in_iterm() {
+    local command_line="$1"
+    osascript - "$command_line" >/dev/null <<'APPLESCRIPT'
 on run {command_line}
     tell application id "com.googlecode.iterm2"
         tell current session of (create window with default profile) to write text command_line
@@ -72,8 +92,11 @@ on run {command_line}
     end tell
 end run
 APPLESCRIPT
-    elif has_app Ghostty; then
-        osascript - "$command_line" >/dev/null <<'APPLESCRIPT'
+}
+
+open_in_ghostty() {
+    local command_line="$1"
+    osascript - "$command_line" >/dev/null <<'APPLESCRIPT'
 on run {command_line}
     tell application id "com.mitchellh.ghostty"
         set surface_configuration to new surface configuration
@@ -83,8 +106,11 @@ on run {command_line}
     end tell
 end run
 APPLESCRIPT
-    else
-        osascript - "$command_line" >/dev/null <<'APPLESCRIPT'
+}
+
+open_in_apple_terminal() {
+    local command_line="$1"
+    osascript - "$command_line" >/dev/null <<'APPLESCRIPT'
 on run {command_line}
     tell application id "com.apple.Terminal"
         do script command_line
@@ -92,7 +118,46 @@ on run {command_line}
     end tell
 end run
 APPLESCRIPT
+}
+
+open_in_fallback_terminal() {
+    local command_line="$1"
+    if has_app iTerm; then
+        open_in_iterm "$command_line"
+    elif has_app Ghostty; then
+        open_in_ghostty "$command_line"
+    else
+        open_in_apple_terminal "$command_line"
     fi
+}
+
+# Opens a new terminal session and runs a command in your own shell with your full PATH.
+# Prefers a live OwO Mux session over control.sock, then falls back to iTerm2 -> Ghostty 1.3+ -> Terminal.
+# OWO_MACROS_TERMINAL overrides selection: auto (default), owo-mux, iterm, ghostty, or terminal.
+open_in_terminal() {
+    local command_line="$1"
+    local terminal_pref="${OWO_MACROS_TERMINAL:-auto}"
+    case "$terminal_pref" in
+        auto | owo-mux)
+            if open_in_owo_mux "$command_line"; then
+                return 0
+            fi
+            open_in_fallback_terminal "$command_line"
+            ;;
+        iterm | iterm2)
+            open_in_iterm "$command_line"
+            ;;
+        ghostty)
+            open_in_ghostty "$command_line"
+            ;;
+        terminal)
+            open_in_apple_terminal "$command_line"
+            ;;
+        *)
+            echo "macros: unknown OWO_MACROS_TERMINAL '$terminal_pref' (expected auto, owo-mux, iterm, ghostty, or terminal)" >&2
+            return 1
+            ;;
+    esac
 }
 
 # Reopens the macro in a new terminal window and exits - a hotkey runs it with no terminal to ask questions in

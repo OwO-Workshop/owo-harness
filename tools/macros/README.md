@@ -19,7 +19,11 @@ Each script's header says the rest. `macro-helpers.sh` holds the code every macr
 
 ## Install
 
-Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
+Needs a terminal (OwO Mux, iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
+
+When launched from a hotkey, `open_in_terminal` tries a live **OwO Mux** session first (`owo-mux ctl --socket <path> sessions create --cwd <dir> --program <shell> --arg -lic --arg <command>`), checking that `control.sock` (`$OWO_MUX_SOCKET` or `~/Library/Application Support/owo-mux/control.sock`) is a user-owned, non-symlink `0600` Unix socket inside a safe directory and skipping it over SSH. If OwO Mux is not running or `owo-mux ctl` exits non-zero, it falls back cleanly to iTerm2 -> Ghostty 1.3+ -> Terminal.
+
+Set `OWO_MACROS_TERMINAL` to override terminal selection: `auto` (default), `owo-mux`, `iterm`, `ghostty`, or `terminal`.
 
 1. **Machine settings.** The macros source `$OWO_HOME/machine.env`. The install wizard asks for `WORKSPACE_FOLDER`, and INSTALL.md's Machine settings step writes the rest:
 
@@ -43,7 +47,7 @@ Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PAT
 
    Done when `ls -A "$WORKSPACE_FOLDER/tickets/Template"` shows that rules file, `.gitignore` and `docs/agents/`.
 
-3. **Bind the keys.** Any hotkey launcher that runs a shell command works - point it at the script's path, e.g. `$OWO_HOME/harness/tools/macros/new-ticket.sh`. With macOS Shortcuts: a Run Shell Script action with that path, Add Keyboard Shortcut in its details, and once, Shortcuts > Settings > Advanced > Allow Running Scripts. The first press asks if the launcher may control your terminal - allow it. Where a launcher already runs older copies of these scripts, repointing its paths is the whole job.
+3. **Bind the keys.** Any hotkey launcher that runs a shell command works - point it at the script's path, e.g. `$OWO_HOME/harness/tools/macros/new-ticket.sh`. With macOS Shortcuts: a Run Shell Script action with that path, Add Keyboard Shortcut in its details, and once, Shortcuts > Settings > Advanced > Allow Running Scripts. When falling back to iTerm2, Ghostty, or Terminal, the first press asks if the launcher may control your terminal - allow it (OwO Mux uses its local `control.sock` directly with no AppleScript prompt). Where a launcher already runs older copies of these scripts, repointing its paths is the whole job.
 
 Done when pressing the `new-chat.sh` key opens a terminal asking "What are we talking about?", and after the answer and an Enter at the confirm line the agent starts in `$WORKSPACE_FOLDER/chats/<Name>/`.
 

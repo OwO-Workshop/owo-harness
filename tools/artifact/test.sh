@@ -207,6 +207,169 @@ expect_failure "unknown command" "usage" frobnicate
 expect_failure "pull missing on both paths" "could not fetch latest.html from missingbox" pull missingbox
 expect_failure "pull preserves non-NotFound scp error" "Permission denied" pull deniedbox
 
+# OwO Mux integration - live socket, explicit OWO_MUX_SOCKET, fail-closed socket checks, fallback, SSH isolation
+make_unix_socket() {
+    local sock_path="$1"
+    mkdir -p "$(dirname "$sock_path")"
+    chmod 0700 "$(dirname "$sock_path")"
+    python3 - "$sock_path" <<'PY'
+import os, socket, sys
+
+sock_path = sys.argv[1]
+parent = os.path.dirname(sock_path)
+name = os.path.basename(sock_path)
+if os.path.exists(sock_path) or os.path.islink(sock_path):
+    os.unlink(sock_path)
+orig_cwd = os.getcwd()
+os.chdir(parent)
+try:
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(name)
+    os.chmod(name, 0o600)
+    srv.close()
+finally:
+    os.chdir(orig_cwd)
+PY
+}
+
+mux_home="$scratch_folder/mux-home"
+mux_artifact_folder="$mux_home/.owo/artifacts"
+mux_default_sock="$mux_home/Library/Application Support/owo-mux/control.sock"
+make_unix_socket "$mux_default_sock"
+
+mux_custom_dir="$scratch_folder/mux-custom-sock"
+mux_custom_sock="$mux_custom_dir/custom.sock"
+make_unix_socket "$mux_custom_sock"
+
+mux_bin="$scratch_folder/mux-bin"
+mkdir -p "$mux_bin"
+mux_ctl_log="$scratch_folder/mux-ctl.log"
+browser_log="$scratch_folder/browser-opened.log"
+
+cat > "$mux_bin/owo-mux" <<'EOF'
+#!/bin/bash
+set -euo pipefail
+{
+    printf 'CALL'
+    for arg in "$@"; do
+        printf '\t%s' "$arg"
+    done
+    printf '\n'
+} >> "$FAKE_OWO_MUX_LOG"
+if [ "${FAKE_OWO_MUX_FAIL:-0}" = "1" ]; then
+    exit 1
+fi
+exit 0
+EOF
+printf '#!/bin/bash\nprintf "%%s\\n" "$1" >> "$FAKE_BROWSER_LOG"\n' > "$mux_bin/open"
+printf '#!/bin/bash\nprintf "%%s\\n" "$1" >> "$FAKE_BROWSER_LOG"\n' > "$mux_bin/xdg-open"
+chmod +x "$mux_bin/owo-mux" "$mux_bin/open" "$mux_bin/xdg-open"
+
+run_mux_local() {
+    env -i \
+        HOME="$mux_home" \
+        PATH="$mux_bin:$fake_bin:$PATH" \
+        DISPLAY=:0 \
+        FAKE_OWO_MUX_LOG="$mux_ctl_log" \
+        FAKE_BROWSER_LOG="$browser_log" \
+        "$@"
+}
+
+# Local HTML inside OwO Mux (TERM_PROGRAM=OwOMux, no ARTIFACT_OPENER) routes to owo-mux ctl artifact open
+rm -f "$mux_ctl_log" "$browser_log"
+output="$(run_mux_local TERM_PROGRAM=OwOMux bash "$script_path" open "Mux Report" "$scratch_folder/page.html" 2>&1)"
+expected_mux_artifact="$(printf 'CALL\tctl\t--socket\t%s\tartifact\topen\t--path\t%s\t--title\tMux Report' "$mux_default_sock" "$mux_artifact_folder/mux-report.html")"
+check "OwO Mux TERM_PROGRAM routes HTML to owo-mux ctl artifact open with live flags" [ "$(cat "$mux_ctl_log" 2>/dev/null || true)" = "$expected_mux_artifact" ]
+check "OwO Mux HTML open does not launch OS browser" [ ! -s "$browser_log" ]
+check "OwO Mux HTML open prints canonical artifact block" contains "$output" "📄 Artifact - Mux Report"
+
+# Quiet-repeat (30s) inside OwO Mux suppresses duplicate owo-mux ctl call but still prints the block; latest reopens
+line_count() {
+    if [ -f "$1" ]; then
+        wc -l < "$1" | tr -d ' '
+    else
+        echo 0
+    fi
+}
+output="$(run_mux_local TERM_PROGRAM=OwOMux bash "$script_path" open "Mux Report" "$scratch_folder/page.html" 2>&1)"
+check "second open within 30s inside OwO Mux skips duplicate owo-mux ctl call" [ "$(line_count "$mux_ctl_log")" -eq 1 ]
+check "second open inside OwO Mux still prints canonical block" contains "$output" "📄 Artifact - Mux Report"
+run_mux_local TERM_PROGRAM=OwOMux bash "$script_path" latest > /dev/null 2>&1
+check "reopen inside OwO Mux calls owo-mux ctl again" [ "$(line_count "$mux_ctl_log")" -eq 2 ]
+
+# Explicit OWO_MUX_SOCKET routes to owo-mux even when TERM_PROGRAM is unset
+rm -f "$mux_ctl_log" "$browser_log"
+output="$(run_mux_local OWO_MUX_SOCKET="$mux_custom_sock" bash "$script_path" open "Custom Socket" "$scratch_folder/page.html" 2>&1)"
+expected_custom_artifact="$(printf 'CALL\tctl\t--socket\t%s\tartifact\topen\t--path\t%s\t--title\tCustom Socket' "$mux_custom_sock" "$mux_artifact_folder/custom-socket.html")"
+check "explicit OWO_MUX_SOCKET routes HTML to owo-mux ctl with --socket" [ "$(cat "$mux_ctl_log" 2>/dev/null || true)" = "$expected_custom_artifact" ]
+check "explicit OWO_MUX_SOCKET does not launch OS browser" [ ! -s "$browser_log" ]
+check "explicit OWO_MUX_SOCKET prints canonical block" contains "$output" "📄 Artifact - Custom Socket"
+
+# Outside OwO Mux (other TERM_PROGRAM, no OWO_MUX_SOCKET) leaves browser opener untouched even when default socket exists
+rm -f "$mux_ctl_log" "$browser_log"
+run_mux_local TERM_PROGRAM=iTerm.app bash "$script_path" open "Outside Mux" "$scratch_folder/page.html" > /dev/null 2>&1
+check "outside OwO Mux does not call owo-mux" [ ! -s "$mux_ctl_log" ]
+check "outside OwO Mux launches OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/outside-mux.html" ]
+
+# ARTIFACT_OPENER takes precedence even when TERM_PROGRAM=OwOMux and OWO_MUX_SOCKET are set
+rm -f "$mux_ctl_log" "$browser_log" "$opened_record"
+run_mux_local TERM_PROGRAM=OwOMux OWO_MUX_SOCKET="$mux_custom_sock" ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Opener Override" "$scratch_folder/page.html" > /dev/null 2>&1
+check "ARTIFACT_OPENER wins over OwO Mux" [ ! -s "$mux_ctl_log" ]
+check "ARTIFACT_OPENER receives stored HTML path" [ "$(cat "$opened_record" 2>/dev/null || true)" = "$mux_artifact_folder/opener-override.html" ]
+
+# URL artifacts inside OwO Mux continue to use OS browser opener
+rm -f "$mux_ctl_log" "$browser_log"
+run_mux_local TERM_PROGRAM=OwOMux bash "$script_path" open "Mux URL" "https://example.com/mux-url" > /dev/null 2>&1
+check "URL artifact inside OwO Mux skips owo-mux HTML hook" [ ! -s "$mux_ctl_log" ]
+check "URL artifact inside OwO Mux opens in OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "https://example.com/mux-url" ]
+
+# Stale socket (owo-mux ctl exits non-zero) falls back cleanly to OS browser
+rm -f "$mux_ctl_log" "$browser_log"
+output="$(run_mux_local TERM_PROGRAM=OwOMux FAKE_OWO_MUX_FAIL=1 bash "$script_path" open "Stale Mux" "$scratch_folder/page.html" 2>&1)"
+check "stale socket attempts owo-mux ctl first" [ -s "$mux_ctl_log" ]
+check "stale socket falls back cleanly to OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/stale-mux.html" ]
+check "stale socket fallback still prints canonical block" contains "$output" "📄 Artifact - Stale Mux"
+
+# Missing socket fails closed without calling owo-mux and falls back to OS browser
+rm -f "$mux_ctl_log" "$browser_log"
+run_mux_local OWO_MUX_SOCKET="$scratch_folder/missing.sock" bash "$script_path" open "Missing Sock" "$scratch_folder/page.html" > /dev/null 2>&1
+check "missing socket does not call owo-mux" [ ! -s "$mux_ctl_log" ]
+check "missing socket falls back to OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/missing-sock.html" ]
+
+# Symlinked socket fails closed without calling owo-mux and falls back to OS browser
+symlink_mux_sock="$scratch_folder/symlink-artifact.sock"
+ln -s "$mux_custom_sock" "$symlink_mux_sock"
+rm -f "$mux_ctl_log" "$browser_log"
+run_mux_local OWO_MUX_SOCKET="$symlink_mux_sock" bash "$script_path" open "Symlink Sock" "$scratch_folder/page.html" > /dev/null 2>&1
+check "symlinked socket fails closed without calling owo-mux" [ ! -s "$mux_ctl_log" ]
+check "symlinked socket falls back to OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/symlink-sock.html" ]
+
+# Symlinked parent directory fails closed without calling owo-mux
+symlink_mux_dir="$scratch_folder/symlink-artifact-dir"
+ln -s "$mux_custom_dir" "$symlink_mux_dir"
+rm -f "$mux_ctl_log" "$browser_log"
+run_mux_local OWO_MUX_SOCKET="$symlink_mux_dir/custom.sock" bash "$script_path" open "Symlink Dir" "$scratch_folder/page.html" > /dev/null 2>&1
+check "symlinked parent dir fails closed without calling owo-mux" [ ! -s "$mux_ctl_log" ]
+check "symlinked parent dir falls back to OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/symlink-dir.html" ]
+
+# Path traversal in OWO_MUX_SOCKET fails closed without calling owo-mux
+rm -f "$mux_ctl_log" "$browser_log"
+run_mux_local OWO_MUX_SOCKET="$mux_custom_dir/../mux-custom-sock/custom.sock" bash "$script_path" open "Traversal Sock" "$scratch_folder/page.html" > /dev/null 2>&1
+check "path traversal socket fails closed without calling owo-mux" [ ! -s "$mux_ctl_log" ]
+check "path traversal socket falls back to OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/traversal-sock.html" ]
+
+# Active SSH session (SSH_CONNECTION / SSH_TTY) never touches local GUI socket even with leaked TERM_PROGRAM=OwOMux or OWO_MUX_SOCKET
+rm -f "$mux_ctl_log" "$browser_log"
+output="$(env -i HOME="$mux_home" PATH="$mux_bin:$fake_bin:$PATH" SSH_CONNECTION='10.0.0.2 50000 10.0.0.1 22' ARTIFACT_SSH_HOST=devbox TERM_PROGRAM=OwOMux OWO_MUX_SOCKET="$mux_custom_sock" FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "SSH Leak" "$scratch_folder/page.html" 2>&1)"
+check "SSH_CONNECTION with leaked TERM_PROGRAM=OwOMux never invokes owo-mux" [ ! -s "$mux_ctl_log" ]
+check "SSH_CONNECTION never launches OS browser" [ ! -s "$browser_log" ]
+check "SSH_CONNECTION falls back cleanly to artifact pull block" [ "$output" = "$(printf '📄 Artifact - SSH Leak\n   artifact pull devbox')" ]
+
+rm -f "$mux_ctl_log" "$browser_log"
+output="$(env -i HOME="$mux_home" PATH="$mux_bin:$fake_bin:$PATH" SSH_TTY=/dev/ttys001 ARTIFACT_SSH_HOST=devbox TERM_PROGRAM=OwOMux FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "SSH TTY Leak" "$scratch_folder/page.html" 2>&1)"
+check "SSH_TTY with leaked TERM_PROGRAM=OwOMux never invokes owo-mux" [ ! -s "$mux_ctl_log" ]
+check "SSH_TTY falls back cleanly to artifact pull block" [ "$output" = "$(printf '📄 Artifact - SSH TTY Leak\n   artifact pull devbox')" ]
+
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
     exit 1

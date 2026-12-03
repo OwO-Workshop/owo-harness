@@ -6,7 +6,7 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 
 | Folder | What it is |
 |--------|------------|
-| `lib/` | Shared shell helpers sourced by the other tools, starting with `owo-home.sh` for `$OWO_HOME` path resolution |
+| `lib/` | Shared shell helpers sourced by the other tools: `owo-home.sh` for `$OWO_HOME` resolution and `owo-mux.sh` for fail-closed OwO Mux `control.sock` validation |
 | `install-wizard/` | The install's settings, found on the machine and saved to `$OWO_HOME/machine.env`, and a script that finds them in a terminal |
 | `secret-access/` | The rules for scoped secret access scripts, which live in `$OWO_HOME/secret-access/` |
 | `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` or `~/.bashrc` |
