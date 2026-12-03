@@ -53,7 +53,7 @@ What a script can't do: open anything on the human's laptop from a remote sessio
 
 ## Install
 
-The script ships executable in this clone. INSTALL.md step 1 makes `$OWO_HOME/artifacts/`, and the `artifact` alias comes with `$OWO_HOME/harness/tools/aliases/aliases.zsh`. Install the harness on every box an agent runs on, and on the laptop, so `artifact pull` works there.
+The script ships executable in this clone. INSTALL.md step 1 makes `$OWO_HOME/artifacts/`, and the `artifact` alias comes with `$OWO_HOME/harness/tools/aliases/aliases.sh`. Install the harness on every box an agent runs on, and on the laptop, so `artifact pull` works there.
 
 Check: `bash "$OWO_HOME/harness/tools/artifact/test.sh"` ends with `all checks passed`. It runs on a throwaway `HOME` with a fake opener, so nothing opens and the real `$OWO_HOME` isn't touched.
 

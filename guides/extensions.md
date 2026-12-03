@@ -106,7 +106,7 @@ In order: vet it by the supply-chain rules above, copy the closest entry below a
 
 **EXT-027 - Skill names**
 
-Names below use the `pack:skill` spelling. Each harness spells a skill its own way, per INSTALL.md's Know your harness step.
+Names below use canonical `agentskills.io` bare names (e.g. `tdd`, `ponytail-review`). Translate each to your harness's Skill call syntax per `$OWO_HOME/harnesses.md` (recorded by INSTALL.md's Know your harness step).
 
 ### Matt Pocock's skills
 
@@ -114,12 +114,12 @@ Engineering skills - grilling, tickets, TDD, code review, PRs, wayfinder maps.
 
 **Source:** https://github.com/mattpocock/skills (MIT). Releases are tagged `vX.Y.Z`.
 
-**Version:** live. The Workflow and `/ticket-runbook` are built on these skills, and we want their fixes as they land.
+**Version:** live. The Workflow and `ticket-runbook` are built on these skills, and we want their fixes as they land.
 
 **Called by:**
-- The Workflow in `rules/AGENTS.md`: `/mattpocock-skills:setup-matt-pocock-skills` (step 0, via INSTALL.md), `/mattpocock-skills:grill-with-docs`, `/mattpocock-skills:wayfinder` and `/mattpocock-skills:to-tickets`.
-- The Audits in `rules/AGENTS.md`: `/mattpocock-skills:improve-codebase-architecture`.
-- `/ticket-runbook`: `/mattpocock-skills:code-review` and `/mattpocock-skills:pr`, plus `/mattpocock-skills:tdd` via PROG-001.
+- The Workflow in `rules/AGENTS.md`: `setup-matt-pocock-skills` (step 0, via INSTALL.md), `grill-with-docs`, `wayfinder` and `to-tickets`.
+- The Audits in `rules/AGENTS.md`: `improve-codebase-architecture`.
+- `ticket-runbook`: `code-review` and `pr`, plus `tdd` via PROG-001.
 
 User-invoked: every skill above but `tdd`, `code-review` and `pr` - see RULE-051 in `rules/AGENTS.md`.
 
@@ -129,15 +129,15 @@ Lazy-senior-dev mode: the smallest solution that works, plus reviews that hunt o
 
 **Source:** https://github.com/DietrichGebert/ponytail (MIT). Releases are tagged `vX.Y.Z`.
 
-**Version:** live. `/ticket-runbook` runs it on every ticket, and we want its fixes as they land.
+**Version:** live. `ticket-runbook` runs it on every ticket, and we want its fixes as they land.
 
 **Called by:**
-- `/ticket-runbook` step 4: `/ponytail:ponytail-review`.
-- The Audits in `rules/AGENTS.md`: `/ponytail:ponytail-audit`.
+- `ticket-runbook` step 4: `ponytail-review`.
+- The Audits in `rules/AGENTS.md`: `ponytail-audit`.
 
 **Ruleset:** the pack loads its own ruleset every session at level `full`, so `rules/AGENTS.md` carries none of it. Set `PONYTAIL_DEFAULT_MODE` (`lite`/`full`/`ultra`/`off`) to change the level.
 
 **Read first:**
 - Where a harness runs plugin hooks, it runs Node.js lifecycle hooks (`hooks/*.js`). Put `node` on the non-interactive shell's PATH.
-- From 5.x it draws a status band, adds a map of the repo's function and class names to each session, and writes a per-task row and a `board.html` to `~/.config/ponytail/band/`. It keeps each project's level in `~/.claude/ponytail-modes/`. After an uninstall, `rm -rf ~/.config/ponytail ~/.claude/ponytail-modes`.
+- From 5.x it draws a status band, adds a map of the repo's function and class names to each session, and writes a per-task row and a `board.html` to `~/.config/ponytail/band/`. It keeps per-project mode state under `<harness global home>/ponytail-modes/` (per `$OWO_HOME/harnesses.md`) alongside `~/.config/ponytail/`. After an uninstall, remove `~/.config/ponytail` and `<harness global home>/ponytail-modes` for each harness that ran it.
 - Leave the plugin's optional webhook URL empty, so everything stays on the machine.

@@ -232,9 +232,9 @@ Left for you
                 ~/.owo/harness/tools/macros/README.md
 ! needs you  7  fill the ? cells: db-main host, api-x
                 ~/.owo/credentials/README.md
-! needs you  8  before each repo's first ticket, type
-                there:
-                /mattpocock-skills:setup-matt-pocock-skills
+! needs you  8  before each repo's first ticket, invoke
+                there (per your harness's Skill call):
+                setup-matt-pocock-skills
 ! needs you  0  resume agent-two session 7f3a - its ID
                 and folder are in the open-sessions file
                 in ~/.owo/backups/

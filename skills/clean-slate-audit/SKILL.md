@@ -47,7 +47,7 @@ Put every item in exactly one bucket, with the evidence that puts it there. An i
 **Issues:**
 
 - **Finish** - in flight: it has a step label, an assignee or a linked PR. Name its runbook step and what blocks it (an open blocker, a pending sign-off, a failing check).
-- **Implement** - still valid, not started. Give its `/ticket-runbook` tier with a one-line reason.
+- **Implement** - still valid, not started. Give its `ticket-runbook` tier with a one-line reason.
 - **Merge into #N** - duplicates or overlaps another open item. Name which, and why.
 - **Close** - stale, already fixed, or superseded. Cite the commit, PR or ticket that proves it.
 - **Needs human** - only a human can decide: intent, priority, spend, or a call no code or data settles.
@@ -74,7 +74,7 @@ Done when the report's item count matches step 1's, each item has a place in the
 
 ## 4. Act on a yes
 
-As a subagent, stop after step 3 - the driver runs this step. Wait for the human, then do exactly what they approve for each item - close, comment, label, or hand to `/ticket-runbook`.
+As a subagent, stop after step 3 - the driver runs this step. Wait for the human, then do exactly what they approve for each item - close, comment, label, or hand to `ticket-runbook`.
 
 Merging a PR follows the repo's merge level (RULE-013). Opening a new issue needs its own yes. Then delete the scratch folder (RULE-044).
 

@@ -32,13 +32,15 @@ Every rule in this harness carries a three-digit ID, in a bold header line above
 
 ## Workflow
 
+Skill names below use canonical `agentskills.io` bare names; translate each to your harness's Skill call syntax per `$OWO_HOME/harnesses.md`.
+
 **RULE-003 - Steps in order**
 
 Every piece of code work - a fix, a PR, a greenfield build - runs these steps in order.
 
 **RULE-051 - User-invoked skills**
 
-Only I can call these pack skills: `grill-with-docs`, `wayfinder`, `to-tickets`, `setup-matt-pocock-skills`, `improve-codebase-architecture`. Where a step names one, ask me to type it. Where the step runs with no hand-over - an install step, a daily audit - read that skill's `SKILL.md` in the pack's folder and follow it by hand.
+Only I can call these pack skills: `grill-with-docs`, `wayfinder`, `to-tickets`, `setup-matt-pocock-skills`, `improve-codebase-architecture`. Where a step names one, ask me to type it (spelled per your harness's Skill call fact in `$OWO_HOME/harnesses.md`). Where the step runs with no hand-over - an install step, a daily audit - read that skill's `SKILL.md` in the pack's folder and follow it by hand.
 
 **RULE-004 - 0. Setup**
 
@@ -46,15 +48,15 @@ Once per repo, by step 8 (Each repo) of `$OWO_HOME/harness/INSTALL.md`. Done whe
 
 **RULE-005 - 1. Plan**
 
-Grill the idea with `/mattpocock-skills:grill-with-docs`, or chart it as a `/mattpocock-skills:wayfinder` map. Done when you can cut tickets from it.
+Grill the idea with `grill-with-docs`, or chart it as a `wayfinder` map. Done when you can cut tickets from it.
 
 **RULE-006 - 2. Ticket**
 
-File the tickets with `/mattpocock-skills:to-tickets`. Done when every change in the plan is a ticket - code starts after.
+File the tickets with `to-tickets`. Done when every change in the plan is a ticket - code starts after.
 
 **RULE-007 - 3. Work**
 
-One subagent per ticket works it end to end with `/ticket-runbook`, review and PR included. Done when the runbook closes the ticket.
+One subagent per ticket works it end to end with `ticket-runbook`, review and PR included. Done when the runbook closes the ticket.
 
 **RULE-009 - The driver**
 
@@ -66,7 +68,7 @@ Humans shape tickets; agents finish them. The human agrees on what each ticket i
 
 **RULE-011 - Bias to doing**
 
-Code is cheap. When unsure, make the call, log it, and keep going. An unsure call stops a ticket for a human only when it's a design decision that changes the overall system. The human gates still hold: RULE-013, RULE-037, and the Needs human list in `/ticket-runbook`.
+Code is cheap. When unsure, make the call, log it, and keep going. An unsure call stops a ticket for a human only when it's a design decision that changes the overall system. The human gates still hold: RULE-013, RULE-037, and the Needs human list in `ticket-runbook`.
 
 **RULE-012 - Push back**
 
@@ -80,10 +82,10 @@ A **clean slate** is a repo with no open PRs and no open issues. Work toward it 
 
 ### Audits
 
-- `/clean-slate-audit` - how far the repo is from a clean slate, and the shortest way back.
-- `/mattpocock-skills:improve-codebase-architecture` - where the architecture could be deeper or simpler.
-- `/ponytail:ponytail-audit` - what's over-engineered and can go.
-- `/agent-fuzzing` - what breaks when a team of agents tries to break it.
+- `clean-slate-audit` - how far the repo is from a clean slate, and the shortest way back.
+- `improve-codebase-architecture` - where the architecture could be deeper or simpler.
+- `ponytail-audit` - what's over-engineered and can go.
+- `agent-fuzzing` - what breaks when a team of agents tries to break it.
 
 **RULE-020 - One log per project**
 
@@ -157,7 +159,7 @@ Each repo has a merge level: how far you merge your own PRs once their reviews a
 - **Branch dominion** - merge and rebase on any branch except `main` (or `master`). A PR into `main` merges when a human presses merge, or when I tell you in this session to merge it.
 - **Free rein** - merge into any branch, `main` included.
 
-Look for the level in two places: the repo's agent rules file, under Ticket runbook (`- Merge level: Branch dominion`), and my machine rules in `$OWO_HOME/extensions/rules.md`, which may name one for a group of repos. Where both name one, the stricter holds. Where neither does, ask me which level, say it back to me to confirm, and write it into the repo's agent rules file. Until I answer, it's Restrictive. The host's branch protection outranks every level. Every level keeps RULE-037 and golden rules 3 and 7 of `/ticket-runbook`.
+Look for the level in two places: the repo's agent rules file, under Ticket runbook (`- Merge level: Branch dominion`), and my machine rules in `$OWO_HOME/extensions/rules.md`, which may name one for a group of repos. Where both name one, the stricter holds. Where neither does, ask me which level, say it back to me to confirm, and write it into the repo's agent rules file. Until I answer, it's Restrictive. The host's branch protection outranks every level. Every level keeps RULE-037 and golden rules 3 and 7 of `ticket-runbook`.
 
 ## Secrets and outside systems
 

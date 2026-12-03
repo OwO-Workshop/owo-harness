@@ -124,3 +124,62 @@ next_free_name() {
     done
     printf '%s' "$candidate"
 }
+
+# Replaces every literal occurrence of $1 with $2 in file $3 via an atomic temp file beside $3.
+# Works identically on BSD/macOS and GNU/Linux sed without backup sidecars, and preserves file permissions.
+# Returns non-zero with a message on stderr if arguments are invalid, search is empty, inputs contain newlines, $3 is missing, or replacement fails.
+replace_in_file() {
+    if [ "$#" -ne 3 ]; then
+        echo "replace_in_file: expected 3 arguments (<search> <replacement> <file>)" >&2
+        return 1
+    fi
+    local search="$1"
+    local replacement="$2"
+    local target_file="$3"
+    if [ -z "$search" ]; then
+        echo "replace_in_file: search string must not be empty" >&2
+        return 1
+    fi
+    case "$search$replacement" in
+        *$'\n'*)
+            echo "replace_in_file: search and replacement must be single-line" >&2
+            return 1
+            ;;
+    esac
+    if [ ! -f "$target_file" ]; then
+        echo "replace_in_file: file not found: $target_file" >&2
+        return 1
+    fi
+    local escaped_search escaped_replacement target_dir tmp_file file_mode=""
+    escaped_search="$(printf '%s\n' "$search" | sed -e 's/\\/\\\\/g' -e 's/\[/\\[/g' -e 's/\]/\\]/g' -e 's/[.*^$]/\\&/g' -e 's/\//\\\//g')" || return 1
+    escaped_replacement="$(printf '%s\n' "$replacement" | sed -e 's/\\/\\\\/g' -e 's/&/\\&/g' -e 's/\//\\\//g')" || return 1
+    target_dir="$(dirname -- "$target_file")" || return 1
+    case "$target_dir" in
+        -*) target_dir="./$target_dir" ;;
+    esac
+    tmp_file="$(mktemp "$target_dir/.replace_in_file.XXXXXX")" || return 1
+    if ! sed -e "s/$escaped_search/$escaped_replacement/g" -- "$target_file" > "$tmp_file"; then
+        rm -f -- "$tmp_file"
+        return 1
+    fi
+    if chmod --reference="$target_file" "$tmp_file" 2>/dev/null; then
+        :
+    else
+        file_mode="$(stat -L -c '%a' -- "$target_file" 2>/dev/null || stat -L -f '%Lp' -- "$target_file" 2>/dev/null || true)"
+        case "$file_mode" in
+            ''|*[!0-7]*)
+                echo "replace_in_file: failed to read permissions for $target_file" >&2
+                rm -f -- "$tmp_file"
+                return 1
+                ;;
+        esac
+        if ! chmod -- "$file_mode" "$tmp_file"; then
+            rm -f -- "$tmp_file"
+            return 1
+        fi
+    fi
+    if ! mv -f -- "$tmp_file" "$target_file"; then
+        rm -f -- "$tmp_file"
+        return 1
+    fi
+}
