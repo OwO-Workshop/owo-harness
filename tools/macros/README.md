@@ -21,9 +21,9 @@ Each script's header says the rest. `macro-helpers.sh` holds the code every macr
 
 Needs a terminal (OwO Mux, iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
 
-When launched from a hotkey, `open_in_terminal` tries a live **OwO Mux** session first (`owo-mux ctl --socket <path> sessions create --cwd <dir> --program <shell> --arg -lic --arg <command>`), checking that `control.sock` (`$OWO_MUX_SOCKET` or `~/Library/Application Support/owo-mux/control.sock`) is a user-owned, non-symlink `0600` Unix socket inside a safe directory and skipping it over SSH. If OwO Mux is not running or `owo-mux ctl` exits non-zero, it falls back cleanly to iTerm2 -> Ghostty 1.3+ -> Terminal.
+When launched from a hotkey, `open_in_terminal` tries a live **OwO Mux** session first (`owo-mux ctl --socket <path> sessions create --cwd <dir> --program <shell> --arg -lic --arg <command>`), checking standard macOS install paths when the hotkey has a minimal `PATH`, verifying that `control.sock` (`$OWO_MUX_SOCKET` or `~/Library/Application Support/owo-mux/control.sock`) is a user-only (no group/other permissions), non-symlink Unix socket inside a safe directory, and skipping it over SSH. If OwO Mux is not running or `owo-mux ctl` exits non-zero, it falls back cleanly to iTerm2 -> Ghostty 1.3+ -> Terminal.
 
-Set `OWO_MACROS_TERMINAL` to override terminal selection: `auto` (default), `owo-mux`, `iterm`, `ghostty`, or `terminal`.
+Set `OWO_MACROS_TERMINAL` to override terminal selection: `auto` (default, prefers OwO Mux with fallback), `owo-mux` (prefers OwO Mux with fallback), `iterm`, `ghostty`, or `terminal`. Set `OWO_MUX_BIN` to point at a specific `owo-mux` executable (or empty to disable OwO Mux lookup).
 
 1. **Machine settings.** The macros source `$OWO_HOME/machine.env`. The install wizard asks for `WORKSPACE_FOLDER`, and INSTALL.md's Machine settings step writes the rest:
 

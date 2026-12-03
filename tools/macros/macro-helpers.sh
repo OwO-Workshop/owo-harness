@@ -4,11 +4,11 @@
 
 _owo_script="${BASH_SOURCE[0]}"
 while [ -L "$_owo_script" ]; do
-    _owo_dir="$(cd -P "$(dirname "$_owo_script")" && pwd)"
+    _owo_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")" && pwd)"
     _owo_script="$(readlink "$_owo_script")"
     case "$_owo_script" in /*) ;; *) _owo_script="$_owo_dir/$_owo_script" ;; esac
 done
-_owo_lib_dir="$(cd -P "$(dirname "$_owo_script")/.." && pwd)/lib"
+_owo_lib_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")/.." && pwd)/lib"
 source "$_owo_lib_dir/owo-home.sh"
 source "$_owo_lib_dir/owo-mux.sh"
 unset _owo_script _owo_dir _owo_lib_dir
@@ -64,10 +64,19 @@ has_app() {
 open_in_owo_mux() {
     local command_line="$1"
     can_use_owo_mux || return 1
-    local socket_path work_dir login_shell
+    local mux_bin socket_path work_dir login_shell
+    mux_bin="$(owo_mux_bin)" || return 1
     socket_path="$(owo_mux_socket_path)" || return 1
     work_dir="${PWD:-${HOME:-/}}"
     login_shell="${SHELL:-}"
+    if [ -n "$login_shell" ] && [ -x "$login_shell" ]; then
+        case "$(basename -- "$login_shell")" in
+            zsh | bash | ksh | sh | dash) ;;
+            *) login_shell="" ;;
+        esac
+    else
+        login_shell=""
+    fi
     if [ -z "$login_shell" ]; then
         if [ -x /bin/zsh ]; then
             login_shell="/bin/zsh"
@@ -75,7 +84,7 @@ open_in_owo_mux() {
             login_shell="/bin/bash"
         fi
     fi
-    owo-mux ctl --socket "$socket_path" sessions create \
+    "$mux_bin" ctl --socket "$socket_path" sessions create \
         --cwd "$work_dir" \
         --program "$login_shell" \
         --arg "-lic" \
@@ -120,17 +129,6 @@ end run
 APPLESCRIPT
 }
 
-open_in_fallback_terminal() {
-    local command_line="$1"
-    if has_app iTerm; then
-        open_in_iterm "$command_line"
-    elif has_app Ghostty; then
-        open_in_ghostty "$command_line"
-    else
-        open_in_apple_terminal "$command_line"
-    fi
-}
-
 # Opens a new terminal session and runs a command in your own shell with your full PATH.
 # Prefers a live OwO Mux session over control.sock, then falls back to iTerm2 -> Ghostty 1.3+ -> Terminal.
 # OWO_MACROS_TERMINAL overrides selection: auto (default), owo-mux, iterm, ghostty, or terminal.
@@ -142,7 +140,13 @@ open_in_terminal() {
             if open_in_owo_mux "$command_line"; then
                 return 0
             fi
-            open_in_fallback_terminal "$command_line"
+            if has_app iTerm; then
+                open_in_iterm "$command_line"
+            elif has_app Ghostty; then
+                open_in_ghostty "$command_line"
+            else
+                open_in_apple_terminal "$command_line"
+            fi
             ;;
         iterm | iterm2)
             open_in_iterm "$command_line"
@@ -167,7 +171,7 @@ reopen_in_terminal_unless_interactive() {
         return 0
     fi
     local absolute_path
-    absolute_path="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+    absolute_path="$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")"
     open_in_terminal "$(printf '%q' "$absolute_path")"
     exit 0
 }

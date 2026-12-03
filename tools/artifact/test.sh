@@ -220,15 +220,11 @@ parent = os.path.dirname(sock_path)
 name = os.path.basename(sock_path)
 if os.path.exists(sock_path) or os.path.islink(sock_path):
     os.unlink(sock_path)
-orig_cwd = os.getcwd()
 os.chdir(parent)
-try:
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(name)
-    os.chmod(name, 0o600)
-    srv.close()
-finally:
-    os.chdir(orig_cwd)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(name)
+os.chmod(name, 0o600)
+srv.close()
 PY
 }
 
@@ -284,18 +280,11 @@ check "OwO Mux HTML open does not launch OS browser" [ ! -s "$browser_log" ]
 check "OwO Mux HTML open prints canonical artifact block" contains "$output" "📄 Artifact - Mux Report"
 
 # Quiet-repeat (30s) inside OwO Mux suppresses duplicate owo-mux ctl call but still prints the block; latest reopens
-line_count() {
-    if [ -f "$1" ]; then
-        wc -l < "$1" | tr -d ' '
-    else
-        echo 0
-    fi
-}
 output="$(run_mux_local TERM_PROGRAM=OwOMux bash "$script_path" open "Mux Report" "$scratch_folder/page.html" 2>&1)"
-check "second open within 30s inside OwO Mux skips duplicate owo-mux ctl call" [ "$(line_count "$mux_ctl_log")" -eq 1 ]
+check "second open within 30s inside OwO Mux skips duplicate owo-mux ctl call" [ "$(wc -l < "$mux_ctl_log" | tr -d ' ')" -eq 1 ]
 check "second open inside OwO Mux still prints canonical block" contains "$output" "📄 Artifact - Mux Report"
 run_mux_local TERM_PROGRAM=OwOMux bash "$script_path" latest > /dev/null 2>&1
-check "reopen inside OwO Mux calls owo-mux ctl again" [ "$(line_count "$mux_ctl_log")" -eq 2 ]
+check "reopen inside OwO Mux calls owo-mux ctl again" [ "$(wc -l < "$mux_ctl_log" | tr -d ' ')" -eq 2 ]
 
 # Explicit OWO_MUX_SOCKET routes to owo-mux even when TERM_PROGRAM is unset
 rm -f "$mux_ctl_log" "$browser_log"
@@ -330,13 +319,18 @@ check "stale socket attempts owo-mux ctl first" [ -s "$mux_ctl_log" ]
 check "stale socket falls back cleanly to OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/stale-mux.html" ]
 check "stale socket fallback still prints canonical block" contains "$output" "📄 Artifact - Stale Mux"
 
-# Missing socket fails closed without calling owo-mux and falls back to OS browser
+# Missing owo-mux binary falls back cleanly to OS browser (hermetic via OWO_MUX_BIN="")
+rm -f "$mux_ctl_log" "$browser_log"
+run_mux_local TERM_PROGRAM=OwOMux OWO_MUX_BIN="" bash "$script_path" open "No Mux Bin" "$scratch_folder/page.html" > /dev/null 2>&1
+check "missing owo-mux binary does not call owo-mux" [ ! -s "$mux_ctl_log" ]
+check "missing owo-mux binary falls back cleanly to OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/no-mux-bin.html" ]
+
+# Missing and symlinked sockets fail closed without calling owo-mux and fall back to OS browser
 rm -f "$mux_ctl_log" "$browser_log"
 run_mux_local OWO_MUX_SOCKET="$scratch_folder/missing.sock" bash "$script_path" open "Missing Sock" "$scratch_folder/page.html" > /dev/null 2>&1
 check "missing socket does not call owo-mux" [ ! -s "$mux_ctl_log" ]
 check "missing socket falls back to OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/missing-sock.html" ]
 
-# Symlinked socket fails closed without calling owo-mux and falls back to OS browser
 symlink_mux_sock="$scratch_folder/symlink-artifact.sock"
 ln -s "$mux_custom_sock" "$symlink_mux_sock"
 rm -f "$mux_ctl_log" "$browser_log"
@@ -344,19 +338,21 @@ run_mux_local OWO_MUX_SOCKET="$symlink_mux_sock" bash "$script_path" open "Symli
 check "symlinked socket fails closed without calling owo-mux" [ ! -s "$mux_ctl_log" ]
 check "symlinked socket falls back to OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/symlink-sock.html" ]
 
-# Symlinked parent directory fails closed without calling owo-mux
-symlink_mux_dir="$scratch_folder/symlink-artifact-dir"
-ln -s "$mux_custom_dir" "$symlink_mux_dir"
+# Relative OWO_HOME still passes an absolute --path to owo-mux ctl artifact open
+rel_work="$scratch_folder/rel-owo-work"
+mkdir -p "$rel_work"
 rm -f "$mux_ctl_log" "$browser_log"
-run_mux_local OWO_MUX_SOCKET="$symlink_mux_dir/custom.sock" bash "$script_path" open "Symlink Dir" "$scratch_folder/page.html" > /dev/null 2>&1
-check "symlinked parent dir fails closed without calling owo-mux" [ ! -s "$mux_ctl_log" ]
-check "symlinked parent dir falls back to OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/symlink-dir.html" ]
+(
+    cd "$rel_work"
+    run_mux_local OWO_HOME=".rel-owo" OWO_MUX_SOCKET="$mux_custom_sock" bash "$script_path" open "Rel Path" "$scratch_folder/page.html" > /dev/null 2>&1
+)
+expected_rel_abs="$(cd -P "$rel_work/.rel-owo/artifacts" && pwd)/rel-path.html"
+check "relative OWO_HOME sends absolute --path to owo-mux ctl" contains "$(cat "$mux_ctl_log" 2>/dev/null || true)" "--path	$expected_rel_abs"
 
-# Path traversal in OWO_MUX_SOCKET fails closed without calling owo-mux
-rm -f "$mux_ctl_log" "$browser_log"
-run_mux_local OWO_MUX_SOCKET="$mux_custom_dir/../mux-custom-sock/custom.sock" bash "$script_path" open "Traversal Sock" "$scratch_folder/page.html" > /dev/null 2>&1
-check "path traversal socket fails closed without calling owo-mux" [ ! -s "$mux_ctl_log" ]
-check "path traversal socket falls back to OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/traversal-sock.html" ]
+# CDPATH does not break invoking artifact.sh via relative path
+check "artifact.sh runs cleanly via relative path when CDPATH is set" \
+    bash -c 'set -euo pipefail; cd "$1" && CDPATH=".:$2" HOME="$3" PATH="$4" DISPLAY=:0 ARTIFACT_OPENER="$5" bash tools/artifact/artifact.sh list >/dev/null' \
+    _ "$(cd "$(dirname "$script_path")/../.." && pwd)" "$scratch_folder" "$fake_home" "$fake_bin:$PATH" "$fake_bin/fake-opener"
 
 # Active SSH session (SSH_CONNECTION / SSH_TTY) never touches local GUI socket even with leaked TERM_PROGRAM=OwOMux or OWO_MUX_SOCKET
 rm -f "$mux_ctl_log" "$browser_log"

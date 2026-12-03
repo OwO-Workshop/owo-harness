@@ -312,15 +312,11 @@ parent = os.path.dirname(sock_path)
 name = os.path.basename(sock_path)
 if os.path.exists(sock_path) or os.path.islink(sock_path):
     os.unlink(sock_path)
-orig_cwd = os.getcwd()
 os.chdir(parent)
-try:
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(name)
-    os.chmod(name, 0o600)
-    srv.close()
-finally:
-    os.chdir(orig_cwd)
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(name)
+os.chmod(name, 0o600)
+srv.close()
 PY
 }
 
@@ -428,7 +424,7 @@ run_open_in_terminal "echo symlink" OWO_MUX_SOCKET="$symlink_sock"
 check "symlinked socket fails closed without invoking owo-mux" [ ! -s "$mux_ctl_log" ]
 check_contains "symlinked socket falls back to osascript" "echo symlink" "$(cat "$osascript_log" 2>/dev/null || true)"
 
-# 9g. Symlinked parent directory fails closed without calling owo-mux
+# 9g. Symlinked parent or grandparent directory fails closed without calling owo-mux
 symlink_sock_dir="$scratch_folder/symlink-sock-dir"
 ln -s "$mux_custom_dir" "$symlink_sock_dir"
 rm -f "$mux_ctl_log" "$osascript_log"
@@ -436,7 +432,16 @@ run_open_in_terminal "echo symlink-dir" OWO_MUX_SOCKET="$symlink_sock_dir/custom
 check "symlinked parent dir fails closed without invoking owo-mux" [ ! -s "$mux_ctl_log" ]
 check_contains "symlinked parent dir falls back to osascript" "echo symlink-dir" "$(cat "$osascript_log" 2>/dev/null || true)"
 
-# 9h. Path traversal, relative path, and loose permissions fail closed without calling owo-mux
+nested_sock_root="$scratch_folder/nested-root"
+make_unix_socket "$nested_sock_root/sub/control.sock"
+symlink_grandparent="$scratch_folder/symlink-grandparent"
+ln -s "$nested_sock_root" "$symlink_grandparent"
+rm -f "$mux_ctl_log" "$osascript_log"
+run_open_in_terminal "echo symlink-grandparent" OWO_MUX_SOCKET="$symlink_grandparent/sub/control.sock"
+check "symlinked grandparent dir fails closed without invoking owo-mux" [ ! -s "$mux_ctl_log" ]
+check_contains "symlinked grandparent falls back to osascript" "echo symlink-grandparent" "$(cat "$osascript_log" 2>/dev/null || true)"
+
+# 9h. Path traversal, relative path, control chars, and loose permissions fail closed without calling owo-mux
 rm -f "$mux_ctl_log" "$osascript_log"
 run_open_in_terminal "echo traversal" OWO_MUX_SOCKET="$mux_custom_dir/../custom-sock/custom.sock"
 check "path traversal socket fails closed without invoking owo-mux" [ ! -s "$mux_ctl_log" ]
@@ -446,6 +451,11 @@ rm -f "$mux_ctl_log" "$osascript_log"
 run_open_in_terminal "echo relative" OWO_MUX_SOCKET="relative/control.sock"
 check "relative socket path fails closed without invoking owo-mux" [ ! -s "$mux_ctl_log" ]
 check_contains "relative socket path falls back to osascript" "echo relative" "$(cat "$osascript_log" 2>/dev/null || true)"
+
+rm -f "$mux_ctl_log" "$osascript_log"
+run_open_in_terminal "echo cntrl" OWO_MUX_SOCKET="$(printf '%s\tcontrol.sock' "$mux_custom_dir")"
+check "control character in socket path fails closed without invoking owo-mux" [ ! -s "$mux_ctl_log" ]
+check_contains "control character falls back to osascript" "echo cntrl" "$(cat "$osascript_log" 2>/dev/null || true)"
 
 loose_sock_dir="$scratch_folder/loose-dir"
 loose_sock="$loose_sock_dir/control.sock"
@@ -502,19 +512,35 @@ set -e
 check "unknown OWO_MACROS_TERMINAL exits non-zero" [ "$bad_term_rc" -ne 0 ]
 check_contains "unknown OWO_MACROS_TERMINAL reports error on stderr" "OWO_MACROS_TERMINAL" "$bad_term_err"
 
-# 9k. Absent owo-mux binary preserves fallback to osascript
+# 9k. Absent owo-mux binary preserves fallback to osascript (hermetic via OWO_MUX_BIN="")
 no_mux_bin="$scratch_folder/no-mux-bin"
 mkdir -p "$no_mux_bin"
 cp "$mux_fake_bin/osascript" "$no_mux_bin/osascript"
 rm -f "$mux_ctl_log" "$osascript_log"
-env -i \
-    HOME="$mux_home" \
-    PATH="$no_mux_bin:/usr/bin:/bin" \
-    SHELL="/bin/zsh" \
-    FAKE_OSASCRIPT_LOG="$osascript_log" \
-    "$bash_bin" -c 'set -euo pipefail; cd "$1"; source "$2"; open_in_terminal "$3"' \
-    _ "$mux_work_dir" "$helpers_path" "echo no-mux"
+run_open_in_terminal "echo no-mux" PATH="$no_mux_bin:/usr/bin:/bin" OWO_MUX_BIN=""
+check "missing owo-mux binary does not invoke owo-mux" [ ! -s "$mux_ctl_log" ]
 check_contains "missing owo-mux binary falls back cleanly to osascript" "echo no-mux" "$(cat "$osascript_log" 2>/dev/null || true)"
+
+# 9l. Minimal hotkey PATH (/usr/bin:/bin) still discovers $HOME/.local/bin/owo-mux
+mkdir -p "$mux_home/.local/bin"
+cp "$mux_fake_bin/owo-mux" "$mux_home/.local/bin/owo-mux"
+chmod +x "$mux_home/.local/bin/owo-mux"
+rm -f "$mux_ctl_log" "$osascript_log"
+run_open_in_terminal "echo hotkey" PATH="$no_mux_bin:/usr/bin:/bin"
+check "minimal hotkey PATH discovers HOME/.local/bin/owo-mux" [ -s "$mux_ctl_log" ]
+check "minimal hotkey PATH skips osascript when owo-mux succeeds" [ ! -s "$osascript_log" ]
+rm -f "$mux_home/.local/bin/owo-mux"
+
+# 9m. Unrecognized SHELL falls back to a POSIX login shell instead of passing -lic to an incompatible shell
+rm -f "$mux_ctl_log" "$osascript_log"
+run_open_in_terminal "echo shell-guard" SHELL="/bin/csh"
+check_contains "incompatible SHELL is replaced with POSIX login shell" "--program	/bin/" "$(cat "$mux_ctl_log" 2>/dev/null || true)"
+check "incompatible SHELL does not pass /bin/csh" bash -c '! grep -qF "/bin/csh" "$1"' _ "$mux_ctl_log"
+
+# 9n. CDPATH does not break sourcing macro-helpers.sh via relative path
+check "macro-helpers.sh sources cleanly when CDPATH is set" \
+    bash -c 'set -euo pipefail; cd "$1" && CDPATH=".:$2" source tools/macros/macro-helpers.sh && declare -F open_in_terminal >/dev/null' \
+    _ "$repo_root" "$scratch_folder"
 
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
