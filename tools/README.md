@@ -2,12 +2,13 @@
 
 Small, common tools every machine gets. Each folder holds one tool and its README.
 
-Look here before you write something new. Once a pattern comes up twice, add it as a tool - in a working clone of this repo, as a PR, since `~/context/harness/` is pull-only (RULE-002).
+Look here before you write something new. Once a pattern comes up twice, add it as a tool - in a working clone of this repo, as a PR, since `$OWO_HOME/harness/` is pull-only (RULE-002).
 
 | Folder | What it is |
 |--------|------------|
-| `install-wizard/` | The install's settings, found on the machine and saved to `~/context/machine.env`, and a script that finds them in a terminal |
-| `secret-access/` | The rules for scoped secret access scripts, which live in `~/context/secret-access/` |
+| `lib/` | Shared shell helpers sourced by the other tools, starting with `owo-home.sh` for `$OWO_HOME` path resolution |
+| `install-wizard/` | The install's settings, found on the machine and saved to `$OWO_HOME/machine.env`, and a script that finds them in a terminal |
+| `secret-access/` | The rules for scoped secret access scripts, which live in `$OWO_HOME/secret-access/` |
 | `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` |
 | `macros/` | Key-bound macros: make a ticket, start a chat |
 | `statusline/` | A spec for the agent's status line: model, context, usage limits and pace |
@@ -18,10 +19,10 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 
 ## Machine settings
 
-Tools read this machine's settings from `~/context/machine.env`. INSTALL.md step 0 writes the settings it found, and INSTALL.md's Machine settings step writes the harness facts. The settings cover which agent the macros run, the workspace folder they write to, and what the dashboard watches. `install-wizard/`, `macros/` and `system-tui/` explain each key.
+Tools read this machine's settings from `$OWO_HOME/machine.env`. INSTALL.md step 0 writes the settings it found, and INSTALL.md's Machine settings step writes the harness facts. The settings cover which agent the macros run, the workspace folder they write to, and what the dashboard watches. `install-wizard/`, `macros/` and `system-tui/` explain each key.
 
 Keep machine-only values in that file, out of this repo.
 
 ## A good tool
 
-A good tool does one job, and its name says what. It follows the stack and dependency rules in `~/context/harness/guides/programming.md`. Its README covers what it does, how to build it, how to install and uninstall it, and a check.
+A good tool does one job, and its name says what. It follows the stack and dependency rules in `$OWO_HOME/harness/guides/programming.md`. Its README covers what it does, how to build it, how to install and uninstall it, and a check.

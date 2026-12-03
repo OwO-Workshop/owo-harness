@@ -1,5 +1,5 @@
 //! End to end through the built binary: each test starts its own server on a free port, in its own temp
-//! state and web folders, with `--no-browser`. Nothing touches `~/context`.
+//! state and web folders, with `--no-browser`. Nothing touches `$OWO_HOME`.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};

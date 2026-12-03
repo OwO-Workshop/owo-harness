@@ -7,11 +7,11 @@ description: "Ticket runbook: the 13 steps every ticket (a GitHub issue or a loc
 
 Every ticket runs these 13 steps in order. After each step, tick it in the Rollout checklist, advance its step label, and post its log comment.
 
-**Project settings** live in the project's agent rules file, under "Ticket runbook": what deploys and how (or "no deploy"), whether merging to `main` deploys on its own ("merge deploys"), its deploy window and freeze, shared code that needs extra care and the critical path (PROG-099 in `~/context/harness/guides/programming.md`), its merge level (RULE-013), outages confirmed as expected, and any change to step 13's human review. Write "none" for any the project lacks. If that section is missing, settle it with the user and add it before step 1 names the tier.
+**Project settings** live in the project's agent rules file, under "Ticket runbook": what deploys and how (or "no deploy"), whether merging to `main` deploys on its own ("merge deploys"), its deploy window and freeze, shared code that needs extra care and the critical path (PROG-099 in `$OWO_HOME/harness/guides/programming.md`), its merge level (RULE-013), outages confirmed as expected, and any change to step 13's human review. Write "none" for any the project lacks. If that section is missing, settle it with the user and add it before step 1 names the tier.
 
-**Merging** follows the repo's merge level (RULE-013 in `~/context/harness/rules/AGENTS.md`).
+**Merging** follows the repo's merge level (RULE-013 in `$OWO_HOME/harness/rules/AGENTS.md`).
 
-**Branches** are `<prefix>/<NN-slug>`. `<prefix>` is your `<handle>` (RULE-033 in `~/context/harness/rules/AGENTS.md`) and `<NN>` is the issue number.
+**Branches** are `<prefix>/<NN-slug>`. `<prefix>` is your `<handle>` (RULE-033 in `$OWO_HOME/harness/rules/AGENTS.md`) and `<NN>` is the issue number.
 
 ## The ticket
 
@@ -28,7 +28,7 @@ Everything about the ticket lives in one place, read with `gh issue view <n> --c
 - **Research before asking a human.** Before flagging **Needs human** or posting an open question, try to answer it from the code, data, docs and earlier logs - up to three rounds, each logged on the issue. Still open after three, RULE-011 wins: make the call, log it with its evidence, and move on. Flag a human only for a design decision that changes the overall system, or something inherently human: approvals, deploys, prod writes, spend, a merge the merge level leaves to a human, a requester's intent no data shows, or a fix still failing step 6 after three rounds.
 - **Blocked:** use GitHub's native dependencies. Start a ticket only once every blocker is closed. To add an edge, get the blocker's database id with `gh api repos/{owner}/{repo}/issues/<blocker> --jq .id`, then link it with `gh api -X POST repos/{owner}/{repo}/issues/<n>/dependencies/blocked_by -F issue_id=<id>`.
 - **Closing:** the issue closes in step 13. The PR body says `Refs #<n>`, so merging the fix leaves the ticket open through deploy and monitoring.
-- **Local files are scratch.** Every agent briefed on the ticket keeps its scripts, data, reviews and notes under `<scratchpad>/<NN-slug>/` (`<scratchpad>`: see `~/context/harness/rules/AGENTS.md`), so parallel agents keep their files apart. Name that path in every brief; step 11 deletes it.
+- **Local files are scratch.** Every agent briefed on the ticket keeps its scripts, data, reviews and notes under `<scratchpad>/<NN-slug>/` (`<scratchpad>`: see `$OWO_HOME/harness/rules/AGENTS.md`), so parallel agents keep their files apart. Name that path in every brief; step 11 deletes it.
 
 ### Step labels
 
@@ -91,7 +91,7 @@ Done when a log comment names the new worktree.
 
 Brief an implementor subagent on the strongest available model, at the tier's reasoning effort. It:
 
-- works test-first (TDD in `~/context/harness/guides/programming.md`), regression test first
+- works test-first (TDD in `$OWO_HOME/harness/guides/programming.md`), regression test first
 - commits to the ticket branch, under the golden rules
 
 Done when the fix is committed and the regression test, the full suite and the linter pass.
@@ -184,7 +184,7 @@ Done when the log links that PR, or says the scope needed no change.
 
 A human reviews everything the ticket left behind: any comment-cleanup PR, the issue's log and plan, and a clean disk.
 
-Merge any comment-cleanup PR as far as the merge level allows (RULE-013) once the repo's checks pass. Close the issue with `~/context/harness/tools/ticket-close/ticket-close.sh <n>`, never by hand: it refuses while a step from 1 to 12 is unticked or ticked with no log comment, and it removes the step label. Finish what it lists, then run it again. Then, unless the project settings say otherwise, flag **Needs human** for the review: `ready-for-human` on the closed issue marks it still owed, and anything the human finds becomes a new ticket.
+Merge any comment-cleanup PR as far as the merge level allows (RULE-013) once the repo's checks pass. Close the issue with `"$OWO_HOME/harness/tools/ticket-close/ticket-close.sh" <n>`, never by hand: it refuses while a step from 1 to 12 is unticked or ticked with no log comment, and it removes the step label. Finish what it lists, then run it again. Then, unless the project settings say otherwise, flag **Needs human** for the review: `ready-for-human` on the closed issue marks it still owed, and anything the human finds becomes a new ticket.
 
 Done when any comment-cleanup PR is merged or closed, the issue is closed with no step label, and the human's review is in the log or flagged as owed.
 

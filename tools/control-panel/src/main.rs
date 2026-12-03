@@ -7,12 +7,12 @@ mod server;
 mod store;
 
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::thread;
@@ -20,11 +20,17 @@ use std::time::{Duration, Instant};
 
 use store::{ServerRecord, State};
 
-/// The state folder under `$HOME` when `--state` isn't given.
-const DEFAULT_STATE_FROM_HOME: &str = "context/cache/control-panel";
+/// Default harness home directory name under `$HOME` when `OWO_HOME` is unset.
+const DEFAULT_OWO_DIR_NAME: &str = ".owo";
 
-/// The web folder under `$HOME` when `--web` isn't given: where the harness clone keeps the page.
-const DEFAULT_WEB_FROM_HOME: &str = "context/harness/tools/control-panel/web";
+/// Legacy harness home directory name under `$HOME`, used when `.owo` is absent.
+const LEGACY_OWO_DIR_NAME: &str = "context";
+
+/// The state folder under `$OWO_HOME` when `--state` isn't given.
+const DEFAULT_STATE_FROM_OWO_HOME: &str = "cache/control-panel";
+
+/// The web folder under `$OWO_HOME` when `--web` isn't given: where the harness clone keeps the page.
+const DEFAULT_WEB_FROM_OWO_HOME: &str = "harness/tools/control-panel/web";
 
 /// The page routes `--route` may pick; the first is the default.
 const ROUTES: [&str; 4] = ["panel", "doctor", "update", "install"];
@@ -228,16 +234,57 @@ fn check_arguments(
     Ok(())
 }
 
-fn home_path(relative: &str) -> Result<PathBuf, Failure> {
-    env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(relative))
-        .ok_or_else(|| Failure::Usage("HOME is not set; pass the folder explicitly".to_string()))
+/// Returns `Ok(true)` if `path` exists or is a symlink, `Ok(false)` on `NotFound`,
+/// and `Err(Failure::Io)` for any other filesystem error (RULE-025, PROG-074).
+fn path_exists_or_symlink(path: &Path) -> Result<bool, Failure> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io_failure(&format!("stat {}", path.display()))(error)),
+    }
+}
+
+/// Resolves `$OWO_HOME` using the same 4-step precedence as `tools/lib/owo-home.sh`:
+/// explicit `$OWO_HOME`, existing `~/.owo`, legacy `~/context` fallback, or fresh `~/.owo`.
+/// Returns `Failure::Usage` when both inputs are missing/empty, or `Failure::Io` if stat fails.
+fn resolve_owo_home_from(
+    owo_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Result<PathBuf, Failure> {
+    if let Some(explicit) = owo_home.filter(|value| !value.is_empty()) {
+        return Ok(Path::new(explicit).components().collect());
+    }
+    let home_dir: PathBuf = home
+        .filter(|value| !value.is_empty())
+        .map(|value| Path::new(value).components().collect())
+        .ok_or_else(|| {
+            Failure::Usage(
+                "HOME is not set and OWO_HOME is unset; pass the folder explicitly".to_string(),
+            )
+        })?;
+    let default_dir = home_dir.join(DEFAULT_OWO_DIR_NAME);
+    if path_exists_or_symlink(&default_dir)? {
+        return Ok(default_dir);
+    }
+    let legacy_dir = home_dir.join(LEGACY_OWO_DIR_NAME);
+    if path_exists_or_symlink(&legacy_dir)? {
+        return Ok(legacy_dir);
+    }
+    Ok(default_dir)
+}
+
+/// Resolves `relative` under `$OWO_HOME` from the process environment (`OWO_HOME`, `HOME`).
+/// Propagates `Failure::Usage` or `Failure::Io` from [`resolve_owo_home_from`].
+fn owo_home_path(relative: &str) -> Result<PathBuf, Failure> {
+    let owo_home = env::var_os("OWO_HOME");
+    let home = env::var_os("HOME");
+    Ok(resolve_owo_home_from(owo_home.as_deref(), home.as_deref())?.join(relative))
 }
 
 fn state_of(options: &Options) -> Result<State, Failure> {
     let root = match &options.state {
         Some(root) => root.clone(),
-        None => home_path(DEFAULT_STATE_FROM_HOME)?,
+        None => owo_home_path(DEFAULT_STATE_FROM_OWO_HOME)?,
     };
     Ok(State::new(root))
 }
@@ -252,7 +299,7 @@ fn serve(options: &Options, rest: &[String]) -> Result<(), Failure> {
     let state = state_of(options)?;
     let web = match &options.web {
         Some(web) => web.clone(),
-        None => home_path(DEFAULT_WEB_FROM_HOME)?,
+        None => owo_home_path(DEFAULT_WEB_FROM_OWO_HOME)?,
     };
     let web_root = fs::canonicalize(&web)
         .ok()
@@ -547,5 +594,101 @@ mod tests {
             Failure::NotRunning.to_json(),
             r#"{"error":"not_running","message":"no server is running on this state folder"}"#
         );
+    }
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Result<TestDir, String> {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::time::{SystemTime, UNIX_EPOCH};
+
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|error| error.to_string())?
+                .as_nanos();
+            let seq = COUNTER.fetch_add(1, Ordering::SeqCst);
+            let path = env::temp_dir().join(format!(
+                "control-panel-owo-home-{}-{nanos}-{seq}-{label}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+            Ok(TestDir(path))
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            if let Err(error) = fs::remove_dir_all(&self.0) {
+                eprintln!("could not remove {}: {error}", self.0.display());
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_owo_home_explicit_wins_and_strips_trailing_slashes() -> Result<(), String> {
+        let base = TestDir::new("explicit")?;
+        let home = base.0.join("home");
+        fs::create_dir_all(home.join(".owo")).map_err(|error| error.to_string())?;
+        fs::create_dir_all(home.join("context")).map_err(|error| error.to_string())?;
+        let explicit = format!("{}/custom///", base.0.display());
+        let resolved =
+            resolve_owo_home_from(Some(OsStr::new(&explicit)), Some(home.as_os_str()))
+                .map_err(|error| error.to_json())?;
+        assert_eq!(resolved.as_os_str(), base.0.join("custom").as_os_str());
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_owo_home_existing_dot_owo_wins_over_legacy() -> Result<(), String> {
+        let base = TestDir::new("both")?;
+        fs::create_dir_all(base.0.join(".owo")).map_err(|error| error.to_string())?;
+        fs::create_dir_all(base.0.join("context")).map_err(|error| error.to_string())?;
+        let resolved =
+            resolve_owo_home_from(None, Some(base.0.as_os_str())).map_err(|error| error.to_json())?;
+        assert_eq!(resolved.as_os_str(), base.0.join(".owo").as_os_str());
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_owo_home_falls_back_to_legacy_context() -> Result<(), String> {
+        let base = TestDir::new("legacy")?;
+        fs::create_dir_all(base.0.join("context")).map_err(|error| error.to_string())?;
+        let resolved =
+            resolve_owo_home_from(None, Some(base.0.as_os_str())).map_err(|error| error.to_json())?;
+        assert_eq!(resolved.as_os_str(), base.0.join("context").as_os_str());
+
+        let resolved_empty = resolve_owo_home_from(Some(OsStr::new("")), Some(base.0.as_os_str()))
+            .map_err(|error| error.to_json())?;
+        assert_eq!(resolved_empty.as_os_str(), base.0.join("context").as_os_str());
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_owo_home_fresh_defaults_to_dot_owo() -> Result<(), String> {
+        let base = TestDir::new("fresh")?;
+        let resolved =
+            resolve_owo_home_from(None, Some(base.0.as_os_str())).map_err(|error| error.to_json())?;
+        assert_eq!(resolved.as_os_str(), base.0.join(".owo").as_os_str());
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_owo_home_respects_symlinks_and_missing_home() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let base = TestDir::new("symlink")?;
+        let home = base.0.join("home");
+        let target = base.0.join("real-context");
+        fs::create_dir_all(&home).map_err(|error| error.to_string())?;
+        fs::create_dir_all(&target).map_err(|error| error.to_string())?;
+        symlink(&target, home.join("context")).map_err(|error| error.to_string())?;
+        let resolved =
+            resolve_owo_home_from(None, Some(home.as_os_str())).map_err(|error| error.to_json())?;
+        assert_eq!(resolved.as_os_str(), home.join("context").as_os_str());
+
+        assert!(matches!(resolve_owo_home_from(None, None), Err(Failure::Usage(_))));
+        Ok(())
     }
 }

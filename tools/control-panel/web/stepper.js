@@ -211,7 +211,7 @@ window.cpViews.stepper = (root, bridge, flow) => {
             ${x.editable && Array.isArray(x.options) && !cardFinal(s) ? settingPick(x, !!q) : `<div class="sb-set-value">${esc(x.value)}</div>`}
             <div class="sb-set-how">${sourceBadge(x.source)} <span class="sb-muted">${esc(x.how)}</span></div>
           </div>`).join('');
-        if (!q) return { heading: 'Settings', body: `${cardFinal(s) ? '<div class="sb-answered">Saved to <code>~/context/machine.env</code>.</div>' : working(s, 'Applying your change')}<div class="sb-sets">${rows}</div>` };
+        if (!q) return { heading: 'Settings', body: `${cardFinal(s) ? '<div class="sb-answered">Saved to <code>$OWO_HOME/machine.env</code>.</div>' : working(s, 'Applying your change')}<div class="sb-sets">${rows}</div>` };
         const choice = answerValue(q);
         return {
           heading: 'Check the settings, then install',
@@ -225,7 +225,7 @@ window.cpViews.stepper = (root, bridge, flow) => {
       id: 'carry', label: 'Carry-over rules', area: 'rules', q: ['carry-over'],
       sub: (s) => (Array.isArray(s.answers['carry-over']) ? `${s.answers['carry-over'].length} carried` : ''),
       done: (s) => answered(s, 'carry-over') || stepDone(s, '3'),
-      render: (s) => questionScreen(s, 'carry-over', 'Laying down ~/context and reading your old rules file'),
+      render: (s) => questionScreen(s, 'carry-over', 'Laying down $OWO_HOME and reading your old rules file'),
     },
     {
       id: 'packs', label: 'Pack review', area: 'packs', q: ['pack-hooks'],

@@ -1,13 +1,12 @@
 #!/bin/bash
 # Make a ticket: asks what we're working on, then, once you press Enter, opens the agent in that ticket's workspace, already briefed.
 # An answer that names an existing ticket reopens it. Anything else gets a new workspace from Template/,
-# the request in plan.md, and working clones of the repos it needs from ~/context/repos.
+# the request in plan.md, and working clones of the repos it needs from $OWO_HOME/repos.
 set -euo pipefail
 
-# The reference clones - the repos a ticket can pick from
-REFERENCE_REPOS_FOLDER="$HOME/context/repos"
-
 source "$(dirname "$0")/macro-helpers.sh"
+# The reference clones - the repos a ticket can pick from
+REFERENCE_REPOS_FOLDER="$OWO_HOME/repos"
 reopen_in_terminal_unless_interactive "$0"
 load_agent_config
 # Where the ticket workspaces live, Template/ included

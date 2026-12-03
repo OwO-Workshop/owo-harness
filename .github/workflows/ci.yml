@@ -31,6 +31,18 @@ jobs:
       - name: Shell syntax checks
         run: git ls-files -z '*.sh' | xargs -0 -n1 bash -n
 
+      - name: OWO_HOME library tests
+        run: bash tools/lib/test-owo-home.sh
+
+      - name: OWO_HOME zsh tests
+        run: |
+          if command -v zsh >/dev/null 2>&1; then
+            zsh -n tools/lib/owo-home.sh tools/aliases/aliases.zsh
+            zsh tools/lib/test-owo-home.sh
+            zsh -c 'source tools/lib/owo-home.sh && test -n "$OWO_HOME"'
+            zsh -c 'source tools/aliases/aliases.zsh && alias artifact >/dev/null && test -n "$OWO_HOME"'
+          fi
+
       - name: Artifact tool tests
         run: bash tools/artifact/test.sh
 

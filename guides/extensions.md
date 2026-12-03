@@ -2,7 +2,7 @@
 
 An extension is anything layered on top of this harness: a skill pack it installs, or your own skills, workflows, hooks and rules. Each kind has one home and one shape, so adding one means copying an entry or a folder.
 
-Rule IDs: see Rule IDs in `~/context/harness/rules/AGENTS.md`.
+Rule IDs: see Rule IDs in `$OWO_HOME/harness/rules/AGENTS.md`.
 
 ## Kinds
 
@@ -12,21 +12,21 @@ A **base pack** is a skill pack someone else maintains, installed on every machi
 
 **EXT-002 - Personal extension**
 
-A **personal extension** is your own skill, workflow, hook, rule, voice sample or alias. It lives in `~/context/extensions/`, by Your extensions below. A workflow of your own is a skill that names the skills it runs, in order.
+A **personal extension** is your own skill, workflow, hook, rule, voice sample or alias. It lives in `$OWO_HOME/extensions/`, by Your extensions below. A workflow of your own is a skill that names the skills it runs, in order.
 
 **EXT-028 - Suggested extension**
 
-A **suggested extension** is an app worth having beside the harness. `~/context/harness/extensions/suggested/README.md` lists them, in this clone, not your `~/context/extensions/`. Nothing installs them and no rule needs them.
+A **suggested extension** is an app worth having beside the harness. `$OWO_HOME/harness/extensions/suggested/README.md` lists them, in this clone, not your `$OWO_HOME/extensions/`. Nothing installs them and no rule needs them.
 
 ## Your extensions
 
 **EXT-005 - Outside the clone**
 
-`~/context/extensions/` sits beside the clone, outside its git, so the clone stays pull-only and nothing personal lands in this public repo.
+`$OWO_HOME/extensions/` sits beside the clone, outside its git, so the clone stays pull-only and nothing personal lands in this public repo.
 
 **EXT-007 - Seeded at install**
 
-INSTALL.md step 1 seeds it from `~/context/harness/templates/extensions/`, and never overwrites a file that's there.
+INSTALL.md step 1 seeds it from `$OWO_HOME/harness/templates/extensions/`, and never overwrites a file that's there.
 
 | Path | What it holds | How it loads |
 |------|---------------|--------------|
@@ -41,7 +41,7 @@ INSTALL.md step 1 seeds it from `~/context/harness/templates/extensions/`, and n
 
 **EXT-009 - Paths and index rows**
 
-Paths are under `~/context/extensions/`. A skill, workflow or hook also gets a row in `README.md` saying when to reach for it.
+Paths are under `$OWO_HOME/extensions/`. A skill, workflow or hook also gets a row in `README.md` saying when to reach for it.
 
 **EXT-010 - Skill or workflow**
 
@@ -49,7 +49,7 @@ Write `skills/<name>/SKILL.md`, then link it by INSTALL.md's Harness wiring step
 
 **EXT-011 - Hook**
 
-Put the script in `hooks/`, `chmod +x` it, and wire it by each harness's Hooks fact in `~/context/harnesses.md`. Its `README.md` row names its event. Done when it fires in a fresh session, or the human knows where it can't be wired.
+Put the script in `hooks/`, `chmod +x` it, and wire it by each harness's Hooks fact in `$OWO_HOME/harnesses.md`. Its `README.md` row names its event. Done when it fires in a fresh session, or the human knows where it can't be wired.
 
 **EXT-012 - Rule**
 
@@ -57,7 +57,7 @@ Add it to `rules.md` as a direct instruction, then redo the rules copy by Updati
 
 **EXT-015 - Vet copied code**
 
-A skill or hook copied from someone else is outside code: vet it by the supply-chain rules first. It has no pack entry, so its row in `~/context/extensions/README.md` is its entry: the source URL and the commit you copied it at. A copy of a skill a base pack now ships goes to `~/context/backups/`, commit known or not, and you tell the human.
+A skill or hook copied from someone else is outside code: vet it by the supply-chain rules first. It has no pack entry, so its row in `$OWO_HOME/extensions/README.md` is its entry: the source URL and the commit you copied it at. A copy of a skill a base pack now ships goes to `$OWO_HOME/backups/`, commit known or not, and you tell the human.
 
 ## Supply-chain rules
 
@@ -81,7 +81,7 @@ Write an exact version, tag or commit into the entry. `live` needs a written rea
 
 **EXT-020 - Keys stay out**
 
-An entry holds no keys or tokens. A key an extension needs goes through a scoped script in `~/context/secret-access/`.
+An entry holds no keys or tokens. A key an extension needs goes through a scoped script in `$OWO_HOME/secret-access/`.
 
 ## Pack entry shape
 

@@ -1,6 +1,6 @@
 ---
 name: wipe-agent-context
-description: "Wipe agent context: find every agent's old context on this machine, zip it to ~/context/backups, and delete it once the human says yes. INSTALL.md step 0 runs it."
+description: "Wipe agent context: find every agent's old context on this machine, zip it to $OWO_HOME/backups, and delete it once the human says yes. INSTALL.md step 0 runs it."
 disable-model-invocation: true
 ---
 
@@ -18,29 +18,29 @@ A path that breaks one of these comes off the list, and you tell the human why.
 
 - **Absolute, under `$HOME`, never `$HOME` itself.** Spell `~` out as `$HOME`'s exact value, strip a trailing `/`, and drop any path with a `.` or `..` part, so the restore puts everything back.
 
-- **`~/context/backups`, `~/context/machine.env` and `~/context/extensions` survive** - the backups, the settings later steps read, and the human's own skills, hooks and rules. Every path sits outside them; only `~/context` itself is wiped around them. `extensions` still goes in the backup. If `~/context` is a link, stop and ask the human.
+- **`$OWO_HOME/backups`, `$OWO_HOME/machine.env` and `$OWO_HOME/extensions` survive** - the backups, the settings later steps read, and the human's own skills, hooks and rules. Every path sits outside them; only `$OWO_HOME` itself is wiped around them. `extensions` still goes in the backup. If `$OWO_HOME` is a link, stop and ask the human.
 
 - **The tool's own folder, nothing wider.** Take `~/.config/<tool>` - never `~/.config`, and never just a `skills/` inside it. A folder that also holds the human's other things stays off the list.
 
-- **This clone and your working folder sit outside every path.** Read this skill from a folder you're about to wipe (say `~/context/harness`)? Clone fresh with INSTALL.md step 0's `git clone` line and start over from `/tmp/harness-install`. Working folder inside one? `cd ~` first.
+- **This clone and your working folder sit outside every path.** Read this skill from a folder you're about to wipe (say `$OWO_HOME/harness`)? Clone fresh with INSTALL.md step 0's `git clone` line and start over from `/tmp/harness-install`. Working folder inside one? `cd ~` first.
 
 - **Ask, back up, then delete.** Nothing is deleted until the human has said yes to the list they saw and the zip is verified. A zip that fails stops the wipe: tell the human, and delete nothing.
 
 ## 1. Crawl
 
-No questions here - just look.
+No questions here - just look. First resolve `$OWO_HOME` (`source <clone>/tools/lib/owo-home.sh`).
 
-**Open sessions.** List every open agent session on this machine, yours included. For each, write its harness, session ID, working folder, log path (relative to `$HOME`, by that harness's Session logs fact) and whether it's idle or busy, to `~/context/backups/open-sessions-$(date +%Y-%m-%d).md`, so each can be resumed after the wipe. Read idle from the harness's own session status where it has one - a session done with its turn can still show background shells left over from days ago, so a process list misleads.
+**Open sessions.** List every open agent session on this machine, yours included. For each, write its harness, session ID, working folder, log path (relative to `$HOME`, by that harness's Session logs fact) and whether it's idle or busy, to `$OWO_HOME/backups/open-sessions-$(date +%Y-%m-%d).md`, so each can be resumed after the wipe. Read idle from the harness's own session status where it has one - a session done with its turn can still show background shells left over from days ago, so a process list misleads.
 
-**Paths.** Start the list with `~/context`, your own home, every path in the Examples table's Wipe folders row, and the wipe folders an earlier install wrote to `~/context/harnesses.md` - for every harness, not just yours. Then look for anything else that's clearly agent context:
+**Paths.** Start the list with `$OWO_HOME`, your own home, every path in the Examples table's Wipe folders row, and the wipe folders an earlier install wrote to `$OWO_HOME/harnesses.md` - for every harness, not just yours. Then look for anything else that's clearly agent context:
 
-- **Rules files and skills folders** in your home's dot-folders. Fill in every rules file name you know - yours, and those in the Examples table and `~/context/harnesses.md`:
+- **Rules files and skills folders** in your home's dot-folders. Fill in every rules file name you know - yours, and those in the Examples table and `$OWO_HOME/harnesses.md`:
 
       find ~/.[!.]* -maxdepth 4 \( -name SKILL.md -o -name '<rules file name>' \) -not -path '*/node_modules/*' 2>/dev/null
 
 - **Folders named after an AI tool:** `ls -d ~/.* ~/.config/*`. Match against the harness names in the Examples table and the app list in INSTALL.md's Machine settings step (`AI_PROCESS_KEYWORDS`).
 
-- **`~/context` items:** every top-level item in `~/context` (`ls -A ~/context`) but the three that survive. Each is deleted unless the human keeps it. `credentials` is kept unless the human says otherwise - it may point at key files that live nowhere else.
+- **`$OWO_HOME` items:** every top-level item in `$OWO_HOME` (`ls -A "$OWO_HOME"`) but the three that survive. Each is deleted unless the human keeps it. `credentials` is kept unless the human says otherwise - it may point at key files that live nowhere else.
 
 Reduce each hit to its tool's folder, and hold every path to the Rules. Drop paths that don't exist; if none are left, stop. Size each:
 
@@ -50,9 +50,9 @@ Done when the open-sessions file is written, and every path that exists has its 
 
 ## 2. Ask
 
-Show the human the list: every path with its size and source, the `~/context` items and which are kept, your own home (it stays), and every other open session, marked idle or busy. Ask once: "Back up and delete everything listed? `~/context/backups`, `~/context/machine.env` and `~/context/extensions` stay. Quit or idle the other sessions first."
+Show the human the list: every path with its size and source, the `$OWO_HOME` items and which are kept, your own home (it stays), and every other open session, marked idle or busy. Ask once: "Back up and delete everything listed? `$OWO_HOME/backups`, `$OWO_HOME/machine.env` and `$OWO_HOME/extensions` stay. Quit or idle the other sessions first."
 
-The human may keep a path or a `~/context` item instead: it comes off the delete. To keep a skill from a folder on the list, copy it into `~/context/extensions/skills/`, which survives: `mkdir -p ~/context/extensions/skills && cp -RL "<skill folder>" ~/context/extensions/skills/` (`-L` copies a linked folder's contents, not a link the wipe would break). Show the list again after a change.
+The human may keep a path or an `$OWO_HOME` item instead: it comes off the delete. To keep a skill from a folder on the list, copy it into `$OWO_HOME/extensions/skills/`, which survives: `mkdir -p "$OWO_HOME/extensions/skills" && cp -RL "<skill folder>" "$OWO_HOME/extensions/skills/"` (`-L` copies a linked folder's contents, not a link the wipe would break). Show the list again after a change.
 
 Anything but a clear yes ends the skill with nothing touched.
 
@@ -62,13 +62,14 @@ Done on a clear yes to the list as last shown.
 
 Nothing may write mid-zip. Check each other open session again by its harness's status: quit or idle goes on. Still busy? Tell the human which, wait, and check again.
 
-These commands run in bash or zsh. Keep the loop variable names - in zsh, a loop over `path` wipes `PATH`. If your shell drops variables between commands, start each block in steps 3 and 4 by setting `paths` and `backup_zip` to the same values - an empty `paths` deletes nothing yet passes step 4's check.
+These commands run in bash or zsh. Keep the loop variable names - in zsh, a loop over `path` wipes `PATH`. If your shell drops variables between commands, start each block in steps 3 and 4 by sourcing `<clone>/tools/lib/owo-home.sh` and setting `paths` and `backup_zip` to the same values - an empty `paths` deletes nothing yet passes step 4's check, and an unset `OWO_HOME` in step 4 would bypass the keep branch.
 
-Set `paths` to the final list, kept `~/context` items included, and zip it from `~`, so entries sit relative to home. `-y` keeps links as links; the exclude keeps old backups out:
+Set `paths` to the final list, kept `$OWO_HOME` items included, and zip it from `~`, so entries sit relative to home. `-y` keeps links as links; the exclude uses `$(owo_home_rel_to_home)/backups/*` (equivalent to `${OWO_HOME#"$HOME"/}/backups/*`, with `$HOME` trailing slashes normalized) to keep old backups out:
 
+    source <clone>/tools/lib/owo-home.sh
     paths=(<path>...)
-    backup_zip=~/context/backups/$(date +%Y-%m-%d).zip; [ -e "$backup_zip" ] && backup_zip=~/context/backups/$(date +%Y-%m-%d-%H%M%S).zip
-    mkdir -p ~/context/backups && cd ~ && zip -r -q -y "$backup_zip" "${paths[@]#"$HOME"/}" -x 'context/backups/*'; echo "zip exit $?"
+    backup_zip="$OWO_HOME/backups/$(date +%Y-%m-%d).zip"; [ -e "$backup_zip" ] && backup_zip="$OWO_HOME/backups/$(date +%Y-%m-%d-%H%M%S).zip"
+    mkdir -p "$OWO_HOME/backups" && cd ~ && zip -r -q -y "$backup_zip" "${paths[@]#"$HOME"/}" -x "$(owo_home_rel_to_home)/backups/*"; echo "zip exit $?"
 
 Verify the zip is whole and holds every path:
 
@@ -86,17 +87,19 @@ Done when zip exits 0, `unzip -tq` says `No errors detected`, and nothing prints
 
 ## 4. Wipe
 
-Hold every path to the Rules once more, then delete every path but your own home, keeping the kept `~/context` items:
+Hold every path to the Rules once more, then delete every path but your own home, keeping the kept `$OWO_HOME` items:
 
+    source <clone>/tools/lib/owo-home.sh
+    [ -n "${OWO_HOME:-}" ] || { echo "wipe-agent-context: OWO_HOME is unset" >&2; exit 1; }
     for wipe_path in "${paths[@]}"; do
       case "$wipe_path" in
         <your own home's paths, as "$HOME/..." joined with |>) ;;
-        "$HOME/context") find "$wipe_path" -mindepth 1 -maxdepth 1 ! -name backups ! -name machine.env ! -name extensions <! -name kept-item, for each kept item> -exec rm -rf {} + ;;
+        "$OWO_HOME") find "$wipe_path" -mindepth 1 -maxdepth 1 ! -name backups ! -name machine.env ! -name extensions <! -name kept-item, for each kept item> -exec rm -rf {} + ;;
         *) rm -rf "$wipe_path" ;;
       esac
     done
 
-Done when `ls -d "${paths[@]}"` finds nothing but `~/context` and your own home, and `ls ~/context` shows `backups/` and `machine.env`, plus `extensions/` if it was there and the kept items.
+Done when `ls -d "${paths[@]}"` finds nothing but `$OWO_HOME` and your own home, and `ls "$OWO_HOME"` shows `backups/` and `machine.env`, plus `extensions/` if it was there and the kept items.
 
 ## 5. Your own home
 
@@ -108,10 +111,10 @@ For a human who wants it bare, offer the full delete as an optional last hand-ov
 >
 >     cd ~ && zip -q "<sessions zip>" "<log path relative to $HOME>"... && rm -rf "<your own home's path>"...
 >
-> It deletes the new wiring too, so in a fresh session - it'll ask you to log in again - tell it: run steps 3 and 4 and step 6's status line of `~/context/harness/INSTALL.md`. Bring the open sessions' logs back with `cd ~ && unzip -n "<sessions zip>"`; their IDs and folders are in `<open-sessions file>`.
+> It deletes the new wiring too, so in a fresh session - it'll ask you to log in again - tell it: run steps 3 and 4 and step 6's status line of `$OWO_HOME/harness/INSTALL.md`. Bring the open sessions' logs back with `cd ~ && unzip -n "<sessions zip>"`; their IDs and folders are in `<open-sessions file>`.
 >
 > To undo all of it: <the restore command>
 
-`<sessions zip>` is `~/context/backups/open-sessions-<date>.zip`. With no open-session logs in your own home, the command is the `rm -rf` alone. Spell every path out and quote it.
+`<sessions zip>` is `$OWO_HOME/backups/open-sessions-<date>.zip`. With no open-session logs in your own home, the command is the `rm -rf` alone. Spell every path out and quote it.
 
 Done when the human knows what stays in your own home, and has the optional command, the restore line and the zip's path. On an install, go on at INSTALL.md step 1.

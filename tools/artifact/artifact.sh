@@ -4,8 +4,17 @@ set -euo pipefail
 # On a remote session it launches nothing, and prints the block with the shortest thing that opens it from the laptop
 # Usage is in usage() below, and the README beside this script
 
+_owo_script="${BASH_SOURCE[0]}"
+while [ -L "$_owo_script" ]; do
+    _owo_dir="$(cd -P "$(dirname "$_owo_script")" && pwd)"
+    _owo_script="$(readlink "$_owo_script")"
+    case "$_owo_script" in /*) ;; *) _owo_script="$_owo_dir/$_owo_script" ;; esac
+done
+source "$(cd -P "$(dirname "$_owo_script")/.." && pwd)/lib/owo-home.sh"
+unset _owo_script _owo_dir
+
 # Every artifact lives here, so each one has a short path that survives scratch cleanup
-ARTIFACT_FOLDER="$HOME/context/artifacts"
+ARTIFACT_FOLDER="$OWO_HOME/artifacts"
 # One line per open or pull: ISO date, title, target - the list of what exists, newest last
 ARTIFACT_LOG="$ARTIFACT_FOLDER/log.tsv"
 # Always the HTML file opened last, so a laptop can fetch it with one short command
@@ -55,10 +64,15 @@ safe_name() {
 
 # Swaps $HOME for ~, so the line in the block stays short
 short_path() {
-    case "$1" in
-        "$HOME"/*) printf '~/%s' "${1#"$HOME"/}" ;;
-        *) printf '%s' "$1" ;;
-    esac
+    if [ -n "${HOME:-}" ]; then
+        local home_prefix="${HOME%/}"
+        if [ -n "$home_prefix" ]; then
+            case "$1" in
+                "$home_prefix"/*) printf '~/%s' "${1#"$home_prefix"/}"; return 0 ;;
+            esac
+        fi
+    fi
+    printf '%s' "$1"
 }
 
 # A remote session has no screen of its own to open things on - over SSH, or a Linux box with no display at all
@@ -225,8 +239,19 @@ pull_latest() {
     mkdir -p "$ARTIFACT_FOLDER" || fail "could not make $ARTIFACT_FOLDER - check your home folder is writable"
     local local_copy
     local_copy="$ARTIFACT_FOLDER/$(safe_name "$title").html"
-    scp -q "$host:context/artifacts/latest.html" "$local_copy" ||
-        fail "could not fetch latest.html from $host - check ssh $host works, and that an HTML artifact was opened there"
+    local first_error=""
+    if ! first_error="$(scp -q "$host:.owo/artifacts/latest.html" "$local_copy" 2>&1)"; then
+        case "$first_error" in
+            *"No such file or directory"* | *"not found"* | *"does not exist"*)
+                scp -q "$host:context/artifacts/latest.html" "$local_copy" ||
+                    fail "could not fetch latest.html from $host - check ssh $host works, and that an HTML artifact was opened there"
+                ;;
+            *)
+                [ -n "$first_error" ] && printf '%s\n' "$first_error" >&2
+                fail "could not fetch latest.html from $host - check ssh $host works, and that an HTML artifact was opened there"
+                ;;
+        esac
+    fi
     register_and_open "$title" "$local_copy"
 }
 

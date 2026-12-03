@@ -2,7 +2,7 @@
 
 The index of everything an agent can connect to.
 
-Each row says where a credential lives. It stays there, and a scoped script in `~/context/secret-access/` reads it.
+Each row says where a credential lives. It stays there, and a scoped script in `$OWO_HOME/secret-access/` reads it.
 
 - **Where:** the secret's name in its secret store, or a file path.
 - **Real access:** what the credential can actually do, checked by reading its grants or scopes.

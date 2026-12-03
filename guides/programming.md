@@ -1,6 +1,6 @@
 # Programming guide
 
-The patterns behind the Code rules in `~/context/harness/rules/AGENTS.md`, which also explains Rule IDs.
+The patterns behind the Code rules in `$OWO_HOME/harness/rules/AGENTS.md`, which also explains Rule IDs.
 
 **PROG-096 - Existing code sets the style**
 
@@ -240,7 +240,7 @@ The shared setup installs the redaction, so no call site can skip it. A field wh
 
 ## Comments and docstrings
 
-Which comments stay, and what every docstring states, live in `~/context/harness/skills/cleanup-comments/SKILL.md` - the Keep list in step 1, and step 3. It's copied into other repos, so it holds them in full. `~/context/harness/guides/voice.md` owns comment shape and tone.
+Which comments stay, and what every docstring states, live in `$OWO_HOME/harness/skills/cleanup-comments/SKILL.md` - the Keep list in step 1, and step 3. It's copied into other repos, so it holds them in full. `$OWO_HOME/harness/guides/voice.md` owns comment shape and tone.
 
 ## Tooling and CI
 
