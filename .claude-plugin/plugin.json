@@ -1,0 +1,19 @@
+{
+  "name": "owo-harness",
+  "version": "0.2.0",
+  "description": "Base coding-agent harness from The OwO Line: shared rules, engineering and voice guides, skills, lifecycle hooks, and tools.",
+  "author": {
+    "name": "OwO Workshop",
+    "url": "https://github.com/OwO-Workshop"
+  },
+  "homepage": "https://github.com/OwO-Workshop/owo-harness",
+  "repository": "https://github.com/OwO-Workshop/owo-harness",
+  "license": "MIT",
+  "dependencies": [
+    "mattpocock-skills",
+    "ponytail"
+  ],
+  "hooks": [
+    "./hooks/claude-codex-hooks.json"
+  ]
+}

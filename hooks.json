@@ -1,0 +1,39 @@
+{
+  "owo-secret-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|edit_file|write_file|grep_search|find_by_name|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./scripts/secret-guard.sh agy",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "owo-session-checks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./scripts/session-checks.sh agy",
+        "timeout": 10
+      }
+    ]
+  },
+  "owo-artifact-open": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./tools/artifact/hook.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
