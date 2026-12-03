@@ -106,7 +106,7 @@ fi
 # Fills TICKET_NAME in every top-level markdown file - the rules file's own name differs per harness
 for markdown_file in "$ticket_folder"/*.md; do
     if [ -f "$markdown_file" ]; then
-        sed -i '' "s/TICKET_NAME/$ticket_name/g" "$markdown_file"
+        replace_in_file "TICKET_NAME" "$ticket_name" "$markdown_file"
     fi
 done
 printf '# Plan\n\n%s\n' "$request" >"$ticket_folder/plan.md"

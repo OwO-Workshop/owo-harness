@@ -34,14 +34,23 @@ jobs:
       - name: OWO_HOME library tests
         run: bash tools/lib/test-owo-home.sh
 
-      - name: OWO_HOME zsh tests
+      - name: Aliases bash tests
+        run: |
+          bash -n tools/aliases/aliases.sh
+          bash -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && test -n "$OWO_HOME"'
+
+      - name: OWO_HOME and aliases zsh tests
         run: |
           if command -v zsh >/dev/null 2>&1; then
-            zsh -n tools/lib/owo-home.sh tools/aliases/aliases.zsh
+            zsh -n tools/lib/owo-home.sh tools/aliases/aliases.sh tools/aliases/aliases.zsh
             zsh tools/lib/test-owo-home.sh
             zsh -c 'source tools/lib/owo-home.sh && test -n "$OWO_HOME"'
+            zsh -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && test -n "$OWO_HOME"'
             zsh -c 'source tools/aliases/aliases.zsh && alias artifact >/dev/null && test -n "$OWO_HOME"'
           fi
+
+      - name: Macros and 7-harness installer tests
+        run: bash tools/macros/test.sh
 
       - name: Artifact tool tests
         run: bash tools/artifact/test.sh

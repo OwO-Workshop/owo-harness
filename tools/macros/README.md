@@ -4,7 +4,7 @@ One key, one script. Each macro opens the right folder in a new terminal and sta
 
 Bind them to spare keys and the whole Workflow in `$OWO_HOME/harness/rules/AGENTS.md` starts from a key press. macOS only: the terminals are driven with AppleScript.
 
-Each is also a shell command, `new-ticket` and `new-chat`, from `$OWO_HOME/harness/tools/aliases/aliases.zsh`. Typed in a terminal, it asks its question right there.
+Each is also a shell command, `new-ticket` and `new-chat`, from `$OWO_HOME/harness/tools/aliases/aliases.sh`. Typed in a terminal, it asks its question right there.
 
 Every answer is a whole line that waits for Enter, so dictated text sits there until you send it. After the last answer a macro says what it's about to make or reopen and waits for Enter again - nothing is made before that, so Ctrl-C there leaves nothing behind. That Enter starts the agent, with its first prompt already sent.
 
@@ -39,7 +39,7 @@ Needs a terminal (iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PAT
 
    Rename `$WORKSPACE_FOLDER/tickets/Template/AGENTS.md` to the rules file name of the `MACROS_HARNESS` harness - the one the macros start - from its section in `$OWO_HOME/harnesses.md`.
 
-   Set up the tracker in `$WORKSPACE_FOLDER/tickets/Template` - no hand-over. `/mattpocock-skills:setup-matt-pocock-skills` is user-invoked (RULE-051), so read its `SKILL.md` in the pack's folder and follow it by hand: pick the local markdown tracker and take the recommended answer at every other question. Every ticket copies this tracker setup.
+   Set up the tracker in `$WORKSPACE_FOLDER/tickets/Template` - no hand-over. `setup-matt-pocock-skills` is user-invoked (RULE-051), so read its `SKILL.md` in the pack's folder and follow it by hand: pick the local markdown tracker and take the recommended answer at every other question. Every ticket copies this tracker setup.
 
    Done when `ls -A "$WORKSPACE_FOLDER/tickets/Template"` shows that rules file, `.gitignore` and `docs/agents/`.
 
@@ -59,6 +59,6 @@ Make it in a working clone of this repo, as a PR - `$OWO_HOME/harness/` is pull-
 2. `source "$(dirname "$0")/macro-helpers.sh"`, then `reopen_in_terminal_unless_interactive "$0"` before the first question.
 3. Call `load_agent_config`. It checks every key the macros need, `WORKSPACE_FOLDER` included - the macro writes under that folder.
 4. After the last question, `wait_for_enter_to_start "<what it's about to make>"`, and make nothing before it. End on `start_agent <session name> <first prompt>`.
-5. `chmod +x` it, add its row to The macros table and its alias to `aliases.zsh`, and bind a key as in Install.
+5. `chmod +x` it, add its row to The macros table and its alias to `aliases.sh`, and bind a key as in Install.
 
 Done when its key opens a terminal asking its question and the agent starts in the macro's folder.

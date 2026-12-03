@@ -38,7 +38,7 @@ Every message you send the human during the install opens with the sticky instal
 2. **Crawl.** Read `/tmp/harness-install/skills/wipe-agent-context/SKILL.md` and run its step 1 from that clone - skills aren't installed yet. Done when its step 1 is done.
 3. **Ask once.** Show the install card, by What you show the human: the wipe list from the crawl, and every setting. The reply is `wipe` (back up, wipe, then install), `install` (install over what's here, nothing deleted), or a change - a setting, or a path or `$OWO_HOME` item to keep - which shows the card again. Done on `wipe` or `install`.
 4. **Save** by Saving in that README. Done when its Check passes.
-5. **Wipe**, on `wipe` only: the reply is the skill's step 2 yes. Run its steps 3 to 5. A zip that fails stops the install with nothing deleted - tell the human. Its open-sessions file and the optional own-home delete go under Left for you. Done when its step 5 is done.
+5. **Wipe**, on `wipe` only: the reply is the skill's step 2 yes. Run its steps 3 to 5 (restore uses `tar -xpf` on macOS and `unzip` on Linux). A zip that fails stops the install with nothing deleted - tell the human. Its open-sessions file and the optional own-home delete go under Left for you. Done when its step 5 is done.
 
 Check: the Settings Check passes. After a wipe, `ls "$OWO_HOME"` shows only `backups/` and `machine.env`, plus `extensions/` if it was there, and any `$OWO_HOME` items the human kept.
 
@@ -52,7 +52,7 @@ Resolve `$OWO_HOME` first (`source /tmp/harness-install/tools/lib/owo-home.sh`).
     cp -Rn harness/templates/credentials/. credentials/
     cp -Rn harness/templates/extensions/. extensions/
 
-`cp -n` never overwrites, so a re-run keeps every file already filled in. It exits 1 when it skips one - that's expected.
+`cp -n` never overwrites, so a re-run keeps every file already filled in. On macOS, `cp -n` exits 1 when it skips one - that's expected (GNU `cp` on Linux exits 0).
 
 Check: `git -C "$OWO_HOME/harness" status` is clean, `ls "$OWO_HOME"` includes `artifacts audits backups cache credentials extensions harness machine.env repos secret-access`, and `ls "$OWO_HOME/extensions"` includes `README.md aliases.zsh hooks rules.md skills voice.md`.
 
@@ -65,7 +65,7 @@ Every later step needs these facts about the harness you're running in. Find eac
 - **Global rules file:** the file name it loads as user-wide rules, and its full path. Also the name it reads as a repo's own rules file.
 - **Second rules files:** anything else it loads as global rules beside that file - an override, or a leftover from an older harness. Note any that exist.
 - **User skills folder:** where it loads user skills from, and whether it follows a symlinked skill folder.
-- **Skill call:** how `/mattpocock-skills:tdd` is spelled in your harness.
+- **Skill call:** how a canonical skill (like `tdd`, per `agentskills.io`) is spelled when invoked in your harness (for example `/tdd`, `$tdd`, or `/<pack>:<skill>`).
 - **Plugins:** how it installs a plugin or skill pack, updates one, and pins one to a tag or commit. "None" is an answer.
 - **Pin and auto-update:** how to hold its own version, and the setting that turns off auto-update.
 - **Permissions:** whether it can deny reads of a path, and where those rules are set. "None" is an answer.
@@ -133,7 +133,7 @@ No plugin mechanism? Clone each pack into a `packs/` folder in your harness's gl
 
 A `live` pack tracks upstream. Turn on each plugin's auto-update if your harness leaves it off; `git pull` each clone on Updating.
 
-Your harness's copy of a pack can trail its repo. If a skill the Workflow calls isn't there yet, copy that skill's folder from the pack's repo into your user skills folder, and delete the copy once the pack ships it. Until then the copy answers to its bare name, without the pack prefix - the files keep the pack spelling, since that's what lasts.
+Your harness's copy of a pack can trail its repo. If a skill the Workflow calls isn't there yet, copy that skill's folder from the pack's repo into your user skills folder, and delete the copy once the pack ships it. Until then the copy answers to its bare name, without any pack prefix - the harness docs use canonical bare names, and your harness's Skill call fact translates them.
 
 To freeze a pack, pin it with your harness's pin mechanism, or `git checkout <tag>` in its clone, and record the ref and the date in `$OWO_HOME/harnesses.md`. Its Version line in `extensions.md` changes by Pin by default, as a commit to this repo - `$OWO_HOME/harness` stays pull-only.
 
@@ -168,7 +168,7 @@ Check: `bash -n "$OWO_HOME/machine.env"` passes, `bash -c 'source "$OWO_HOME/mac
 
 ## 6. Tools
 
-Aliases: follow Install in `$OWO_HOME/harness/tools/aliases/README.md`.
+Aliases: follow Install in `$OWO_HOME/harness/tools/aliases/README.md` (supports both `~/.zshrc` on macOS/zsh and `~/.bashrc` on Linux/bash).
 
 Statusline, only if your harness runs a command for its status line: build `statusline.py` in your harness's global home from `$OWO_HOME/harness/tools/statusline/README.md`, and `chmod +x` it. Fill its `FIELDS` map from the JSON your harness pipes in. Thin docs? Point the status line at `/bin/sh -c 'cat > "<absolute $OWO_HOME>/cache/statusline-sample.json"'`, and list under Left for you: open one session, then have an agent fill `FIELDS` from that file **(human)**. If a status line is already set, replace it only when `REPLACE_STATUS_LINE` is `yes`. Wire it by its absolute path - `~` isn't expanded everywhere - rerunning as often as Input in its README asks. Delete the sample file once it's wired.
 
@@ -176,9 +176,9 @@ System dashboard: an agent writes it from the Rust spec in `$OWO_HOME/harness/to
 
 Macros: follow `$OWO_HOME/harness/tools/macros/README.md`. Binding the keys goes under Left for you **(human)**.
 
-Artifact helper: nothing to build - the script ships in `$OWO_HOME/harness/tools/artifact/`, and the `artifact` alias came with the aliases.
+Artifact helper: nothing to build - the script ships in `$OWO_HOME/harness/tools/artifact/`, opens via `open` on macOS and `xdg-open` on Linux, and the `artifact` alias came with the aliases.
 
-Control panel: `cargo install --path "$OWO_HOME/harness/tools/control-panel"`. The human opens it by typing `/control-panel`.
+Control panel: `cargo install --path "$OWO_HOME/harness/tools/control-panel"`. The human opens it by invoking the `control-panel` skill (spelled per your harness's Skill call fact in `$OWO_HOME/harnesses.md`).
 
 Check: a new shell has `artifact`, `caffeine` opens the dashboard, the statusline, if wired, shows in a new session, `$OWO_HOME/cache/usage.txt` holds a row once a session with plan limits has run, `bash "$OWO_HOME/harness/tools/artifact/test.sh"` ends with `all checks passed`, and `control-panel status` prints `"running":false`.
 
@@ -193,11 +193,11 @@ Every file a person makes their own holds a spot ready to fill: a heading, an em
 - **Extensions:** the human's own skills, workflows, hooks and rules go in `$OWO_HOME/extensions/`, by Add your own in `$OWO_HOME/harness/guides/extensions.md`.
 - **Ticket template:** anything every ticket should start with goes in `$WORKSPACE_FOLDER/tickets/Template/` - its rules file and `.gitignore`.
 
-Check: every table in both credentials files has a row, or a `?` listed under Left for you, and `zsh -n "$OWO_HOME/extensions/aliases.zsh"` passes.
+Check: every table in both credentials files has a row, or a `?` listed under Left for you, and `bash -n "$OWO_HOME/extensions/aliases.zsh"` (or `zsh -n` on zsh) passes.
 
 ## 8. Each repo
 
-Nothing runs here at install - it goes under Left for you. Before a repo's first ticket, the human types `/mattpocock-skills:setup-matt-pocock-skills` in a session in it, spelled the way their harness calls a skill **(human)** - it's user-invoked, by RULE-051 in `rules/AGENTS.md`. It sets up the repo's tracker and labels - step 0 of the Workflow in `rules/AGENTS.md`.
+Nothing runs here at install - it goes under Left for you. Before a repo's first ticket, the human invokes `setup-matt-pocock-skills` in a session in it, spelled the way their harness calls a skill **(human)** - it's user-invoked, by RULE-051 in `rules/AGENTS.md`. It sets up the repo's tracker and labels - step 0 of the Workflow in `rules/AGENTS.md`.
 
 Check: the repo has `docs/agents/`.
 
@@ -222,7 +222,7 @@ Existing installs at `~/context` keep working with no manual changes: whenever `
 To migrate a machine to the default `~/.owo` layout:
 
 1. Move the folder: `mv ~/context ~/.owo`
-2. Update your `~/.zshrc` alias `source` lines, hotkey launcher macro paths, and harness hook/skill links from `~/context` to `~/.owo`.
+2. Update your `~/.zshrc` or `~/.bashrc` alias `source` lines, hotkey launcher macro paths, and harness hook/skill links from `~/context` to `~/.owo`.
 3. Re-copy global rules and skill links per Updating above.
 
 ### Bumping a pin
@@ -249,24 +249,24 @@ Check: the global rules file is gone, the user skills folder holds no link into 
 
 These are what earlier installs found. Harnesses change, so every cell is a lead for step 2, not the answer.
 
-| | Claude Code | Codex | Antigravity |
-|---|---|---|---|
-| Global home | `~/.claude/` | `~/.codex/` (`$CODEX_HOME` when set) | `~/.gemini/` - the CLI (`agy`) uses `~/.gemini/antigravity-cli/` |
-| Global rules file | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` | `~/.gemini/AGENTS.md` |
-| A repo's rules file | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` |
-| Second rules files | - | an `AGENTS.override.md` beside it wins over the copy | a leftover `~/.gemini/GEMINI.md` from Gemini CLI |
-| User skills folder | `~/.claude/skills/` | `~/.agents/skills/` | `~/.gemini/config/skills/` |
-| Skill call | `/mattpocock-skills:tdd` | `$tdd` | `/tdd` |
-| Plugins | `/plugin` in a session | `codex plugin` | none found - clone and link |
-| Auto-update off | `DISABLE_AUTOUPDATER=1` under `env` in `settings.json` | `check_for_update_on_startup = false` in `config.toml` | - |
-| Permissions | `permissions.deny` in `settings.json`, like `Read(~/.ssh/**)` | - | - |
-| Hooks | `hooks` in `settings.json` | - | - |
-| Artifacts | native artifact | an HTML file | an HTML file |
-| Artifact hook | `PostToolUse` on matcher `Artifact` in `settings.json` | - | - |
-| Status line | runs a command - `statusLine` in `settings.json` | built-in items only | runs a command - `statusLine` in the CLI's `settings.json` |
-| Session logs | `.claude/projects/*/*.jsonl` | under `~/.codex/sessions/` | - |
-| Agent command | `claude --model opus --effort medium` | `codex` | `agy` |
-| Quick answer | `claude -p --model haiku --tools "" --no-session-persistence` | `codex exec` | - |
-| Session name | `-n` | - | - |
-| Process names | `claude anthropic` | `codex openai` | `antigravity agy gemini` |
-| Wipe folders | `~/.claude ~/.claude.json` | `~/.codex ~/.agents` | `~/.gemini` |
+| | Claude Code | Codex | Antigravity | OpenCode | Goose | Cursor | Aider |
+|---|---|---|---|---|---|---|---|
+| Global home | `~/.claude/` | `~/.codex/` (`$CODEX_HOME` when set) | `~/.gemini/` - the CLI (`agy`) uses `~/.gemini/antigravity-cli/` | `~/.config/opencode/` (data in `~/.local/share/opencode/`) | `~/.config/goose/` | `~/.cursor/` | `~/.aider.conf.yml` (and `~/.aider/`) |
+| Global rules file | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` | `~/.gemini/AGENTS.md` | `~/.config/opencode/AGENTS.md` | `~/.config/goose/.goosehints` | `~/.cursor/rules/` (or User Rules in settings) | `read:` in `~/.aider.conf.yml` |
+| A repo's rules file | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `.goosehints` (or `AGENTS.md`) | `.cursor/rules/*.mdc` (and `AGENTS.md`) | `CONVENTIONS.md` (via `read:` in `.aider.conf.yml`) |
+| Second rules files | - | an `AGENTS.override.md` beside it wins over the copy | a leftover `~/.gemini/GEMINI.md` from Gemini CLI | `CLAUDE.md` (fallback when `AGENTS.md` is absent) | `AGENTS.md` when both exist | `.cursorrules` (legacy) | - |
+| User skills folder | `~/.claude/skills/` | `~/.agents/skills/` | `~/.gemini/config/skills/` | `~/.config/opencode/skills/` (also reads `~/.agents/skills/`) | `~/.config/goose/skills/` (also reads `~/.agents/skills/`) | `~/.cursor/skills/` (also reads `~/.agents/skills/`) | - (load `SKILL.md` via `/read`) |
+| Skill call | `/tdd` (`/<pack>:<skill>` for plugin packs) | `$tdd` | `/tdd` | `/tdd` | `tdd` | `/tdd` | `/read <path>/SKILL.md` |
+| Plugins | `/plugin` in a session | `codex plugin` | none found - clone and link | `plugin` in `opencode.json` (or clone and link) | `goose configure` extensions (or clone and link) | Cursor Marketplace / MCP (or clone and link) | - |
+| Auto-update off | `DISABLE_AUTOUPDATER=1` under `env` in `settings.json` | `check_for_update_on_startup = false` in `config.toml` | - | `"autoupdate": false` in `opencode.json` | - | `"update.mode": "none"` in settings | `check-update: false` in `~/.aider.conf.yml` |
+| Permissions | `permissions.deny` in `settings.json`, like `Read(~/.ssh/**)` | - | - | `permission` rules in `opencode.json` | `GOOSE_MODE` / permission rules in `config.yaml` | `.cursorignore` | `.aiderignore` |
+| Hooks | `hooks` in `settings.json` | - | - | plugin event hooks in `opencode.json` | - | `~/.cursor/hooks.json` | - |
+| Artifacts | native artifact | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file |
+| Artifact hook | `PostToolUse` on matcher `Artifact` in `settings.json` | - | - | - | - | - | - |
+| Status line | runs a command - `statusLine` in `settings.json` | built-in items only | runs a command - `statusLine` in the CLI's `settings.json` | - | - | - | - |
+| Session logs | `.claude/projects/*/*.jsonl` | under `~/.codex/sessions/` | - | `~/.local/share/opencode/storage/` | `~/.local/share/goose/sessions/` | - | `.aider.chat.history.md` in each repo |
+| Agent command | `claude --model opus --effort medium` | `codex` | `agy` | `opencode` | `goose` | `cursor` | `aider` |
+| Quick answer | `claude -p --model haiku --tools "" --no-session-persistence` | `codex exec` | - | `opencode run` | `goose run -t` | - | `aider --yes-always --no-git --message` |
+| Session name | `-n` | - | - | - | `-n` | - | - |
+| Process names | `claude anthropic` | `codex openai` | `antigravity agy gemini` | `opencode` | `goose` | `cursor` | `aider` |
+| Wipe folders | `~/.claude ~/.claude.json` | `~/.codex ~/.agents` | `~/.gemini` | `~/.config/opencode ~/.local/share/opencode` | `~/.config/goose ~/.local/share/goose` | `~/.cursor` | `~/.aider.conf.yml ~/.aider` |

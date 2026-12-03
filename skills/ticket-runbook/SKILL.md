@@ -101,8 +101,8 @@ Done when the fix is committed and the regression test, the full suite and the l
 Run independent agent reviews of the diff and save each to `<scratchpad>/<NN-slug>/reviews/`. The raw reviews stay local; only the answers to their findings reach the log.
 
 - **Correctness:** a bug hunt over the diff - logic errors, unhandled and edge cases, and breaks of the repo's agent rules. Use the harness's built-in code review where it has one.
-- **Spec and standards:** `/mattpocock-skills:code-review` against the ticket and plan.
-- **Smallest fix:** `/ponytail:ponytail-review`.
+- **Spec and standards:** `code-review` against the ticket and plan.
+- **Smallest fix:** `ponytail-review`.
 - **Blast radius:** what else does the fix touch, and does it hold against real data and live state where the project has them?
 
 Done when every finding is fixed, or answered with a one-line reason in the log.
@@ -138,7 +138,7 @@ Done when both hold.
 
 ### 7. PR - `runbook:07-pr`
 
-Push `<prefix>/<NN-slug>` and open a PR against `main`. Write the body with `/mattpocock-skills:pr`: `Refs #<n>`, the issue, the fix, how it was tested, the blast radius, the deploy and monitoring plan, the tier, and any other notes.
+Push `<prefix>/<NN-slug>` and open a PR against `main`. Write the body with `pr`: `Refs #<n>`, the issue, the fix, how it was tested, the blast radius, the deploy and monitoring plan, the tier, and any other notes.
 
 Done when the PR is open and its body says `Refs #<n>`.
 
@@ -174,7 +174,7 @@ Done when the requester is told and none of the ticket's files are left on disk.
 
 ### 12. Comment cleanup - `runbook:12-comment-cleanup`
 
-Run `/cleanup-comments` on the files the ticket's PR touched, in a fresh worktree on `<prefix>/<NN-slug>-comments` off `origin/main`.
+Run `cleanup-comments` on the files the ticket's PR touched, in a fresh worktree on `<prefix>/<NN-slug>-comments` off `origin/main`.
 
 It ships as its own PR, so the ticket's fix stays one fix (golden rule 1). Remove its worktree and local branch once the PR is open or the scope needs no change.
 

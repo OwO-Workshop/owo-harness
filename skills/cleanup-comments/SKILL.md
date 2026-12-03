@@ -14,7 +14,7 @@ Step 3 owns docstrings. A comment a tool reads (a shebang, lint directive or lic
 - **Tautology**: repeats what the code shows. Delete it.
 - **Stale**: off the Keep list, and describes code that has changed. Delete it.
 - **Excuse**: lets a hack slide, so it spreads. Delete it and report the hack as a finding, in the ticket's log if any. An issue opens only on my go-ahead.
-- **Decision record**: an important, non-obvious decision - move it into an ADR (`/mattpocock-skills:domain-modeling`). Or a true, non-obvious reason that sits on no check - move it into the item's docstring.
+- **Decision record**: an important, non-obvious decision - move it into an ADR (`domain-modeling`). Or a true, non-obvious reason that sits on no check - move it into the item's docstring.
 - **Keep**: on the Keep list below. Make it true to the code.
 
 **The Keep list:**
@@ -24,7 +24,7 @@ Step 3 owns docstrings. A comment a tool reads (a shebang, lint directive or lic
 - **Named rule**: names a rule ("we always use checked arithmetic") above the code that keeps it.
 - **Clamp on purpose**: a saturating, wrapping or truncating operation where that loss is the behaviour wanted - `// saturating_sub - a negative balance shows as zero`.
 - **Repetition on purpose**: repeated code kept because no generic or plain function fits, said once.
-- **`ponytail:` marker**: a deliberate shortcut naming its ceiling and upgrade path - `/ponytail:ponytail-debt` harvests these.
+- **`ponytail:` marker**: a deliberate shortcut naming its ceiling and upgrade path - `ponytail-debt` harvests these.
 
 Done when every comment in the scope is sorted and acted on.
 

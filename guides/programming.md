@@ -10,7 +10,7 @@ This guide is written for greenfield projects. Examples are Rust; on another sta
 
 **PROG-001 - Red, green, refactor**
 
-Run by `/mattpocock-skills:tdd`.
+Run by `tdd`.
 
 **PROG-002 - Red for the right reason**
 
@@ -42,7 +42,7 @@ This tier proves the whole system holds up on sim adapters, through faults and r
 
 **PROG-008 - 4. Agent fuzzing**
 
-This tier, run by `/agent-fuzzing`, proves the system survives someone trying to break it, and runs before every release (PROG-007). An agent with CLI or program access to everything tries to break it, unscripted, through the agent entry points and the seams. A panic is a finding; a returned error isn't. Every real failure becomes a saved case in the lowest tier that reproduces it, so nothing gets found twice.
+This tier, run by `agent-fuzzing`, proves the system survives someone trying to break it, and runs before every release (PROG-007). An agent with CLI or program access to everything tries to break it, unscripted, through the agent entry points and the seams. A panic is a finding; a returned error isn't. Every real failure becomes a saved case in the lowest tier that reproduces it, so nothing gets found twice.
 
 ### Agent entry points
 
@@ -94,7 +94,7 @@ Rust for anything that ships as a service, a library or a binary people run. All
 
 **PROG-095 - Hand-written assembly**
 
-Write assembly by hand only when performance needs it, and only for the architectures the program ships to and needs it on - inline in Rust with `core::arch::asm!` or `global_asm!`, or a standalone assembly file for the target. Gate each path so it compiles only for its target: `#[cfg(target_arch = "...")]`, plus `#[cfg(target_feature = "...")]` or a Cargo feature where it needs a CPU feature. Every other build falls back to plain Rust with the same behaviour. The Rust fallback compiles on every target, so a unit test (PROG-005) can run both on the same inputs, edge cases included, and assert they agree. CI runs that test on every target that builds the assembly. Assembly is `unsafe`, so each block carries its `// SAFETY:` comment (the Keep list in `/cleanup-comments`) and falls under Handle every error (RULE-025).
+Write assembly by hand only when performance needs it, and only for the architectures the program ships to and needs it on - inline in Rust with `core::arch::asm!` or `global_asm!`, or a standalone assembly file for the target. Gate each path so it compiles only for its target: `#[cfg(target_arch = "...")]`, plus `#[cfg(target_feature = "...")]` or a Cargo feature where it needs a CPU feature. Every other build falls back to plain Rust with the same behaviour. The Rust fallback compiles on every target, so a unit test (PROG-005) can run both on the same inputs, edge cases included, and assert they agree. CI runs that test on every target that builds the assembly. Assembly is `unsafe`, so each block carries its `// SAFETY:` comment (the Keep list in `cleanup-comments`) and falls under Handle every error (RULE-025).
 
 **PROG-024 - Bash and Python**
 
