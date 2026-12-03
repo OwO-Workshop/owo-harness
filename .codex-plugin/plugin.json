@@ -1,0 +1,34 @@
+{
+  "name": "owo-harness",
+  "version": "0.2.0",
+  "description": "Base coding-agent harness from The OwO Line: shared rules, engineering and voice guides, skills, lifecycle hooks, and tools.",
+  "author": {
+    "name": "OwO Workshop",
+    "url": "https://github.com/OwO-Workshop"
+  },
+  "homepage": "https://github.com/OwO-Workshop/owo-harness",
+  "repository": "https://github.com/OwO-Workshop/owo-harness",
+  "license": "MIT",
+  "keywords": [
+    "harness",
+    "rules",
+    "skills",
+    "hooks",
+    "tdd",
+    "productivity"
+  ],
+  "skills": "./skills/",
+  "hooks": "./hooks/claude-codex-hooks.json",
+  "interface": {
+    "displayName": "OwO Harness",
+    "shortDescription": "Base coding-agent harness from The OwO Line",
+    "longDescription": "Shared coding-agent rules, engineering and voice guides, skills, zero-token lifecycle hooks, and developer tools.",
+    "developerName": "OwO Workshop",
+    "category": "Productivity",
+    "capabilities": [
+      "Instructions",
+      "Lifecycle hooks"
+    ],
+    "websiteURL": "https://github.com/OwO-Workshop/owo-harness"
+  }
+}
