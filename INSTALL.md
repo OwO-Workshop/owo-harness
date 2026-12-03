@@ -158,7 +158,7 @@ Append to `AI_PROCESS_KEYWORDS` the process names of any other AI apps on the ma
 
 Keep step 0's keys and these, and delete every other line - it's left from an older install.
 
-The file is bash: the macros source it, and the dashboard reads its quoted `NAME=value` lines. Each key is explained in `$OWO_HOME/harness/tools/install-wizard/README.md`, `$OWO_HOME/harness/tools/macros/README.md` and `$OWO_HOME/harness/tools/system-tui/README.md`.
+The file is bash: the macros source it, and the dashboard reads its quoted `NAME=value` lines. Each key is explained in `$OWO_HOME/harness/tools/install-wizard/README.md`, `$OWO_HOME/harness/tools/macros/README.md` and `$OWO_HOME/harness/tools/monitor/README.md`.
 
 Then make the workspace folder:
 
@@ -170,9 +170,9 @@ Check: `bash -n "$OWO_HOME/machine.env"` passes, `bash -c 'source "$OWO_HOME/mac
 
 Aliases: follow Install in `$OWO_HOME/harness/tools/aliases/README.md` (supports both `~/.zshrc` on macOS/zsh and `~/.bashrc` on Linux/bash).
 
-Statusline, only if your harness runs a command for its status line: build `statusline.py` in your harness's global home from `$OWO_HOME/harness/tools/statusline/README.md`, and `chmod +x` it. Fill its `FIELDS` map from the JSON your harness pipes in. Thin docs? Point the status line at `/bin/sh -c 'cat > "<absolute $OWO_HOME>/cache/statusline-sample.json"'`, and list under Left for you: open one session, then have an agent fill `FIELDS` from that file **(human)**. If a status line is already set, replace it only when `REPLACE_STATUS_LINE` is `yes`. Wire it by its absolute path - `~` isn't expanded everywhere - rerunning as often as Input in its README asks. Delete the sample file once it's wired.
+Statusline, only if your harness runs a command for its status line: wire the shipped `$OWO_HOME/harness/tools/statusline/statusline.py` by its absolute path (`~` isn't expanded everywhere), rerunning as often as Input in `$OWO_HOME/harness/tools/statusline/README.md` asks. If your harness pipes different JSON keys than the default `FIELDS` map, set `OWO_STATUSLINE_FIELDS_JSON` in its command environment (or wrap it in a one-line script in `$OWO_HOME/extensions/`). Thin docs? Point the status line at `/bin/sh -c 'cat > "<absolute $OWO_HOME>/cache/statusline-sample.json"'`, and list under Left for you: open one session, then have an agent configure `OWO_STATUSLINE_FIELDS_JSON` from that file **(human)**. If a status line is already set, replace it only when `REPLACE_STATUS_LINE` is `yes`. Delete the sample file once it's wired.
 
-System dashboard: an agent writes it from the Rust spec in `$OWO_HOME/harness/tools/system-tui/README.md`, in `~/<PROJECT_ROOT>/system-tui/` (its own git repo, never inside `$OWO_HOME/harness/`). Write `SESSION_READER_PY` from the session-log format of the harness picked in step 5, or leave it empty if that harness has none. `caffeine` opens it.
+System dashboard (OwO Monitor): build and install directly from the shipped crate: `cargo install --path "$OWO_HOME/harness/tools/monitor" --locked`. It reads `PROJECT_ROOT`, `SESSION_LOGS_GLOB`, and `AI_PROCESS_KEYWORDS` from `$OWO_HOME/machine.env` and cached usage from `$OWO_HOME/cache/usage.txt`. `caffeine` or `monitor` opens it.
 
 Macros: follow `$OWO_HOME/harness/tools/macros/README.md`. Binding the keys goes under Left for you **(human)**.
 
@@ -180,7 +180,7 @@ Artifact helper: nothing to build - the script ships in `$OWO_HOME/harness/tools
 
 Control panel: `cargo install --path "$OWO_HOME/harness/tools/control-panel"`. The human opens it by invoking the `control-panel` skill (spelled per your harness's Skill call fact in `$OWO_HOME/harnesses.md`).
 
-Check: a new shell has `artifact`, `caffeine` opens the dashboard, the statusline, if wired, shows in a new session, `$OWO_HOME/cache/usage.txt` holds a row once a session with plan limits has run, `bash "$OWO_HOME/harness/tools/artifact/test.sh"` ends with `all checks passed`, and `control-panel status` prints `"running":false`.
+Check: a new shell has `artifact` and `caffeine`, `command -v owo-monitor` resolves, `bash "$OWO_HOME/harness/tools/statusline/test.sh"` ends with `all checks passed`, the statusline (if wired) shows in a new session and writes `$OWO_HOME/cache/usage.txt` once a session with plan limits has run, `bash "$OWO_HOME/harness/tools/artifact/test.sh"` ends with `all checks passed`, and `control-panel status` prints `"running":false`.
 
 ## 7. Make it yours
 
@@ -210,7 +210,7 @@ Then, for each harness in `$OWO_HOME/harnesses.md`:
 - Re-copy the rules, extensions appended: `cat "$OWO_HOME/harness/rules/AGENTS.md" "$OWO_HOME/extensions/rules.md" > <its global rules file>`.
 - Skill links update on their own. Copies get re-copied. A new skill folder, shipped or your own, gets linked by Harness wiring.
 - Plugin packs update through the harness. Cloned packs get a `git pull`.
-- If the pull changed `tools/control-panel/`, rebuild it: `cargo install --path "$OWO_HOME/harness/tools/control-panel"`.
+- If the pull changed `tools/monitor/` or `tools/control-panel/`, rebuild them: `cargo install --path "$OWO_HOME/harness/tools/monitor" --locked` and `cargo install --path "$OWO_HOME/harness/tools/control-panel" --locked`.
 - A live pack ships new hook code on its own, and it runs every session. Read what changed in each pack's hooks since the commit you last read - the installed one, the first time - by Read before you run in `$OWO_HOME/harness/guides/extensions.md`, then note the commit you read up to in `$OWO_HOME/harnesses.md`.
 
 Check: `cat "$OWO_HOME/harness/rules/AGENTS.md" "$OWO_HOME/extensions/rules.md" | diff - <each global rules file>` prints nothing.
@@ -235,7 +235,7 @@ For a harness, or a pinned pack:
 
 ## Uninstall
 
-Undo the install in reverse, for each harness in `$OWO_HOME/harnesses.md` - it says where each piece went. Keep all of `$OWO_HOME/` and the workspace folder - except `tickets/Template`, which the macros' Uninstall deletes, and `~/<PROJECT_ROOT>/system-tui/`, which the system dashboard's Uninstall deletes. For a full clear, run the `wipe-agent-context` skill.
+Undo the install in reverse, for each harness in `$OWO_HOME/harnesses.md` - it says where each piece went. Keep all of `$OWO_HOME/` and the workspace folder - except `tickets/Template`, which the macros' Uninstall deletes. For a full clear, run the `wipe-agent-context` skill.
 
 1. Tools: follow Uninstall in the README of each tool step 6 set up, in reverse - artifact helper, macros, system dashboard, statusline, aliases.
 2. Skill packs: remove each with your harness's plugin mechanism, or delete its clone in `packs/` and its skill links. Then run any cleanup the pack's Read first in `extensions.md` names.

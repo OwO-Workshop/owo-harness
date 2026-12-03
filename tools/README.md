@@ -11,15 +11,15 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 | `secret-access/` | The rules for scoped secret access scripts, which live in `$OWO_HOME/secret-access/` |
 | `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` or `~/.bashrc` |
 | `macros/` | Key-bound macros: make a ticket, start a chat |
-| `statusline/` | A spec for the agent's status line: model, context, usage limits and pace |
-| `system-tui/` | A terminal dashboard for the machine and its agent sessions |
+| `statusline/` | The agent's status line script (`statusline.py`) and tests: model, context, usage limits and pace |
+| `monitor/` | OwO Monitor (`owo-monitor`): a terminal dashboard for the machine and its agent sessions |
 | `artifact/` | Opens an artifact, link or HTML file, on the human's machine, and keeps the list to reopen them |
 | `control-panel/` | A page in the browser that shows this machine's agent setup and takes instructions for the agent; the `control-panel` skill drives it |
 | `ticket-close/` | Closes a runbook ticket at step 13 once steps 1 to 12 are ticked and logged, and removes its step labels |
 
 ## Machine settings
 
-Tools read this machine's settings from `$OWO_HOME/machine.env`. INSTALL.md step 0 writes the settings it found, and INSTALL.md's Machine settings step writes the harness facts. The settings cover which agent the macros run, the workspace folder they write to, and what the dashboard watches. `install-wizard/`, `macros/` and `system-tui/` explain each key.
+Tools read this machine's settings from `$OWO_HOME/machine.env`. INSTALL.md step 0 writes the settings it found, and INSTALL.md's Machine settings step writes the harness facts. The settings cover which agent the macros run, the workspace folder they write to, and what the dashboard watches. `install-wizard/`, `macros/` and `monitor/` explain each key.
 
 Keep machine-only values in that file, out of this repo.
 

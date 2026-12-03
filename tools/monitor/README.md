@@ -1,0 +1,103 @@
+# OwO Monitor
+
+A full-screen terminal dashboard (`owo-monitor`) for Apple Silicon macOS dev machines and live coding-agent sessions, part of **The OwO Line**: CPU, memory, memory by process, disks, disk by project, per-process network (`nettop`), active agent sessions, and cached plan usage.
+
+It holds the Mac awake while it runs (`caffeinate -dimsu -w <pid>`). Built natively in Rust (`aarch64-apple-darwin` on Apple M-series Macs) with exact pinned dependencies and a committed `Cargo.lock`; also compiles and passes `cargo test` on Linux (where `nettop` and `caffeinate` gracefully no-op).
+
+## Machine settings
+
+OwO Monitor reads machine-specific settings once at startup from `$OWO_HOME/machine.env` (`$OWO_HOME` follows the 4-step precedence: explicit `$OWO_HOME` -> `~/.owo` -> `~/context` -> `~/.owo`). Only quoted `KEY="value"` and `KEY='value'` lines are parsed; comments and bash arrays are skipped, and missing files or keys fall back to defaults.
+
+| Key | What it holds | Default |
+|---|---|---|
+| `SESSION_LOGS_GLOB` | Glob for agent JSONL session logs (relative to `$HOME` or absolute) | empty (disables session scan) |
+| `AI_PROCESS_KEYWORDS` | Space-separated process keywords merged with built-in ML runtimes | empty |
+| `PROJECT_ROOT` | Projects directory scanned by `DISK BY PROJECT` (relative to `$HOME` or absolute) | `code` |
+
+Environment overrides:
+
+- `OWO_PROJECTS_DIR`: overrides `PROJECT_ROOT` from `$OWO_HOME/machine.env` (absolute, `~/...`, or relative to `$HOME`).
+- `NO_COLOR`: any non-empty value disables ANSI colour output.
+
+## Layout & panels
+
+```text
+┌ CPU ──────────────┐┌ AGENT SESSIONS ───┐
+├ MEMORY ───────────┤│                   │
+├ MEMORY BY PROCESS ┤├ NETWORK ──────────┤
+│                   ││                   │
+├ STORAGE ┬ DISK BY PROJECT ┬ AGENT USAGE┤
+└─────────┴─────────────────┴────────────┘
+ hint line                    [  ●     ] 14:02:11
+```
+
+- **CPU** - global utilization gauge plus per-core 20-cell bars.
+- **MEMORY** - `RAM` and `SWAP` utilization gauges.
+- **MEMORY BY PROCESS** - summed resident memory per process name, largest first.
+- **AGENT SESSIONS** - active transcripts modified in the last 30 minutes (`WHERE`, `CTX`, `AGE`, `WORKING ON`), parsed via embedded `python3 -c` receiving `SESSION_LOGS_GLOB` as `sys.argv[1]`. Displays `no session logs configured` without spawning `python3` when `SESSION_LOGS_GLOB` is unset.
+- **NETWORK** - per-process rates over 512 B/s from `nettop -P -L 1 -x -J bytes_in,bytes_out`, with AI/ML processes highlighted in magenta.
+- **STORAGE** - one gauge per distinct non-zero mount point.
+- **DISK BY PROJECT** `(<resolved root>)` - walks up to 3 levels deep (skipping dot-folders and symlinks), stops at the first project marker (`.git`, `AGENTS.md`, `context`, or `docs`), and sizes projects via `du -s -k -- <paths...>` every 30 minutes.
+- **AGENT USAGE** - reads `$OWO_HOME/cache/usage.txt` (written by `tools/statusline/statusline.py`) every 10 seconds, keeping the last valid row and rendering `--` for missing optional fields.
+- **Keys** - `q` or `Esc` quits cleanly.
+
+Palette aligns with the OwO design tokens (`cyan` headers & clock, `magenta` active AI / session folder, `green` <60% / on pace, `yellow` <85% / burning fast, `red` >=85% / torching it, `blue` project bars).
+
+## Build and install
+
+Requires Rust (`cargo`, pinned in `rust-toolchain.toml`) and `python3` on `PATH`:
+
+```bash
+cargo test --manifest-path "$OWO_HOME/harness/tools/monitor/Cargo.toml" --locked
+cargo clippy --manifest-path "$OWO_HOME/harness/tools/monitor/Cargo.toml" --all-targets -- -D warnings
+cargo install --path "$OWO_HOME/harness/tools/monitor" --locked
+```
+
+Optional symlink for legacy scripts calling `system-tui` directly (shell users already get `caffeine`, `monitor`, and `system-tui` aliases from `tools/aliases/aliases.sh`):
+
+```bash
+ln -sf ~/.cargo/bin/owo-monitor ~/.cargo/bin/system-tui
+```
+
+## Check
+
+Done when `command -v owo-monitor` resolves and the interactive PTY smoke check prints `missing: [] exit: 0` (every panel title drawn within 4 seconds and `q` exits cleanly):
+
+```bash
+python3 - <<'EOF'
+import fcntl, os, pty, re, select, struct, termios, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp('owo-monitor', ['owo-monitor'])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 160, 0, 0))
+out, start, sent = b'', time.time(), False
+while time.time() - start < 20:
+    if not sent and time.time() - start > 4:
+        os.write(fd, b'q')
+        sent = True
+    if select.select([fd], [], [], 0.2)[0]:
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out += chunk
+else:
+    os.kill(pid, 9)
+status = os.waitpid(pid, 0)[1]
+text = re.sub(r'\x1b\[[0-9;?]*[A-Za-z]|\s', '', out.decode(errors='replace'))
+titles = ['CPU', 'MEMORY BY PROCESS', 'AGENT SESSIONS', 'NETWORK', 'STORAGE', 'DISK BY PROJECT', 'AGENT USAGE']
+print('missing:', [t for t in titles if t.replace(' ', '') not in text], 'exit:', os.waitstatus_to_exitcode(status))
+EOF
+```
+
+`AGENT SESSIONS` populates when `SESSION_LOGS_GLOB` is set and a session is active. `AGENT USAGE` populates once `tools/statusline/statusline.py` is wired.
+
+## Uninstall
+
+```bash
+cargo uninstall owo-monitor && rm -f ~/.cargo/bin/system-tui
+```
+
+Done when `command -v owo-monitor` finds nothing.

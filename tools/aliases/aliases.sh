@@ -31,8 +31,10 @@ _owo_tools_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")/.." >/dev/nul
 }
 unset _owo_script _owo_dir _owo_tools_dir
 
-# The system dashboard (tools/system-tui) - it keeps the machine awake while it's open
-alias caffeine='system-tui'
+# OwO Monitor (tools/monitor) - keeps the machine awake while open
+alias caffeine='owo-monitor'
+alias monitor='owo-monitor'
+alias system-tui='owo-monitor'
 
 # Start a chat or a ticket from a terminal - the same scripts the macro keys run (tools/macros)
 alias new-chat='"$OWO_HOME/harness/tools/macros/new-chat.sh"'
