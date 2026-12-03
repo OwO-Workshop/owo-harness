@@ -222,7 +222,10 @@ while time.time() < deadline:
         break
 
 os.close(master_fd)
-if proc.poll() is None:
+remaining = max(0.5, deadline - time.time())
+try:
+    sys.exit(proc.wait(timeout=remaining))
+except subprocess.TimeoutExpired:
     proc.terminate()
     try:
         proc.wait(timeout=2)
@@ -230,7 +233,6 @@ if proc.poll() is None:
         proc.kill()
         proc.wait(timeout=2)
     sys.exit(124)
-sys.exit(proc.wait(timeout=5))
 PY
 new_ticket_exit_code=$?
 set -e
