@@ -51,19 +51,17 @@ run_case() {
     local fake_home="$1"
     local explicit_owo="$2"
     local snippet="$3"
-    if [ "$explicit_owo" = "__UNSET__" ]; then
-        if [ "$fake_home" = "__UNSET__" ]; then
-            env -i PATH="$PATH" "$shell_bin" -c "set -eu; unset HOME; source \"$lib_path\"; $snippet"
-        else
-            env -i HOME="$fake_home" PATH="$PATH" "$shell_bin" -c "set -eu; source \"$lib_path\"; $snippet"
-        fi
+    local env_args=(-i "PATH=$PATH")
+    local setup="set -eu;"
+    if [ "$fake_home" = "__UNSET__" ]; then
+        setup="$setup unset HOME;"
     else
-        if [ "$fake_home" = "__UNSET__" ]; then
-            env -i OWO_HOME="$explicit_owo" PATH="$PATH" "$shell_bin" -c "set -eu; unset HOME; source \"$lib_path\"; $snippet"
-        else
-            env -i HOME="$fake_home" OWO_HOME="$explicit_owo" PATH="$PATH" "$shell_bin" -c "set -eu; source \"$lib_path\"; $snippet"
-        fi
+        env_args+=("HOME=$fake_home")
     fi
+    if [ "$explicit_owo" != "__UNSET__" ]; then
+        env_args+=("OWO_HOME=$explicit_owo")
+    fi
+    env "${env_args[@]}" "$shell_bin" -c "$setup source \"$lib_path\"; $snippet"
 }
 
 # 1. Explicit OWO_HOME wins over both ~/.owo and ~/context, stripping trailing slashes
@@ -100,9 +98,12 @@ check_eq "fresh install defaults to ~/.owo" "$home_fresh/.owo" "$actual"
 actual="$(run_case "$home_legacy" "" 'printf "%s" "$OWO_HOME"')"
 check_eq "empty OWO_HOME falls through to legacy ~/context" "$home_legacy/context" "$actual"
 
-# 6. Trailing slash on HOME does not produce double slashes
+# 6. Trailing slash on HOME and root HOME="/" do not produce double slashes
 actual="$(run_case "$home_fresh/" "__UNSET__" 'printf "%s" "$OWO_HOME"')"
 check_eq "trailing slash on HOME is normalized" "$home_fresh/.owo" "$actual"
+
+actual="$(run_case "/" "__UNSET__" 'printf "%s" "$OWO_HOME"')"
+check_eq "root HOME resolves without double slash" "/.owo" "$actual"
 
 # 7. Symlink edge cases: ~/.owo symlink and ~/context symlink
 home_sym_owo="$scratch_folder/home-sym-owo"
@@ -127,11 +128,11 @@ check_eq "dangling ~/.owo symlink is respected rather than falling back" "$home_
 
 # 8. Missing HOME with unset OWO_HOME fails cleanly with non-zero exit
 set +e
-err_out="$(run_case "__UNSET__" "__UNSET__" 'printf "%s" "$OWO_HOME"' 2>&1)"
-err_code=$?
+error_output="$(run_case "__UNSET__" "__UNSET__" 'printf "%s" "$OWO_HOME"' 2>&1)"
+exit_code=$?
 set -e
-check "unset HOME and unset OWO_HOME exits non-zero" [ "$err_code" -ne 0 ]
-check "unset HOME error mentions HOME" grep -qF "HOME" <<< "$err_out"
+check "unset HOME and unset OWO_HOME exits non-zero" [ "$exit_code" -ne 0 ]
+check "unset HOME error mentions HOME" grep -qF "HOME" <<< "$error_output"
 
 # 9. OWO_HOME is exported to child processes
 actual="$(run_case "$home_fresh" "__UNSET__" 'sh -c "printf %s \"\$OWO_HOME\""')"
@@ -150,19 +151,34 @@ check_eq "owo_home_rel_to_home handles nested path under HOME" "nested/dir" "$ac
 actual="$(run_case "$home_fresh" "__UNSET__" "owo_home_rel_to_home \"$home_fresh/custom/sub/\"")"
 check_eq "owo_home_rel_to_home accepts explicit path argument" "custom/sub" "$actual"
 
-# 11. owo_home_rel_to_home rejects paths outside $HOME or equal to $HOME
+actual="$(run_case "/" "__UNSET__" 'owo_home_rel_to_home "/.owo"')"
+check_eq "owo_home_rel_to_home handles root HOME" ".owo" "$actual"
+
+# 11. owo_home_rel_to_home rejects paths outside $HOME, equal to $HOME, or with traversal/empty segments
 set +e
-err_out="$(run_case "$home_fresh" "$scratch_folder/outside-home" 'owo_home_rel_to_home' 2>&1)"
-err_code=$?
+error_output="$(run_case "$home_fresh" "$scratch_folder/outside-home" 'owo_home_rel_to_home' 2>&1)"
+exit_code=$?
 set -e
-check "owo_home_rel_to_home fails for path outside HOME" [ "$err_code" -ne 0 ]
-check "outside HOME error explains why" grep -qF "not inside HOME" <<< "$err_out"
+check "owo_home_rel_to_home fails for path outside HOME" [ "$exit_code" -ne 0 ]
+check "outside HOME error explains why" grep -qF "not inside HOME" <<< "$error_output"
 
 set +e
-err_out="$(run_case "$home_fresh" "$home_fresh" 'owo_home_rel_to_home' 2>&1)"
-err_code=$?
+error_output="$(run_case "$home_fresh" "$home_fresh" 'owo_home_rel_to_home' 2>&1)"
+exit_code=$?
 set -e
-check "owo_home_rel_to_home fails when path equals HOME" [ "$err_code" -ne 0 ]
+check "owo_home_rel_to_home fails when path equals HOME" [ "$exit_code" -ne 0 ]
+
+set +e
+error_output="$(run_case "$home_fresh" "__UNSET__" "owo_home_rel_to_home \"$home_fresh/..\" " 2>&1)"
+exit_code=$?
+set -e
+check "owo_home_rel_to_home rejects .. traversal" [ "$exit_code" -ne 0 ]
+
+set +e
+error_output="$(run_case "$home_fresh" "__UNSET__" "owo_home_rel_to_home \"$home_fresh//sub\"" 2>&1)"
+exit_code=$?
+set -e
+check "owo_home_rel_to_home rejects duplicate slashes" [ "$exit_code" -ne 0 ]
 
 # 12. Sourcing in zsh must not clobber PATH (guards against zsh $path special var)
 actual="$(run_case "$home_fresh" "__UNSET__" 'printf "%s" "$PATH"')"

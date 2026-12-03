@@ -2,7 +2,14 @@
 # The code every macro shares - each macro sources it, it's never run on its own
 # macOS only - the terminals are driven with AppleScript
 
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/owo-home.sh"
+_owo_script="${BASH_SOURCE[0]}"
+while [ -L "$_owo_script" ]; do
+    _owo_dir="$(cd -P "$(dirname "$_owo_script")" && pwd)"
+    _owo_script="$(readlink "$_owo_script")"
+    case "$_owo_script" in /*) ;; *) _owo_script="$_owo_dir/$_owo_script" ;; esac
+done
+source "$(cd -P "$(dirname "$_owo_script")/.." && pwd)/lib/owo-home.sh"
+unset _owo_script _owo_dir
 
 # Which agent the macros run lives in this machine's settings, outside the repo - INSTALL.md writes the file
 # A hotkey runs a macro without your shell profile, so a ~/.zshrc export never reaches it

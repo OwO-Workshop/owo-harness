@@ -32,6 +32,7 @@ Every message you send the human during the install opens with the sticky instal
 ## 0. Clone, ask, and optionally wipe
 
     git clone https://github.com/OwO-Workshop/owo-harness.git /tmp/harness-install
+    source /tmp/harness-install/tools/lib/owo-home.sh
 
 1. **Settings.** Find every key in the Settings table of `/tmp/harness-install/tools/install-wizard/README.md` by its How it's found cell - no questions. Done when every key has a value, marked found, saved or default.
 2. **Crawl.** Read `/tmp/harness-install/skills/wipe-agent-context/SKILL.md` and run its step 1 from that clone - skills aren't installed yet. Done when its step 1 is done.
@@ -169,7 +170,7 @@ Check: `bash -n "$OWO_HOME/machine.env"` passes, `bash -c 'source "$OWO_HOME/mac
 
 Aliases: follow Install in `$OWO_HOME/harness/tools/aliases/README.md`.
 
-Statusline, only if your harness runs a command for its status line: build `statusline.py` in your harness's global home from `$OWO_HOME/harness/tools/statusline/README.md`, and `chmod +x` it. Fill its `FIELDS` map from the JSON your harness pipes in. Thin docs? Point the status line at `/bin/sh -c 'cat > "$OWO_HOME/cache/statusline-sample.json"'`, and list under Left for you: open one session, then have an agent fill `FIELDS` from that file **(human)**. If a status line is already set, replace it only when `REPLACE_STATUS_LINE` is `yes`. Wire it by its absolute path - `~` isn't expanded everywhere - rerunning as often as Input in its README asks. Delete the sample file once it's wired.
+Statusline, only if your harness runs a command for its status line: build `statusline.py` in your harness's global home from `$OWO_HOME/harness/tools/statusline/README.md`, and `chmod +x` it. Fill its `FIELDS` map from the JSON your harness pipes in. Thin docs? Point the status line at `/bin/sh -c 'cat > "<absolute $OWO_HOME>/cache/statusline-sample.json"'`, and list under Left for you: open one session, then have an agent fill `FIELDS` from that file **(human)**. If a status line is already set, replace it only when `REPLACE_STATUS_LINE` is `yes`. Wire it by its absolute path - `~` isn't expanded everywhere - rerunning as often as Input in its README asks. Delete the sample file once it's wired.
 
 System dashboard: an agent writes it from the Rust spec in `$OWO_HOME/harness/tools/system-tui/README.md`, in `~/<PROJECT_ROOT>/system-tui/` (its own git repo, never inside `$OWO_HOME/harness/`). Write `SESSION_READER_PY` from the session-log format of the harness picked in step 5, or leave it empty if that harness has none. `caffeine` opens it.
 

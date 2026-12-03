@@ -28,7 +28,7 @@ A path that breaks one of these comes off the list, and you tell the human why.
 
 ## 1. Crawl
 
-No questions here - just look.
+No questions here - just look. First resolve `$OWO_HOME` (`source <clone>/tools/lib/owo-home.sh`).
 
 **Open sessions.** List every open agent session on this machine, yours included. For each, write its harness, session ID, working folder, log path (relative to `$HOME`, by that harness's Session logs fact) and whether it's idle or busy, to `$OWO_HOME/backups/open-sessions-$(date +%Y-%m-%d).md`, so each can be resumed after the wipe. Read idle from the harness's own session status where it has one - a session done with its turn can still show background shells left over from days ago, so a process list misleads.
 
@@ -62,14 +62,14 @@ Done on a clear yes to the list as last shown.
 
 Nothing may write mid-zip. Check each other open session again by its harness's status: quit or idle goes on. Still busy? Tell the human which, wait, and check again.
 
-These commands run in bash or zsh. Keep the loop variable names - in zsh, a loop over `path` wipes `PATH`. If your shell drops variables between commands, start each block in steps 3 and 4 by setting `paths` and `backup_zip` to the same values - an empty `paths` deletes nothing yet passes step 4's check.
+These commands run in bash or zsh. Keep the loop variable names - in zsh, a loop over `path` wipes `PATH`. If your shell drops variables between commands, start each block in steps 3 and 4 by sourcing `<clone>/tools/lib/owo-home.sh` and setting `paths` and `backup_zip` to the same values - an empty `paths` deletes nothing yet passes step 4's check, and an unset `OWO_HOME` in step 4 would bypass the keep branch.
 
-Set `paths` to the final list, kept `$OWO_HOME` items included, and zip it from `~`, so entries sit relative to home. `-y` keeps links as links; the exclude keeps old backups out:
+Set `paths` to the final list, kept `$OWO_HOME` items included, and zip it from `~`, so entries sit relative to home. `-y` keeps links as links; the exclude uses `$(owo_home_rel_to_home)/backups/*` (equivalent to `${OWO_HOME#"$HOME"/}/backups/*`, with `$HOME` trailing slashes normalized) to keep old backups out:
 
     source <clone>/tools/lib/owo-home.sh
     paths=(<path>...)
     backup_zip="$OWO_HOME/backups/$(date +%Y-%m-%d).zip"; [ -e "$backup_zip" ] && backup_zip="$OWO_HOME/backups/$(date +%Y-%m-%d-%H%M%S).zip"
-    mkdir -p "$OWO_HOME/backups" && cd ~ && zip -r -q -y "$backup_zip" "${paths[@]#"$HOME"/}" -x "${OWO_HOME#"$HOME"/}/backups/*"; echo "zip exit $?"
+    mkdir -p "$OWO_HOME/backups" && cd ~ && zip -r -q -y "$backup_zip" "${paths[@]#"$HOME"/}" -x "$(owo_home_rel_to_home)/backups/*"; echo "zip exit $?"
 
 Verify the zip is whole and holds every path:
 
@@ -89,6 +89,8 @@ Done when zip exits 0, `unzip -tq` says `No errors detected`, and nothing prints
 
 Hold every path to the Rules once more, then delete every path but your own home, keeping the kept `$OWO_HOME` items:
 
+    source <clone>/tools/lib/owo-home.sh
+    [ -n "${OWO_HOME:-}" ] || { echo "wipe-agent-context: OWO_HOME is unset" >&2; exit 1; }
     for wipe_path in "${paths[@]}"; do
       case "$wipe_path" in
         <your own home's paths, as "$HOME/..." joined with |>) ;;

@@ -202,8 +202,15 @@ finish() {
 # Every setting this wizard saves, in order - the Settings table in tools/install-wizard/README.md says how each is found, so change both together
 ANSWER_KEYS=(WIPE_OLD_CONTEXT HARNESSES MACROS_HARNESS WORKSPACE_FOLDER PROJECT_ROOT BRANCH_HANDLE
   VOICE_SAMPLES REFERENCE_REPOS DELETE_SECOND_RULES_FILES REPLACE_STATUS_LINE)
-INSTALL_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/INSTALL.md"
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/owo-home.sh"
+_owo_script="${BASH_SOURCE[0]}"
+while [ -L "$_owo_script" ]; do
+    _owo_dir="$(cd -P "$(dirname "$_owo_script")" && pwd)"
+    _owo_script="$(readlink "$_owo_script")"
+    case "$_owo_script" in /*) ;; *) _owo_script="$_owo_dir/$_owo_script" ;; esac
+done
+INSTALL_FILE="$(cd -P "$(dirname "$_owo_script")/../.." && pwd)/INSTALL.md"
+source "$(cd -P "$(dirname "$_owo_script")/.." && pwd)/lib/owo-home.sh"
+unset _owo_script _owo_dir
 
 # set_found KEY VALUE MARK sets KEY and its card mark - found, saved or default. A saved value wins, except WIPE_OLD_CONTEXT.
 set_found() {

@@ -25,21 +25,23 @@ resolve_owo_home() {
         echo "owo-home: HOME is not set and OWO_HOME is unset" >&2
         return 1
     fi
-    local home_dir
+    local home_dir home_prefix
     home_dir="$(_owo_strip_trailing_slashes "$HOME")"
-    if [ -e "$home_dir/.owo" ] || [ -L "$home_dir/.owo" ]; then
-        printf '%s' "$home_dir/.owo"
+    home_prefix="$home_dir"
+    [ "$home_prefix" = "/" ] && home_prefix=""
+    if [ -e "$home_prefix/.owo" ] || [ -L "$home_prefix/.owo" ]; then
+        printf '%s' "$home_prefix/.owo"
         return 0
     fi
-    if [ -e "$home_dir/context" ] || [ -L "$home_dir/context" ]; then
-        printf '%s' "$home_dir/context"
+    if [ -e "$home_prefix/context" ] || [ -L "$home_prefix/context" ]; then
+        printf '%s' "$home_prefix/context"
         return 0
     fi
-    printf '%s' "$home_dir/.owo"
+    printf '%s' "$home_prefix/.owo"
 }
 
 # Prints the given path (or resolved $OWO_HOME) relative to $HOME, e.g. ".owo" or "context".
-# Exits non-zero if HOME is unset or the path is not strictly inside $HOME.
+# Exits non-zero if HOME is unset, the path is outside $HOME, or it contains ".", "..", or empty segments.
 owo_home_rel_to_home() {
     if [ -z "${HOME:-}" ]; then
         echo "owo-home: HOME is not set" >&2
@@ -51,19 +53,41 @@ owo_home_rel_to_home() {
     else
         target_dir="$(resolve_owo_home)" || return 1
     fi
-    local home_dir
+    local home_dir relative_path
     home_dir="$(_owo_strip_trailing_slashes "$HOME")"
     target_dir="$(_owo_strip_trailing_slashes "$target_dir")"
-    case "$target_dir" in
-        "$home_dir"/*)
-            printf '%s' "${target_dir#"$home_dir"/}"
-            return 0
-            ;;
-        *)
-            echo "owo-home: $target_dir is not inside HOME ($home_dir)" >&2
+    if [ "$home_dir" = "/" ]; then
+        case "$target_dir" in
+            /*)
+                if [ "$target_dir" = "/" ]; then
+                    echo "owo-home: $target_dir is not inside HOME ($home_dir)" >&2
+                    return 1
+                fi
+                relative_path="${target_dir#/}"
+                ;;
+            *)
+                echo "owo-home: $target_dir is not inside HOME ($home_dir)" >&2
+                return 1
+                ;;
+        esac
+    else
+        case "$target_dir" in
+            "$home_dir"/*)
+                relative_path="${target_dir#"$home_dir"/}"
+                ;;
+            *)
+                echo "owo-home: $target_dir is not inside HOME ($home_dir)" >&2
+                return 1
+                ;;
+        esac
+    fi
+    case "/$relative_path/" in
+        *"//"* | *"/./"* | *"/../"*)
+            echo "owo-home: $target_dir contains invalid path segments" >&2
             return 1
             ;;
     esac
+    printf '%s' "$relative_path"
 }
 
 OWO_HOME="$(resolve_owo_home)" || return 1 2>/dev/null || exit 1

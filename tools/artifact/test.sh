@@ -23,6 +23,10 @@ src="\${@: -2:1}"
 dst="\${@: -1}"
 host="\${src%%:*}"
 rel="\${src#*:}"
+if [ "\$host" = "deniedbox" ]; then
+    echo "scp: \$rel: Permission denied" >&2
+    exit 1
+fi
 target="$scratch_folder/remotes/\$host/\$rel"
 if [ -f "\$target" ]; then
     cp "\$target" "\$dst"
@@ -130,18 +134,16 @@ run_local pull legacybox > /dev/null
 check "pull falls back to legacy context/artifacts/latest.html" cmp -s "$scratch_folder/remotes/legacybox/context/artifacts/latest.html" "$artifact_folder/legacybox-latest.html"
 check "pull fallback opens it" [ "$(cat "$opened_record")" = "$artifact_folder/legacybox-latest.html" ]
 
-set +e
-pull_err="$(run_local pull missingbox)"
-pull_rc=$?
-set -e
-check "pull fails when neither remote path exists" [ "$pull_rc" -ne 0 ]
-check "pull failure explains what to check" contains "$pull_err" "could not fetch latest.html from missingbox"
-
-# Explicit OWO_HOME overrides default ~/.owo
+# Explicit OWO_HOME overrides default ~/.owo (and works when HOME is unset)
 explicit_owo="$scratch_folder/explicit-owo"
 rm -f "$opened_record"
 env -i HOME="$fake_home" OWO_HOME="$explicit_owo" PATH="$fake_bin:$PATH" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Explicit Home" "$scratch_folder/page.html" > /dev/null
 check "explicit OWO_HOME stores artifact under OWO_HOME/artifacts" cmp -s "$scratch_folder/page.html" "$explicit_owo/artifacts/explicit-home.html"
+
+rm -f "$opened_record"
+no_home_output="$(env -i OWO_HOME="$explicit_owo" PATH="$fake_bin:$PATH" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "No Home" "$scratch_folder/page.html" 2>&1)"
+check "explicit OWO_HOME works with unset HOME" cmp -s "$scratch_folder/page.html" "$explicit_owo/artifacts/no-home.html"
+check "unset HOME keeps full path in block" contains "$no_home_output" "$explicit_owo/artifacts/no-home.html"
 
 # Legacy ~/context fallback when ~/.owo is absent
 legacy_home="$scratch_folder/legacy-home"
@@ -150,6 +152,13 @@ rm -f "$opened_record"
 env -i HOME="$legacy_home" PATH="$fake_bin:$PATH" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Legacy Home" "$scratch_folder/page.html" > /dev/null
 check "legacy ~/context fallback stores artifact under ~/context/artifacts" cmp -s "$scratch_folder/page.html" "$legacy_home/context/artifacts/legacy-home.html"
 check "legacy ~/context fallback does not create ~/.owo" [ ! -e "$legacy_home/.owo" ]
+
+# Invoking artifact.sh through a symlink resolves lib/owo-home.sh
+symlink_bin="$scratch_folder/symlink-artifact"
+ln -s "$script_path" "$symlink_bin"
+rm -f "$opened_record"
+env -i HOME="$fake_home" PATH="$fake_bin:$PATH" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$symlink_bin" open "Via Symlink" "$scratch_folder/page.html" > /dev/null
+check "symlinked artifact.sh resolves owo-home.sh and stores artifact" cmp -s "$scratch_folder/page.html" "$artifact_folder/via-symlink.html"
 
 # Opened twice within 30 seconds - a hook and the agent both open each new artifact, so the second only prints the block
 rm -f "$opened_record"
@@ -195,6 +204,8 @@ expect_failure "missing file" "no such file" open "Gone" "$scratch_folder/missin
 expect_failure "non-html file" "not an HTML file" open "Notes" "$script_path"
 expect_failure "number past the end" "no artifact number 99" 99
 expect_failure "unknown command" "usage" frobnicate
+expect_failure "pull missing on both paths" "could not fetch latest.html from missingbox" pull missingbox
+expect_failure "pull preserves non-NotFound scp error" "Permission denied" pull deniedbox
 
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
