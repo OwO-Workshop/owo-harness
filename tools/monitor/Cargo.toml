@@ -1,0 +1,16 @@
+[package]
+name = "owo-monitor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Terminal dashboard for macOS dev machines and live agent sessions"
+publish = false
+
+[dependencies]
+crossterm = "=0.29.0"
+ratatui = "=0.30.2"
+sysinfo = "=0.39.6"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

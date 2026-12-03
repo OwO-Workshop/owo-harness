@@ -37,7 +37,7 @@ jobs:
       - name: Aliases bash tests
         run: |
           bash -n tools/aliases/aliases.sh
-          bash -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && test -n "$OWO_HOME"'
+          bash -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && alias caffeine | grep -q "owo-monitor" && alias monitor | grep -q "owo-monitor" && test -n "$OWO_HOME"'
 
       - name: OWO_HOME and aliases zsh tests
         run: |
@@ -45,8 +45,8 @@ jobs:
             zsh -n tools/lib/owo-home.sh tools/aliases/aliases.sh tools/aliases/aliases.zsh
             zsh tools/lib/test-owo-home.sh
             zsh -c 'source tools/lib/owo-home.sh && test -n "$OWO_HOME"'
-            zsh -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && test -n "$OWO_HOME"'
-            zsh -c 'source tools/aliases/aliases.zsh && alias artifact >/dev/null && test -n "$OWO_HOME"'
+            zsh -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && alias caffeine | grep -q "owo-monitor" && alias monitor | grep -q "owo-monitor" && test -n "$OWO_HOME"'
+            zsh -c 'source tools/aliases/aliases.zsh && alias artifact >/dev/null && alias caffeine | grep -q "owo-monitor" && test -n "$OWO_HOME"'
           fi
 
       - name: Macros and 7-harness installer tests
@@ -57,6 +57,15 @@ jobs:
 
       - name: Ticket-close tool tests
         run: bash tools/ticket-close/test.sh
+
+      - name: Statusline tests
+        run: bash tools/statusline/test.sh
+
+      - name: OwO Monitor Rust tests
+        run: cargo test --manifest-path tools/monitor/Cargo.toml --locked
+
+      - name: OwO Monitor Clippy
+        run: cargo clippy --manifest-path tools/monitor/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Control panel Rust tests
         run: cargo test --manifest-path tools/control-panel/Cargo.toml --locked
@@ -70,7 +79,7 @@ jobs:
       - name: Privacy leak gate
         run: |
           set +e
-          matches=$(git grep -n -I -E '[c]onstdecimals9|[c]onst-decimals-harness|/[V]olumes/[A-Za-z0-9._-]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|/[U]sers/[A-Za-z0-9._-]+' -- ':!*.lock')
+          matches=$(git grep -n -I -E '[c]onstdecimals9|[c]onst-decimals-harness|/[V]olumes/[A-Za-z0-9._-]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|/[U]sers/[A-Za-z0-9._-]+|[L]hava|[B]abylon|[c]lockwork' -- ':!*.lock')
           rc=$?
           set -e
           if [ "$rc" -gt 1 ]; then
