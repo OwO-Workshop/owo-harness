@@ -29,17 +29,7 @@ jobs:
           node-version: "22"
 
       - name: Shell syntax checks
-        run: |
-          bash -n \
-            tools/artifact/artifact.sh \
-            tools/artifact/hook.sh \
-            tools/artifact/test.sh \
-            tools/ticket-close/ticket-close.sh \
-            tools/ticket-close/test.sh \
-            tools/macros/macro-helpers.sh \
-            tools/macros/new-chat.sh \
-            tools/macros/new-ticket.sh \
-            tools/install-wizard/install-wizard.sh
+        run: git ls-files -z '*.sh' | xargs -0 -n1 bash -n
 
       - name: Artifact tool tests
         run: bash tools/artifact/test.sh
@@ -59,7 +49,7 @@ jobs:
       - name: Privacy leak gate
         run: |
           set +e
-          matches=$(git grep -n -I -E '[c]onstdecimals9|[c]onst-decimals-harness|/[V]olumes/[A-Za-z0-9._-]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|/[U]sers/[A-Za-z0-9._-]+/' -- ':!*.lock')
+          matches=$(git grep -n -I -E '[c]onstdecimals9|[c]onst-decimals-harness|/[V]olumes/[A-Za-z0-9._-]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|/[U]sers/[A-Za-z0-9._-]+' -- ':!*.lock')
           rc=$?
           set -e
           if [ "$rc" -gt 1 ]; then
@@ -67,7 +57,14 @@ jobs:
             exit "$rc"
           fi
           if [ "$rc" -eq 0 ]; then
-            filtered=$(printf '%s\n' "$matches" | grep -v '/Users/jd/' || true)
+            set +e
+            filtered=$(printf '%s\n' "$matches" | grep -vE '^tools/install-wizard/screens\.md:[0-9]+:[[:space:]]*/[U]sers/jd/Documents/workspace  \(default\)$')
+            filter_rc=$?
+            set -e
+            if [ "$filter_rc" -gt 1 ]; then
+              echo "Privacy leak gate filter errored with exit code $filter_rc." >&2
+              exit "$filter_rc"
+            fi
             if [ -n "$filtered" ]; then
               printf '%s\n' "$filtered" >&2
               echo "Privacy leak gate failed: forbidden legacy or private reference found." >&2
