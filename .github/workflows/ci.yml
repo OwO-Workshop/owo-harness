@@ -29,7 +29,18 @@ jobs:
           node-version: "22"
 
       - name: Shell syntax checks
-        run: git ls-files -z '*.sh' | xargs -0 -n1 bash -n
+        run: |
+          git ls-files -z '*.sh' | xargs -0 -n1 bash -n
+          bash -n bin/owo-sync
+
+      - name: Context diet tests
+        run: bash scripts/test-context-diet.sh
+
+      - name: Native plugin and zero-token hook tests
+        run: bash scripts/test-plugin.sh
+
+      - name: owo-sync CLI and migration tests
+        run: bash scripts/test-sync.sh
 
       - name: OWO_HOME library tests
         run: bash tools/lib/test-owo-home.sh
