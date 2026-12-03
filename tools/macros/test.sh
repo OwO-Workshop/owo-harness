@@ -374,7 +374,7 @@ run_open_in_terminal() {
     env -i \
         HOME="$mux_home" \
         PATH="$mux_fake_bin:/usr/bin:/bin" \
-        SHELL="/bin/zsh" \
+        SHELL="$bash_bin" \
         FAKE_OWO_MUX_LOG="$mux_ctl_log" \
         FAKE_OSASCRIPT_LOG="$osascript_log" \
         "$@" \
@@ -385,14 +385,14 @@ run_open_in_terminal() {
 # 9a. Live default socket routes to owo-mux ctl sessions create with exact live flags and skips osascript
 rm -f "$mux_ctl_log" "$osascript_log"
 run_open_in_terminal "echo 'hello world'"
-expected_mux_call="$(printf 'CALL\tctl\t--socket\t%s\tsessions\tcreate\t--cwd\t%s\t--program\t/bin/zsh\t--arg\t-lic\t--arg\techo '\''hello world'\''' "$mux_default_sock" "$mux_work_dir")"
+expected_mux_call="$(printf 'CALL\tctl\t--socket\t%s\tsessions\tcreate\t--cwd\t%s\t--program\t%s\t--arg\t-lic\t--arg\techo '\''hello world'\''' "$mux_default_sock" "$mux_work_dir" "$bash_bin")"
 check_eq "open_in_terminal routes to owo-mux ctl sessions create with live flags" "$expected_mux_call" "$(cat "$mux_ctl_log" 2>/dev/null || true)"
 check "open_in_terminal skips osascript when owo-mux succeeds" [ ! -s "$osascript_log" ]
 
 # 9b. Explicit OWO_MUX_SOCKET is passed via --socket
 rm -f "$mux_ctl_log" "$osascript_log"
 run_open_in_terminal "echo custom" OWO_MUX_SOCKET="$mux_custom_sock"
-expected_custom_call="$(printf 'CALL\tctl\t--socket\t%s\tsessions\tcreate\t--cwd\t%s\t--program\t/bin/zsh\t--arg\t-lic\t--arg\techo custom' "$mux_custom_sock" "$mux_work_dir")"
+expected_custom_call="$(printf 'CALL\tctl\t--socket\t%s\tsessions\tcreate\t--cwd\t%s\t--program\t%s\t--arg\t-lic\t--arg\techo custom' "$mux_custom_sock" "$mux_work_dir" "$bash_bin")"
 check_eq "open_in_terminal forwards explicit OWO_MUX_SOCKET to --socket" "$expected_custom_call" "$(cat "$mux_ctl_log" 2>/dev/null || true)"
 check "explicit OWO_MUX_SOCKET skips osascript" [ ! -s "$osascript_log" ]
 
