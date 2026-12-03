@@ -29,7 +29,7 @@ Every message you send the human during the install opens with the sticky instal
 
 ## 0. Clone, ask, and optionally wipe
 
-    git clone https://github.com/constdecimals9/const-decimals-harness.git /tmp/harness-install
+    git clone https://github.com/OwO-Workshop/owo-harness.git /tmp/harness-install
 
 1. **Settings.** Find every key in the Settings table of `/tmp/harness-install/tools/install-wizard/README.md` by its How it's found cell - no questions. Done when every key has a value, marked found, saved or default.
 2. **Crawl.** Read `/tmp/harness-install/skills/wipe-agent-context/SKILL.md` and run its step 1 from that clone - skills aren't installed yet. Done when its step 1 is done.

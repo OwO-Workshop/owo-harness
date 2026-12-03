@@ -1,6 +1,6 @@
-# const-decimals-harness
+# OwO Harness
 
-A base harness for any coding agent: the rules every agent follows, the programming and voice guides, the skills and the tools.
+A base harness for any coding agent, part of **The OwO Line**: the rules every agent follows, the programming and voice guides, the skills and the tools.
 
 ```mermaid
 %%{init: {"flowchart": {"curve": "basis"}}}%%
@@ -26,7 +26,7 @@ It's cloned to `~/context/harness/`. This machine's own data sits beside it in `
 
 Tell your agent:
 
-    Install the harness from https://github.com/constdecimals9/const-decimals-harness
+    Install the harness from https://github.com/OwO-Workshop/owo-harness
 
 It clones the repo and follows `INSTALL.md`. It asks you one thing: back up and wipe your old agent context first, or install over it.
 
@@ -39,3 +39,7 @@ It clones the repo and follows `INSTALL.md`. It asks you one thing: back up and 
 - `extensions/suggested/` - apps worth having beside the harness. Suggestions only; nothing installs them. Not `~/context/extensions/`, the machine's own.
 - `templates/` - blanks a machine fills in: the credentials index, and the extensions folder.
 - `tools/` - small tools every machine gets.
+
+## License and governance
+
+Licensed under the [MIT License](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute (No CLA, Inbound = Outbound), [SECURITY.md](SECURITY.md) for reporting vulnerabilities, and [TRADEMARK.md](TRADEMARK.md) for naming and brand guidelines.

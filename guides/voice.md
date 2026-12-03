@@ -6,7 +6,7 @@ Rule IDs: see Rule IDs in `~/context/harness/rules/AGENTS.md`.
 
 Which comments and docstrings to write lives in `~/context/harness/skills/cleanup-comments/SKILL.md`: the Keep list in step 1, and step 3.
 
-The defaults below come from https://constdecimalserrno.dev/ and its author's code.
+These defaults establish a direct, plain-English baseline until you override them in extensions/voice.md.
 
 **VOICE-001 - Your samples win**
 
@@ -49,7 +49,7 @@ Casual but exact: contractions, and spaced hyphens (" - ") for asides.
 
 **VOICE-013 - Professional**
 
-Professional: clean language, normal case, correct spelling - leave the blog's profanity, all-caps and typos behind.
+Professional: clean language, normal case, and accurate spelling - no swearing, all-caps shouting, or sloppy typos.
 
 ## Rewriting a comment, or any line
 

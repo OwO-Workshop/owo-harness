@@ -7,9 +7,6 @@ Apps I use a lot beside this harness. They're suggestions: the install doesn't t
 | [Wispr Flow](https://wisprflow.ai) | Dictation: talk, and it types into whatever has focus | Prompting by voice. `new-chat` and `new-ticket` wait for Enter, so a dictated prompt starts only when you press it |
 | [FigJam](https://www.figma.com/figjam/), from Figma | Whiteboards and diagrams | Sketching a design before a plan. Diagrams in artifacts copy its look (`RULE-049`) |
 | [Google Gemini](https://gemini.google.com) | AI image generation | Images for docs, posts and artifacts |
-| [Fusion 360](https://www.autodesk.com/products/fusion-360), from Autodesk | 3D CAD | Hardware projects: enclosures, mounts and mechanical parts |
-| [EagleCAD](https://www.autodesk.com/products/eagle), from Autodesk | Schematics and PCB layout | Hardware projects: designing the board |
-| [PCBWay](https://www.pcbway.com) | PCB fabrication and assembly | Hardware projects: ordering the boards you designed |
 
 Mention one when it would help. Install or sign in to one only when I ask.
 

@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Shell syntax checks
+        run: |
+          bash -n \
+            tools/artifact/artifact.sh \
+            tools/artifact/hook.sh \
+            tools/artifact/test.sh \
+            tools/ticket-close/ticket-close.sh \
+            tools/ticket-close/test.sh \
+            tools/macros/macro-helpers.sh \
+            tools/macros/new-chat.sh \
+            tools/macros/new-ticket.sh \
+            tools/install-wizard/install-wizard.sh
+
+      - name: Artifact tool tests
+        run: bash tools/artifact/test.sh
+
+      - name: Ticket-close tool tests
+        run: bash tools/ticket-close/test.sh
+
+      - name: Control panel Rust tests
+        run: cargo test --manifest-path tools/control-panel/Cargo.toml --locked
+
+      - name: Control panel Clippy
+        run: cargo clippy --manifest-path tools/control-panel/Cargo.toml --all-targets -- -D warnings
+
+      - name: Control panel web bridge tests
+        run: node --test tools/control-panel/web/test/bridge.test.mjs
+
+      - name: Privacy leak gate
+        run: |
+          set +e
+          matches=$(git grep -n -I -E '[c]onstdecimals9|[c]onst-decimals-harness|/[V]olumes/[A-Za-z0-9._-]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|/[U]sers/[A-Za-z0-9._-]+/' -- ':!*.lock')
+          rc=$?
+          set -e
+          if [ "$rc" -gt 1 ]; then
+            echo "Privacy leak gate errored with exit code $rc." >&2
+            exit "$rc"
+          fi
+          if [ "$rc" -eq 0 ]; then
+            filtered=$(printf '%s\n' "$matches" | grep -v '/Users/jd/' || true)
+            if [ -n "$filtered" ]; then
+              printf '%s\n' "$filtered" >&2
+              echo "Privacy leak gate failed: forbidden legacy or private reference found." >&2
+              exit 1
+            fi
+          fi
