@@ -139,7 +139,7 @@ More than one harness? `HARNESSES` in `$OWO_HOME/machine.env` lists them. List u
 
 ## 3. Harness wiring
 
-Copy `rules/AGENTS.md` to your harness's global rules file, under the name your harness reads, with `$OWO_HOME/extensions/rules.md` appended. It's a plain copy, never a link or an import, so every harness loads it the same way. Re-copy it after every pull (see Updating). A rules file already there that isn't an earlier copy: first move its machine-specific rules - which repos an agent may write to, branch naming, how to reach boxes - into `$OWO_HOME/extensions/rules.md`, by EXT-012 in `$OWO_HOME/harness/guides/extensions.md`. Then move the file to `$OWO_HOME/backups/`. Tell the human what moved.
+Copy `rules/AGENTS.md` to your harness's global rules file, under the name your harness reads, with `$OWO_HOME/extensions/rules.md` appended. It's a plain copy, never a link or an import, so every harness loads it the same way. Re-copy it after every pull (see Updating). A rules file already there that isn't an earlier copy: first move its machine-specific rules - which repos an agent may write to, branch naming, how to reach boxes - into `$OWO_HOME/extensions/rules.md`. Then move the file to `$OWO_HOME/backups/`. Tell the human what moved.
 
 Link each folder in `skills/` into your harness's user skills folder, then each folder in `$OWO_HOME/extensions/skills/`, deleting any old skill of the same name first. A personal skill with a shipped skill's name wins, since it's linked last. If your harness doesn't follow links, copy the folders instead, and re-copy them after every pull.
 
@@ -171,11 +171,11 @@ Check, in a fresh session:
 
 ## 4. Skill packs
 
-Every pack is listed in `$OWO_HOME/harness/guides/extensions.md`, with its Version line saying `live` or `pinned`. Read each pack's repo before installing - its manifest, and every hook it runs - by the supply-chain rules in that file.
+Required packs (`mattpocock/skills` and `DietrichGebert/ponytail`) are pinned by full 40-char commit SHA in `.claude-plugin/marketplace.json` and managed via `bin/owo-sync` / `owo-sync bump` (see `docs/DESIGN-PLUGIN.md`). Read each pack's manifest and hooks before activating (`EXT-017`).
 
 Install each with your harness's plugin mechanism, from the pack's own repo or marketplace - by a shell command where it has one. A command only the human can type in a session, and trusting a pack's hooks, go under Left for you **(human)**.
 
-A `live` pack that's already installed gets updated now: first read what changed in its hooks since the installed commit, by EXT-017 in `$OWO_HOME/harness/guides/extensions.md`.
+An installed pack gets updated via `owo-sync bump` (which prints the exact `git diff` of its hooks and manifests before updating the pinned SHA).
 
 No plugin mechanism? Clone each pack into a `packs/` folder in your harness's global home, and link every folder holding a `SKILL.md` into your user skills folder, the same way as step 3.
 
@@ -238,7 +238,7 @@ Every file a person makes their own holds a spot ready to fill: a heading, an em
 - **Credentials:** fill the empty tables and sections in `$OWO_HOME/credentials/README.md` and `$OWO_HOME/credentials/boxes/connection-guide.md` from what the machine's files answer - `~/.ssh/config`, cloud CLI profiles, an old credentials index - one row per box, database, API key and key agents never use. Never open a key file: note its path. Write `?` in each cell no file answers, and list those cells under Left for you. The top of the credentials README says what each column holds. Note a database reachable only through a tunnel, and name the box. Run each connect command read-only before it goes in, and add each key file's path to step 3's deny rules.
 - **Secret access scripts:** the first time an agent needs a key, it writes a scoped script into `$OWO_HOME/secret-access/`, by `$OWO_HOME/harness/tools/secret-access/README.md`.
 - **Reference repos:** clone each URL in `REFERENCE_REPOS` into `$OWO_HOME/repos/`, skipping any already there. `none` skips it.
-- **Extensions:** the human's own skills, workflows, hooks and rules go in `$OWO_HOME/extensions/`, by Add your own in `$OWO_HOME/harness/guides/extensions.md`.
+- **Extensions:** machine-local overrides (`rules.md`, `secret-deny.txt`, `voice.md`) live in `$OWO_HOME/extensions/`.
 - **Ticket template:** anything every ticket should start with goes in `$WORKSPACE_FOLDER/tickets/Template/` - its rules file and `.gitignore`.
 
 Check: every table in both credentials files has a row, or a `?` listed under Left for you, and `bash -n "$OWO_HOME/extensions/aliases.zsh"` (or `zsh -n` on zsh) passes.
@@ -259,7 +259,7 @@ Then, for each harness in `$OWO_HOME/harnesses.md`:
 - Skill links update on their own. Copies get re-copied. A new skill folder, shipped or your own, gets linked by Harness wiring.
 - Plugin packs update through the harness. Cloned packs get a `git pull`.
 - If the pull changed `tools/monitor/` or `tools/control-panel/`, rebuild them: `cargo install --path "$OWO_HOME/harness/tools/monitor" --locked` and `cargo install --path "$OWO_HOME/harness/tools/control-panel" --locked`.
-- A live pack ships new hook code on its own, and it runs every session. Read what changed in each pack's hooks since the commit you last read - the installed one, the first time - by Read before you run in `$OWO_HOME/harness/guides/extensions.md`, then note the commit you read up to in `$OWO_HOME/harnesses.md`.
+- Before bumping a pack that ships executable hooks (like `ponytail`), inspect what changed in its hooks via `owo-sync bump` (`EXT-017`).
 
 Check: `cat "$OWO_HOME/harness/rules/AGENTS.md" "$OWO_HOME/extensions/rules.md" | diff - <each global rules file>` prints nothing.
 

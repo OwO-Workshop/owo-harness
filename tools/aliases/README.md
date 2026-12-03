@@ -4,7 +4,7 @@
 
 Existing `~/.zshrc` installs that still source `aliases.zsh` keep working - `aliases.zsh` is a thin backwards-compatible wrapper around `aliases.sh`.
 
-Turn a shipped alias off, or add your own, in `$OWO_HOME/extensions/aliases.zsh` - see Your extensions in `$OWO_HOME/harness/guides/extensions.md`.
+Turn a shipped alias off, or add your own, in `$OWO_HOME/extensions/aliases.zsh` (machine-local, outside the shipped harness).
 
 ## Install
 

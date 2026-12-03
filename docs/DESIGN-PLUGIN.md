@@ -126,6 +126,11 @@ OwO-Workshop/owo-harness/
 
 *(Every permanent `RULE-NNN` ID is preserved in its new home; retired IDs `002` and `051` are never reused.)*
 
+### Retired Rule IDs & Supply-Chain Invariants
+- **`RULE-002`** *(retired — formerly "Harness clone is pull-only")*: native plugin installs live in each harness's managed read-only plugin cache and update via `owo-sync` or the harness's plugin manager. Machine-local overrides live outside git in `$OWO_HOME/extensions/` (`rules.md`, `secret-deny.txt`, `voice.md`).
+- **`RULE-051`** *(retired — formerly "User-invoked skills")*: replaced natively by `disable-model-invocation: true` in `SKILL.md` frontmatter.
+- **Upstream pack supply-chain rules (`EXT-017`, `EXT-019`, `EXT-020`):** `mattpocock/skills` and `DietrichGebert/ponytail` are required dependencies pinned by full 40-char commit SHA in `.claude-plugin/marketplace.json`, audited via `owo-sync bump` (`git diff` of `hooks/` and manifests before updating), with zero keys/tokens stored in pack configs. The legacy manual `guides/extensions.md` pack catalog and `extensions/suggested/` folder were removed.
+
 ---
 
 ## 4. Zero-Token Hooks & Security Model (`CHARTER.md` Pillar 2)

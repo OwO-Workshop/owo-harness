@@ -36,7 +36,11 @@ workflow_md="$repo_root/guides/workflow.md"
 audits_md="$repo_root/guides/audits.md"
 programming_md="$repo_root/guides/programming.md"
 voice_md="$repo_root/guides/voice.md"
+design_doc="$repo_root/docs/DESIGN-PLUGIN.md"
 extensions_md="$repo_root/guides/extensions.md"
+suggested_dir="$repo_root/extensions/suggested"
+logo_svg="$repo_root/assets/logo.svg"
+plugin_json="$repo_root/plugin.json"
 artifact_skill="$repo_root/skills/artifact/SKILL.md"
 ticket_runbook="$repo_root/skills/ticket-runbook/SKILL.md"
 clean_slate_audit="$repo_root/skills/clean-slate-audit/SKILL.md"
@@ -77,6 +81,10 @@ check "rules/AGENTS.md keeps \$OWO_HOME/ machine-local paths" grep -qF '$OWO_HOM
 check "rules/AGENTS.md notes zero-token hooks for RULE-036, RULE-039, RULE-021, RULE-047" bash -c '
     grep -q "RULE-036" "$1" && grep -q "RULE-039" "$1" && grep -q "RULE-021" "$1" && grep -q "RULE-047" "$1"
 ' _ "$agents_md"
+check "rules/AGENTS.md highlights the 4 test tiers and agent entry points" bash -c '
+    grep -q "4 test tiers" "$1" && grep -q "Unit" "$1" && grep -q "Integration" "$1" && grep -q "Sim" "$1" && grep -q "Agent fuzzing" "$1" && grep -q "agent entry points" "$1"
+' _ "$agents_md"
+check "rules/AGENTS.md drops obsolete guides/extensions.md reference" bash -c '! grep -q "guides/extensions.md" "$1"' _ "$agents_md"
 
 # 4. Moved, hook-enforced, and retired rules are NOT active rule headers in rules/AGENTS.md
 non_core_rules=(
@@ -131,19 +139,18 @@ for rule_id in RULE-045 RULE-047 RULE-049; do
     check "skills/artifact/SKILL.md defines $rule_id" has_rule_header "$artifact_skill" "$rule_id"
 done
 
-# 6. guides/extensions.md: retired rules and pinned base packs
-check "guides/extensions.md documents RULE-002 as retired" bash -c '
+# 6. Obsolete extensions bloat removed; retired IDs & logo verified
+check "guides/extensions.md is removed (replaced by marketplace.json + owo-sync)" [ ! -e "$extensions_md" ]
+check "extensions/suggested/ is removed" [ ! -e "$suggested_dir" ]
+check "docs/DESIGN-PLUGIN.md documents RULE-002 as retired" bash -c '
     grep -q "RULE-002" "$1" && grep -qi "retired" "$1"
-' _ "$extensions_md"
-check "guides/extensions.md documents RULE-051 as retired in favor of disable-model-invocation" bash -c '
+' _ "$design_doc"
+check "docs/DESIGN-PLUGIN.md documents RULE-051 as retired in favor of disable-model-invocation" bash -c '
     grep -q "RULE-051" "$1" && grep -q "disable-model-invocation: true" "$1"
-' _ "$extensions_md"
-check "guides/extensions.md pins base packs via marketplace.json + owo-sync bump (no Version: live)" bash -c '
-    ! grep -qE "^\*\*Version:\*\*[[:space:]]*live" "$1" &&
-    [ "$(grep -cE "^\*\*Version:\*\*[[:space:]]*pinned" "$1")" -ge 2 ] &&
-    grep -q "marketplace.json" "$1" &&
-    grep -q "owo-sync bump" "$1"
-' _ "$extensions_md"
+' _ "$design_doc"
+check "assets/logo.svg exists and plugin.json declares it" bash -c '
+    [ -f "$1" ] && grep -q "\"logo\": \"assets/logo.svg\"" "$2"
+' _ "$logo_svg" "$plugin_json"
 
 # 7. Skill cross-references updated to new guide homes
 check "skills/ticket-runbook/SKILL.md points RULE-013 and <scratchpad> to guides/workflow.md" bash -c '
@@ -173,7 +180,7 @@ check_privacy_leaks() {
         "$audits_md"
         "$programming_md"
         "$voice_md"
-        "$extensions_md"
+        "$design_doc"
         "$artifact_skill"
         "$ticket_runbook"
         "$clean_slate_audit"

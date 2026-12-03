@@ -63,12 +63,12 @@ For architectural rationale and contracts, see [`docs/DESIGN-PLUGIN.md`](docs/DE
 - `plugin.json`, `hooks.json`, `.claude-plugin/`, `.codex-plugin/`, `.agents/`, `.opencode/`, `hooks/` — native plugin manifests and hook wiring.
 - `scripts/` — zero-token hook scripts and offline CI test suites (`test-sync.sh`, `test-plugin.sh`, `test-context-diet.sh`).
 - `rules/AGENTS.md` — the ~3.5 KB core rules every agent loads.
-- `guides/` — on-demand programming, voice, workflow, audits, and extensions guides.
+- `guides/` — on-demand programming (incl. 4 test tiers & agent entry points), voice, workflow, and audits guides.
 - `skills/` — standard `agentskills.io` skills shipped with the harness.
-- `docs/DESIGN-PLUGIN.md` — plugin encapsulation architecture and security design doc.
+- `assets/logo.svg` — clean-room OwO Buddy vector icon for the plugin manifest.
+- `docs/DESIGN-PLUGIN.md` — plugin encapsulation architecture, retired rule IDs, and security design doc.
 - `INSTALL.md` — quickstart + full machine setup guide for all 7 harnesses.
-- `extensions/suggested/` — optional apps worth having beside the harness (suggestions only).
-- `templates/` — blanks a machine fills in (`credentials/`, `extensions/`).
+- `templates/` — minimal machine-local blanks (`credentials/`, `extensions/{rules,voice}.md`).
 - `tools/` — companion tools kept untouched in-place for now.
 
 ## License and governance

@@ -4,12 +4,11 @@
 
 ## Paths & On-Demand Guides
 `$OWO_HOME` defaults to `~/.owo` (fallback `~/context`). Read on demand:
-- Code patterns & naming: `__PLUGIN_ROOT__/guides/programming.md`
+- Code, 4 test tiers (Unit/Integration/Sim/Agent fuzzing), agent entry points & architecture: `__PLUGIN_ROOT__/guides/programming.md`
 - Voice (writing as user): `__PLUGIN_ROOT__/guides/voice.md`
 - Workflow, merge levels, clean slate, worktrees, `<scratchpad>`: `__PLUGIN_ROOT__/guides/workflow.md`
 - Audits (logs, artifacts, findings): `__PLUGIN_ROOT__/guides/audits.md`
-- Packs, extensions & retired IDs: `__PLUGIN_ROOT__/guides/extensions.md`
-- Machine-local: `$OWO_HOME/credentials/` (`README.md`, `boxes/connection-guide.md`), `$OWO_HOME/repos/`, `$OWO_HOME/audits/`, `$OWO_HOME/extensions/`.
+- Machine-local: `$OWO_HOME/credentials/` (`README.md`, `boxes/connection-guide.md`), `$OWO_HOME/repos/`, `$OWO_HOME/audits/`, `$OWO_HOME/extensions/` (`rules.md`, `secret-deny.txt`, `voice.md`).
 
 Zero-token hooks enforce `RULE-036` (never read secrets), `RULE-039` (reference repos read-only), `RULE-021` (daily audit, driver-only `SessionStart`), and `RULE-047` (artifact auto-open).
 
@@ -24,7 +23,7 @@ Zero-token hooks enforce `RULE-036` (never read secrets), `RULE-039` (reference 
 
 ## Code
 **RULE-025 - Handle every error**: Handle every error (in tests too): propagate with context, or log and recover deliberately. No swallowing, `unwrap()`, `expect()`, or bare `except:`. Impossible states get an assert (`PROG-068`); outside input gets an error, never a panic.
-**RULE-030 - Test first**: Test first, always (TDD).
+**RULE-030 - Test first**: Test first, always (TDD) - follow the 4 test tiers (Unit -> Integration -> Sim -> Agent fuzzing) and agent entry points in `__PLUGIN_ROOT__/guides/programming.md`.
 **RULE-048 - Existing code sets the style**: Match the repo's paradigm, naming, and layout by default. `RULE-025` and `RULE-030` hold everywhere and outweigh style - fix old violations you touch, never copy them (`PROG-096`).
 **RULE-024 - Functional first**: Pure functions, immutable data, and `map`/`filter`/`fold` over mutating loops; side effects live at the edges.
 
