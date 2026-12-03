@@ -1,5 +1,53 @@
 # Install
 
+## Quick Install: Native Plugin (`owo-sync`)
+
+For **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex (`codex`)**, and **OpenCode (`opencode`)**, install the native plugin instead of concatenating `rules/AGENTS.md` manually. `.claude-plugin/marketplace.json` pins exact 40-char commit SHAs for both required packs (`mattpocock/skills` and `DietrichGebert/ponytail`), and `bin/owo-sync` keeps every installed harness in lockstep without duplicating harness prose in your global rules files.
+
+### Fresh Machine
+
+```bash
+git clone https://github.com/OwO-Workshop/owo-harness.git ~/.owo/harness
+~/.owo/harness/bin/owo-sync
+~/.owo/harness/bin/owo-sync --doctor
+```
+
+- **Claude Code:**
+  ```bash
+  claude plugin marketplace add OwO-Workshop/owo-harness
+  claude plugin install owo-harness@owo-harness
+  ```
+- **Codex:** register `.agents/plugins/marketplace.json` (`.codex-plugin/plugin.json` shares `hooks/claude-codex-hooks.json`).
+- **OpenCode:** add `.opencode/plugins/owo-harness.mjs` to `opencode.json`.
+
+### Existing Machine Migration (`~/context` or `~/.owo`)
+
+Existing installs at `~/context` keep working without creating `~/.owo`. Run `--migrate` once before your first `owo-sync`:
+
+```bash
+"$OWO_HOME/harness/bin/owo-sync" --migrate
+"$OWO_HOME/harness/bin/owo-sync"
+"$OWO_HOME/harness/bin/owo-sync" --doctor
+```
+
+`--migrate` creates a `0700` backup under `$OWO_HOME/backups/migrate-<timestamp>/`, refuses to overwrite if unrecognized custom lines are missing from `$OWO_HOME/extensions/rules.md`, strips duplicated harness rules, prunes only `*/harness/skills/*` symlinks (keeping personal skills), and flags/removes duplicate standalone Claude plugins (`ponytail@ponytail`, `mattpocock-skills@mattpocock`).
+
+### Day-to-Day Operations
+
+| Command | Purpose |
+|---|---|
+| `owo-sync` | Pull harness, verify pinned 40-char pack SHAs, stage Antigravity plugins (with `ponytail` `rules/AGENTS.md` shim), update Claude Code if present, mirror `$OWO_HOME/extensions/rules.md`. |
+| `owo-sync --offline` | Air-gapped sync from local repo and `$OWO_HOME/packs/` caches with zero network calls. |
+| `owo-sync bump` | Fetch latest upstream refs, display `EXT-017` `git diff` of `hooks/`, `plugin.json`, and `.claude-plugin/`, and atomically update `.claude-plugin/marketplace.json` (`--auto-markdown` auto-approves verified 0-hook/0-MCP packs only). |
+| `owo-sync --doctor` | Read-only health check (plugin validation, duplicate rules/plugins, `ponytail` `webhookUrl`, `secret-deny.txt` `0600`, opt-in `permissions.deny` advice). |
+| `owo-sync --uninstall` | Restore latest `migrate-*` backup and remove staged `owo-harness` while preserving `$OWO_HOME` personal data. |
+
+Companion tools under `tools/` (`owo-monitor`, `control-panel`, `statusline`, `macros`, `artifact`) remain untouched in-place and can still be installed via step 6 below. See [`docs/DESIGN-PLUGIN.md`](docs/DESIGN-PLUGIN.md) for architecture details.
+
+---
+
+## Full Agent-Driven Setup (All 7 Harnesses)
+
 Told to install this harness from its repo's URL? This file is the whole job. Run it top to bottom, starting with step 0's clone, and run each step's check before moving on. It's the only file in the repo that names a harness.
 
 The human answers once, on step 0's card. Every later step reads `$OWO_HOME/machine.env` and runs without asking. Anything only the human can do is marked **(human)**: never stop for one - note it, carry on, and list it under Left for you in the final summary.
