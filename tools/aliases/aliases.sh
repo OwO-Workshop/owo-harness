@@ -11,12 +11,25 @@ else
     _owo_script="$0"
 fi
 while [ -L "$_owo_script" ]; do
-    _owo_dir="$(cd -P "$(dirname "$_owo_script")" && pwd)"
-    _owo_script="$(readlink "$_owo_script")"
+    _owo_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")" >/dev/null && pwd)" || {
+        unset _owo_script _owo_dir
+        return 1 2>/dev/null || exit 1
+    }
+    _owo_script="$(readlink -- "$_owo_script")" || {
+        unset _owo_script _owo_dir
+        return 1 2>/dev/null || exit 1
+    }
     case "$_owo_script" in /*) ;; *) _owo_script="$_owo_dir/$_owo_script" ;; esac
 done
-. "$(cd -P "$(dirname "$_owo_script")/.." && pwd)/lib/owo-home.sh"
-unset _owo_script _owo_dir
+_owo_tools_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")/.." >/dev/null && pwd)" || {
+    unset _owo_script _owo_dir _owo_tools_dir
+    return 1 2>/dev/null || exit 1
+}
+. "$_owo_tools_dir/lib/owo-home.sh" || {
+    unset _owo_script _owo_dir _owo_tools_dir
+    return 1 2>/dev/null || exit 1
+}
+unset _owo_script _owo_dir _owo_tools_dir
 
 # The system dashboard (tools/system-tui) - it keeps the machine awake while it's open
 alias caffeine='system-tui'

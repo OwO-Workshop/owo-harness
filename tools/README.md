@@ -9,7 +9,7 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 | `lib/` | Shared shell helpers sourced by the other tools, starting with `owo-home.sh` for `$OWO_HOME` path resolution |
 | `install-wizard/` | The install's settings, found on the machine and saved to `$OWO_HOME/machine.env`, and a script that finds them in a terminal |
 | `secret-access/` | The rules for scoped secret access scripts, which live in `$OWO_HOME/secret-access/` |
-| `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` |
+| `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` or `~/.bashrc` |
 | `macros/` | Key-bound macros: make a ticket, start a chat |
 | `statusline/` | A spec for the agent's status line: model, context, usage limits and pace |
 | `system-tui/` | A terminal dashboard for the machine and its agent sessions |

@@ -10,11 +10,15 @@ Turn a shipped alias off, or add your own, in `$OWO_HOME/extensions/aliases.zsh`
 
 **Zsh (`~/.zshrc`, macOS or Linux):**
 
-    for line in 'source "${OWO_HOME:-$([[ ! -e "$HOME/.owo" && ! -L "$HOME/.owo" && ( -e "$HOME/context" || -L "$HOME/context" ) ]] && echo "$HOME/context" || echo "$HOME/.owo")}/harness/tools/aliases/aliases.sh"' '[[ -f "$OWO_HOME/extensions/aliases.zsh" ]] && source "$OWO_HOME/extensions/aliases.zsh"'; do grep -qxF "$line" ~/.zshrc || echo "$line" >> ~/.zshrc; done
+    grep -qE 'harness/tools/aliases/aliases\.(sh|zsh)' ~/.zshrc 2>/dev/null || echo 'source "${OWO_HOME:-$([[ ! -e "$HOME/.owo" && ! -L "$HOME/.owo" && ( -e "$HOME/context" || -L "$HOME/context" ) ]] && echo "$HOME/context" || echo "$HOME/.owo")}/harness/tools/aliases/aliases.sh"' >> ~/.zshrc
+    grep -qxF '[[ -f "$OWO_HOME/extensions/aliases.zsh" ]] && source "$OWO_HOME/extensions/aliases.zsh"' ~/.zshrc 2>/dev/null || echo '[[ -f "$OWO_HOME/extensions/aliases.zsh" ]] && source "$OWO_HOME/extensions/aliases.zsh"' >> ~/.zshrc
 
 **Bash (`~/.bashrc`, Linux or macOS):**
 
-    for line in 'source "${OWO_HOME:-$([[ ! -e "$HOME/.owo" && ! -L "$HOME/.owo" && ( -e "$HOME/context" || -L "$HOME/context" ) ]] && echo "$HOME/context" || echo "$HOME/.owo")}/harness/tools/aliases/aliases.sh"' '[[ -f "$OWO_HOME/extensions/aliases.zsh" ]] && source "$OWO_HOME/extensions/aliases.zsh"'; do grep -qxF "$line" ~/.bashrc || echo "$line" >> ~/.bashrc; done
+    grep -qE 'harness/tools/aliases/aliases\.(sh|zsh)' ~/.bashrc 2>/dev/null || echo 'source "${OWO_HOME:-$([[ ! -e "$HOME/.owo" && ! -L "$HOME/.owo" && ( -e "$HOME/context" || -L "$HOME/context" ) ]] && echo "$HOME/context" || echo "$HOME/.owo")}/harness/tools/aliases/aliases.sh"' >> ~/.bashrc
+    grep -qxF '[[ -f "$OWO_HOME/extensions/aliases.zsh" ]] && source "$OWO_HOME/extensions/aliases.zsh"' ~/.bashrc 2>/dev/null || echo '[[ -f "$OWO_HOME/extensions/aliases.zsh" ]] && source "$OWO_HOME/extensions/aliases.zsh"' >> ~/.bashrc
+
+On macOS, Bash login shells read `~/.bash_profile` instead of `~/.bashrc`; add `[[ -f ~/.bashrc ]] && source ~/.bashrc` there if needed.
 
 Done when `type artifact` in a new shell prints an alias.
 

@@ -151,24 +151,35 @@ replace_in_file() {
         return 1
     fi
     local escaped_search escaped_replacement target_dir tmp_file file_mode=""
-    escaped_search="$(printf '%s\n' "$search" | sed -e 's/\\/\\\\/g' -e 's/\[/\\[/g' -e 's/\]/\\]/g' -e 's/[.*^$]/\\&/g' -e 's/\//\\\//g')"
-    escaped_replacement="$(printf '%s\n' "$replacement" | sed -e 's/\\/\\\\/g' -e 's/&/\\&/g' -e 's/\//\\\//g')"
-    target_dir="$(dirname "$target_file")"
+    escaped_search="$(printf '%s\n' "$search" | sed -e 's/\\/\\\\/g' -e 's/\[/\\[/g' -e 's/\]/\\]/g' -e 's/[.*^$]/\\&/g' -e 's/\//\\\//g')" || return 1
+    escaped_replacement="$(printf '%s\n' "$replacement" | sed -e 's/\\/\\\\/g' -e 's/&/\\&/g' -e 's/\//\\\//g')" || return 1
+    target_dir="$(dirname -- "$target_file")" || return 1
+    case "$target_dir" in
+        -*) target_dir="./$target_dir" ;;
+    esac
     tmp_file="$(mktemp "$target_dir/.replace_in_file.XXXXXX")" || return 1
-    if ! sed "s/$escaped_search/$escaped_replacement/g" "$target_file" > "$tmp_file"; then
-        rm -f "$tmp_file"
+    if ! sed -e "s/$escaped_search/$escaped_replacement/g" -- "$target_file" > "$tmp_file"; then
+        rm -f -- "$tmp_file"
         return 1
     fi
     if chmod --reference="$target_file" "$tmp_file" 2>/dev/null; then
         :
-    elif file_mode="$(stat -f '%Lp' "$target_file" 2>/dev/null)" && [ -n "$file_mode" ]; then
-        if ! chmod "$file_mode" "$tmp_file"; then
-            rm -f "$tmp_file"
+    else
+        file_mode="$(stat -L -c '%a' -- "$target_file" 2>/dev/null || stat -L -f '%Lp' -- "$target_file" 2>/dev/null || true)"
+        case "$file_mode" in
+            ''|*[!0-7]*)
+                echo "replace_in_file: failed to read permissions for $target_file" >&2
+                rm -f -- "$tmp_file"
+                return 1
+                ;;
+        esac
+        if ! chmod -- "$file_mode" "$tmp_file"; then
+            rm -f -- "$tmp_file"
             return 1
         fi
     fi
-    if ! mv "$tmp_file" "$target_file"; then
-        rm -f "$tmp_file"
+    if ! mv -f -- "$tmp_file" "$target_file"; then
+        rm -f -- "$tmp_file"
         return 1
     fi
 }
