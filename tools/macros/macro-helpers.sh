@@ -1,6 +1,6 @@
 #!/bin/bash
 # The code every macro shares - each macro sources it, it's never run on its own
-# macOS only - the terminals are driven with AppleScript
+# Prefers OwO Mux over control.sock, with macOS AppleScript terminal fallbacks
 
 _owo_script="${BASH_SOURCE[0]}"
 while [ -L "$_owo_script" ]; do

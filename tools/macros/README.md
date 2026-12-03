@@ -2,7 +2,7 @@
 
 One key, one script. Each macro opens the right folder in a new terminal and starts the agent there, already briefed.
 
-Bind them to spare keys and the whole Workflow in `$OWO_HOME/harness/rules/AGENTS.md` starts from a key press. macOS only: the terminals are driven with AppleScript.
+Bind them to spare keys and the whole Workflow in `$OWO_HOME/harness/rules/AGENTS.md` starts from a key press. Prefers OwO Mux over `control.sock`, falling back to macOS AppleScript terminals (iTerm2, Ghostty, Terminal).
 
 Each is also a shell command, `new-ticket` and `new-chat`, from `$OWO_HOME/harness/tools/aliases/aliases.sh`. Typed in a terminal, it asks its question right there.
 
