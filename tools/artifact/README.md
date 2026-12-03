@@ -32,8 +32,9 @@ A **remote session** is one with no screen of its own: an SSH session (`SSH_CONN
 
 | Session | URL | HTML file |
 |---|---|---|
+| Local, in OwO Mux (`TERM_PROGRAM=OwOMux` or live `OWO_MUX_SOCKET`, `ARTIFACT_OPENER` unset) | opens with `open` (macOS) or `xdg-open` (Linux) | opens in OwO Mux via `owo-mux ctl --socket <path> artifact open --path <file> --title <title>`, falling back to `open` or `xdg-open` if the socket is missing, unsafe, or stale |
 | Local | opens with `open` (macOS) or `xdg-open` (Linux) | opens with `open` or `xdg-open` |
-| Remote | launches nothing, prints the URL - a clickable OSC 8 link when a terminal reads the output | launches nothing, prints `artifact pull <host>` |
+| Remote | launches nothing, prints the URL - a clickable OSC 8 link when a terminal reads the output | launches nothing, prints `artifact pull <host>` (never invokes `owo-mux ctl` over SSH even if `TERM_PROGRAM=OwOMux` or `OWO_MUX_SOCKET` is set, because `owo-mux` opens local laptop filesystem paths and discovers `artifact pull <host>` passively from PTY output) |
 | Remote, in a remote editor's terminal (`VSCODE_IPC_HOOK_CLI` and `BROWSER` set) | its `BROWSER` helper opens it on the laptop, and the block prints | as Remote |
 
 `artifact pull <host>`, typed on the laptop, fetches the host's `latest.html` over `scp` into the laptop's own `$OWO_HOME/artifacts/` and opens it (trying `.owo/artifacts/latest.html` first and falling back to legacy `context/artifacts/latest.html`). It's short enough to type from memory. `<host>` is the short hostname, or `ARTIFACT_SSH_HOST` when the laptop's ssh config names the box something else - export it in the box's shell profile. A laptop without this harness runs the long form: `scp <host>:.owo/artifacts/latest.html /tmp/ && open /tmp/latest.html`.
@@ -49,7 +50,10 @@ What a script can't do: open anything on the human's laptop from a remote sessio
 | Variable | Default | What it does |
 |---|---|---|
 | `ARTIFACT_SSH_HOST` | the short hostname | the host name `artifact pull` prints on a remote session |
-| `ARTIFACT_OPENER` | `open` or `xdg-open` | the command a local session opens with - the test's seam |
+| `ARTIFACT_OPENER` | `open` or `xdg-open` | the command a local session opens with - takes precedence over OwO Mux and serves as the test's seam |
+| `OWO_MUX_SOCKET` | `~/Library/Application Support/owo-mux/control.sock` | explicit OwO Mux Unix control socket path for local HTML artifacts (validated as a user-only, non-symlink socket with no group/other permissions before calling `owo-mux ctl`) |
+| `OWO_MUX_BIN` | `owo-mux` on `PATH` (or standard macOS install paths) | explicit `owo-mux` executable path (set empty to disable OwO Mux lookup) |
+| `TERM_PROGRAM` | terminal-provided | when set to `OwOMux` in a local session, routes HTML artifacts through OwO Mux's default `control.sock` while still printing the canonical `📄 Artifact - <title>` block |
 
 ## Install
 

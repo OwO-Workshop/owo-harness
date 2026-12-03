@@ -6,12 +6,14 @@ set -euo pipefail
 
 _owo_script="${BASH_SOURCE[0]}"
 while [ -L "$_owo_script" ]; do
-    _owo_dir="$(cd -P "$(dirname "$_owo_script")" && pwd)"
+    _owo_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")" && pwd)"
     _owo_script="$(readlink "$_owo_script")"
     case "$_owo_script" in /*) ;; *) _owo_script="$_owo_dir/$_owo_script" ;; esac
 done
-source "$(cd -P "$(dirname "$_owo_script")/.." && pwd)/lib/owo-home.sh"
-unset _owo_script _owo_dir
+_owo_lib_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")/.." && pwd)/lib"
+source "$_owo_lib_dir/owo-home.sh"
+source "$_owo_lib_dir/owo-mux.sh"
+unset _owo_script _owo_dir _owo_lib_dir
 
 # Every artifact lives here, so each one has a short path that survives scratch cleanup
 ARTIFACT_FOLDER="$OWO_HOME/artifacts"
@@ -118,6 +120,51 @@ url_line() {
     fi
 }
 
+# Writes the quiet-repeat timestamp atomically inside ARTIFACT_FOLDER.
+write_opened_stamp() {
+    local stamp_time="$1"
+    local stamp_target="$2"
+    local stamp_dir="$ARTIFACT_FOLDER"
+    case "$stamp_dir" in
+        -*) stamp_dir="./$stamp_dir" ;;
+    esac
+    local tmp_stamp
+    tmp_stamp="$(mktemp "$stamp_dir/.last-opened.XXXXXX" 2>/dev/null)" || return 0
+    if printf '%s %s\n' "$stamp_time" "$stamp_target" > "$tmp_stamp" 2>/dev/null; then
+        mv -f -- "$tmp_stamp" "$OPENED_STAMP" 2>/dev/null || rm -f -- "$tmp_stamp" 2>/dev/null || true
+    else
+        rm -f -- "$tmp_stamp" 2>/dev/null || true
+    fi
+}
+
+# Opens a local HTML artifact inside OwO Mux's docked Artifact panel when active.
+# ARTIFACT_OPENER always takes precedence; unsafe or stale sockets fail closed and fall back.
+open_in_owo_mux() {
+    local title="$1"
+    local target="$2"
+    [ -z "${ARTIFACT_OPENER:-}" ] || return 1
+    ! is_url "$target" || return 1
+    if [ "${TERM_PROGRAM:-}" != "OwOMux" ] && [ -z "${OWO_MUX_SOCKET:-}" ]; then
+        return 1
+    fi
+    can_use_owo_mux || return 1
+    local mux_bin socket_path target_dir target_path="$target"
+    mux_bin="$(owo_mux_bin)" || return 1
+    socket_path="$(owo_mux_socket_path)" || return 1
+    case "$target_path" in
+        /*) ;;
+        *)
+            target_dir="$(CDPATH='' cd -P -- "$(dirname -- "$target_path")" 2>/dev/null && pwd)" || return 1
+            target_path="$target_dir/$(basename -- "$target_path")"
+            ;;
+    esac
+    set -- ctl --socket "$socket_path" artifact open --path "$target_path"
+    if [ -n "$(printf '%s' "$title" | tr -d '[:space:]')" ]; then
+        set -- "$@" --title "$title"
+    fi
+    "$mux_bin" "$@" < /dev/null > /dev/null 2>&1
+}
+
 # Opens the target where the human is, or prints the block that tells them how
 open_target() {
     local title="$1"
@@ -143,7 +190,6 @@ open_target() {
         return 0
     fi
 
-    local opener="${ARTIFACT_OPENER:-$(default_opener)}"
     local block_line="$target"
     if ! is_url "$target"; then
         block_line="$(default_opener) $(short_path "$target")"
@@ -161,15 +207,18 @@ open_target() {
         fi
     fi
 
-    if ! command -v "$opener" > /dev/null 2>&1; then
-        print_block "$title" "$block_line"
-        fail "no $opener on this machine - install it, or open the line above by hand"
+    if ! open_in_owo_mux "$title" "$target"; then
+        local opener="${ARTIFACT_OPENER:-$(default_opener)}"
+        if ! command -v "$opener" > /dev/null 2>&1; then
+            print_block "$title" "$block_line"
+            fail "no $opener on this machine - install it, or open the line above by hand"
+        fi
+        if ! "$opener" "$target" < /dev/null > /dev/null 2>&1; then
+            print_block "$title" "$block_line"
+            fail "$opener could not open $target - open the line above by hand"
+        fi
     fi
-    if ! "$opener" "$target" < /dev/null > /dev/null 2>&1; then
-        print_block "$title" "$block_line"
-        fail "$opener could not open $target - open the line above by hand"
-    fi
-    printf '%s %s\n' "$now" "$target" > "$OPENED_STAMP" 2> /dev/null || true
+    write_opened_stamp "$now" "$target"
     print_block "$title" "$block_line"
 }
 
