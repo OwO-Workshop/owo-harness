@@ -15,7 +15,7 @@ Rule IDs: see `rules/AGENTS.md` (`RULE-001`).
 
 `RULE-021` (Daily audit) is enforced automatically by the driver-only `SessionStart` hook, spending zero tokens when an audit has already run today or when running inside a subagent.
 
-When the hook triggers on the day's first session in a project (no entry dated today in its log), audit only the project you're working in and run the audit that ran longest ago there - one never run counts as oldest. Run it in a subagent, or in the driver for an audit that dispatches subagents of its own (`agent-fuzzing`).
+When the hook triggers on the day's first session in a project (no entry dated today in its log), audit only the project you're working in and run the audit that ran longest ago there - one never run counts as oldest. Run it in a subagent, or in the driver for an audit that dispatches subagents of its own (`agent-fuzzing`). If the chosen audit is a `disable-model-invocation: true` skill (such as `improve-codebase-architecture`), read its `SKILL.md` from the installed `mattpocock-skills` pack and follow it by hand so the unattended daily audit still runs.
 
 ## Logging, artifacts, and findings
 

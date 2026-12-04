@@ -2,7 +2,7 @@
 
 How anything written as me should sound: code comments, docs, PR bodies, tickets, Slack and email.
 
-Rule IDs: see Rule IDs in `rules/AGENTS.md`.
+Rule IDs: see `rules/AGENTS.md` (`RULE-001`).
 
 Which comments and docstrings to write lives in `skills/cleanup-comments/SKILL.md`: the Keep list in step 1, and step 3.
 

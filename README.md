@@ -1,6 +1,6 @@
 # OwO Harness
 
-A base harness for any coding agent, part of **The OwO Line**: a ~3.5 KB always-on core rule set, zero-token guard hooks, on-demand programming/voice/workflow/audit guides, skills, SHA-pinned upstream packs, and companion tools.
+A base harness for any coding agent, part of **The OwO Line**: a ~4.6 KB always-on core rule set, zero-token guard hooks, on-demand programming/voice/workflow/audit guides, skills, SHA-pinned upstream packs, and companion tools.
 
 ```mermaid
 %%{init: {"flowchart": {"curve": "basis"}}}%%
@@ -36,15 +36,15 @@ One repo ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code
   ```
   Claude Code resolves `"dependencies": ["mattpocock-skills", "ponytail"]` natively from the same SHA-pinned marketplace.
 - **Codex (`codex`):** install from `.agents/plugins/marketplace.json` (`.codex-plugin/plugin.json` shares `hooks/claude-codex-hooks.json`).
-- **OpenCode (`opencode`):** load `.opencode/plugins/owo-harness.mjs` (zero external dependencies).
+- **OpenCode (`opencode`):** load `.opencode/plugins/owo-harness.mjs` (or `.opencode/plugins/index.js`; zero external dependencies — loads rules + skills without shell hooks).
 
 ### Why This Architecture
 
-- **~3.5 KB always-on core (`rules/AGENTS.md`):** 20 turn-1 behavioral invariants (hard CI ceiling `<= 5,000` bytes), keeping permanent safety headroom below Claude Code's 10,000-char hook truncation limit.
-- **Zero-token hooks (`scripts/`):** deterministic enforcement of secret-path guards (`RULE-036`), read-only reference repos (`RULE-039`), local drift & driver-only daily audit nudges (`RULE-021`), and artifact auto-open (`RULE-047`) at 0 idle prompt tokens.
+- **~4.6 KB always-on core (`rules/AGENTS.md`):** 20 turn-1 behavioral invariants (`4,645` bytes / `~1,160` tokens, `~62%` cut from `12.3 KB`, hard CI ceiling `<= 5,000` bytes), keeping `~5 KB` permanent safety headroom below Claude Code's 10,000-char hook truncation limit.
+- **Zero-token hooks (`scripts/`):** deterministic enforcement of secret-path guards (`RULE-036`), read-only reference repos (`RULE-039`), local drift & driver-only daily audit nudges (`RULE-021`), and native artifact auto-open (`RULE-047`) at 0 idle prompt tokens.
 - **Required SHA-pinned upstream packs:** `.claude-plugin/marketplace.json` pins exact `ref` + 40-char commit `sha` for `mattpocock/skills` and `DietrichGebert/ponytail`. `bin/owo-sync` verifies every checked-out SHA against the manifest and applies the Antigravity `ponytail` `rules/AGENTS.md` compatibility shim automatically.
 - **Explicit operational CLI (`bin/owo-sync`):**
-  - `owo-sync` (`--offline`, `--dry-run`) — pull harness, fetch & verify pinned 40-char SHAs, stage Antigravity plugins + `agy plugin validate --strict`, update Claude Code when installed, and mirror ONLY `$OWO_HOME/extensions/rules.md` to global rules files (no harness concatenation).
+  - `owo-sync` (`--offline`, `--dry-run`) — pull harness, fetch & verify pinned 40-char SHAs, stage Antigravity plugins + `agy plugin validate` (`--strict` on `owo-harness`; non-strict fallback with warning on upstream packs), update Claude Code when installed, and mirror ONLY `$OWO_HOME/extensions/rules.md` to global rules files (no harness concatenation).
   - `owo-sync --migrate` — safe one-time migration for existing machines (`0700` backups, custom-line safety gate, harness-only skill symlink pruning, duplicate standalone Claude plugin cleanup, preserves `~/context`).
   - `owo-sync bump` (`--auto-markdown`) — fetch upstream refs, print exact `git diff` of `hooks/`, `plugin.json`, and `.claude-plugin/` (`EXT-017` audit gate), and atomically update `.claude-plugin/marketplace.json`.
   - `owo-sync --doctor` — read-only health check (plugin validation, duplicate rules/plugins, `ponytail` `webhookUrl`, `secret-deny.txt` `0600`, opt-in `permissions.deny` advice).
@@ -62,7 +62,7 @@ For architectural rationale and contracts, see [`docs/DESIGN-PLUGIN.md`](docs/DE
 - `bin/owo-sync` — explicit one-shot sync, migration, audited bump, doctor, and uninstall CLI.
 - `plugin.json`, `hooks.json`, `.claude-plugin/`, `.codex-plugin/`, `.agents/`, `.opencode/`, `hooks/` — native plugin manifests and hook wiring.
 - `scripts/` — zero-token hook scripts and offline CI test suites (`test-sync.sh`, `test-plugin.sh`, `test-context-diet.sh`).
-- `rules/AGENTS.md` — the ~3.5 KB core rules every agent loads.
+- `rules/AGENTS.md` — the ~4.6 KB core rules every agent loads.
 - `guides/` — on-demand programming (incl. 4 test tiers & agent entry points), voice, workflow, and audits guides.
 - `skills/` — standard `agentskills.io` skills shipped with the harness.
 - `assets/logo.svg` — clean-room OwO Buddy vector icon for the plugin manifest.
