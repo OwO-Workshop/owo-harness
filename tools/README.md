@@ -14,7 +14,7 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 | `statusline/` | The agent's status line script (`statusline.py`) and tests: model, context, usage limits and pace |
 | `monitor/` | OwO Monitor (`owo-monitor`): a terminal dashboard for the machine and its agent sessions |
 | `artifact/` | Opens an artifact, link or HTML file, on the human's machine, and keeps the list to reopen them |
-| `control-panel/` | A page in the browser that shows this machine's agent setup and takes instructions for the agent; the `control-panel` skill drives it |
+| `control-panel/` | A page in the browser that shows this machine's agent setup and takes instructions for the agent; the `control-panel` skill drives it (see `skills/owo-ui/SKILL.md` for OwO Line `owo ui <product>` local WebViews & Pillar 5 Micro-Approval Cards) |
 | `ticket-close/` | Closes a runbook ticket at step 13 once steps 1 to 12 are ticked and logged, and removes its step labels |
 
 ## Machine settings

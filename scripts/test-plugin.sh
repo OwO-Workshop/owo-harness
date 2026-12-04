@@ -91,6 +91,7 @@ expected_skills = {
     "./skills/agent-fuzzing",
     "./skills/control-panel",
     "./skills/wipe-agent-context",
+    "./skills/owo-ui",
 }
 assert set(pj["skills"]) == expected_skills, (pj["skills"], expected_skills)
 
@@ -262,7 +263,8 @@ const ctx = {
   },
 };
 await plugin.setup(ctx);
-assert.ok(addedSkills.length >= 6, `expected >= 6 skills, got ${addedSkills.length}`);
+assert.ok(addedSkills.length >= 8, `expected >= 8 skills, got ${addedSkills.length}`);
+assert.ok(addedSkills.some((s) => s.name === 'owo-ui'), 'OpenCode plugin must load owo-ui skill');
 assert.equal(typeof sessionHooks.context, 'function');
 assert.equal(typeof sessionHooks.compaction, 'function');
 
@@ -783,6 +785,59 @@ sc_noclaude_home="$scratch_dir/sc-noclaude-home"
 mkdir -p "$sc_noclaude_home"
 out_noclaude="$(printf '{"cwd":"%s"}' "$sc_repo" | env -u CLAUDE_CONFIG_DIR -u CODEX_PLUGIN_ROOT -u PLUGIN_DATA HOME="$sc_noclaude_home" OWO_HOME="$sc_owo" PLUGIN_ROOT="$sc_plugin" bash "$checks_script" claude)"
 check "session-checks skips personal rules drift when ~/.claude does not exist" [ "$out_noclaude" = "{}" ]
+
+# ---------------------------------------------------------------------------
+# 8. owo-ui skill (pure agentskills.io frontmatter & Pillar 5 contract)
+# ---------------------------------------------------------------------------
+
+check "skills/owo-ui/SKILL.md uses pure agentskills.io frontmatter and covers owo ui, owo mcp, and Pillar 5" python3 - "$repo_root" <<'PY'
+import os
+import re
+import sys
+
+root = sys.argv[1]
+skill_path = os.path.join(root, "skills", "owo-ui", "SKILL.md")
+assert os.path.isfile(skill_path), f"missing {skill_path}"
+
+with open(skill_path, "r", encoding="utf-8") as fh:
+    text = fh.read()
+
+m = re.match(r"^---\n([\s\S]*?)\n---\n([\s\S]*)$", text)
+assert m, "missing valid YAML frontmatter"
+fm, body = m.group(1), m.group(2)
+
+fm_keys = {}
+for line in fm.splitlines():
+    if not line.strip():
+        continue
+    km = re.match(r"^([A-Za-z0-9_-]+):\s*(.+)$", line)
+    assert km, f"unexpected frontmatter line: {line!r}"
+    fm_keys[km.group(1)] = km.group(2).strip()
+
+assert set(fm_keys.keys()) == {"name", "description"}, f"non-standard frontmatter keys: {fm_keys.keys()}"
+assert fm_keys["name"] == "owo-ui", fm_keys
+assert len(fm_keys["description"]) > 20, fm_keys
+assert not re.search(r"/(?:owo-harness|claude|mattpocock-skills):", text), "must not contain Claude-only slash prefixes"
+
+for required in (
+    "owo config",
+    "owo mcp",
+    "owo ui <product>",
+    "owo-ui://",
+    "WKWebView",
+    "AF_UNIX",
+    "127.0.0.1",
+    "X-OwO-Token",
+    "Pillar 5",
+    "prompt-user",
+    "OwOUI.confirmApproval",
+    "mcp-policy.toml",
+    "allow_orchestrate",
+    "OwO Speak",
+    "system.factory_wipe",
+):
+    assert required in body, f"skills/owo-ui/SKILL.md missing required contract term: {required}"
+PY
 
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
