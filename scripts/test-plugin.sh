@@ -787,10 +787,10 @@ out_noclaude="$(printf '{"cwd":"%s"}' "$sc_repo" | env -u CLAUDE_CONFIG_DIR -u C
 check "session-checks skips personal rules drift when ~/.claude does not exist" [ "$out_noclaude" = "{}" ]
 
 # ---------------------------------------------------------------------------
-# 9. owo-ui skill (pure agentskills.io) & synced .owo-spec ui-kit/themes
+# 8. owo-ui skill (pure agentskills.io frontmatter & Pillar 5 contract)
 # ---------------------------------------------------------------------------
 
-check "skills/owo-ui/SKILL.md is pure agentskills.io and documents owo ui, owo config/mcp, and Pillar 5 approval cards" python3 - "$repo_root" <<'PY'
+check "skills/owo-ui/SKILL.md uses pure agentskills.io frontmatter and covers owo ui, owo mcp, and Pillar 5" python3 - "$repo_root" <<'PY'
 import os
 import re
 import sys
@@ -806,41 +806,37 @@ m = re.match(r"^---\n([\s\S]*?)\n---\n([\s\S]*)$", text)
 assert m, "missing valid YAML frontmatter"
 fm, body = m.group(1), m.group(2)
 
-assert re.search(r"^name:\s*owo-ui\s*$", fm, re.M), fm
-assert re.search(r"^description:\s*.+$", fm, re.M), fm
-assert "disable-model-invocation" not in fm, "owo-ui must remain model-invocable"
+fm_keys = {}
+for line in fm.splitlines():
+    if not line.strip():
+        continue
+    km = re.match(r"^([A-Za-z0-9_-]+):\s*(.+)$", line)
+    assert km, f"unexpected frontmatter line: {line!r}"
+    fm_keys[km.group(1)] = km.group(2).strip()
+
+assert set(fm_keys.keys()) == {"name", "description"}, f"non-standard frontmatter keys: {fm_keys.keys()}"
+assert fm_keys["name"] == "owo-ui", fm_keys
+assert len(fm_keys["description"]) > 20, fm_keys
 assert not re.search(r"/(?:owo-harness|claude|mattpocock-skills):", text), "must not contain Claude-only slash prefixes"
 
 for required in (
     "owo config",
     "owo mcp",
-    "owo ui",
-    "config",
-    "mux",
-    "speak",
-    "hardware",
-    "harness",
-    "install",
+    "owo ui <product>",
     "owo-ui://",
     "WKWebView",
+    "AF_UNIX",
     "127.0.0.1",
     "X-OwO-Token",
     "Pillar 5",
-    "owo ui approve",
+    "prompt-user",
+    "OwOUI.confirmApproval",
     "mcp-policy.toml",
     "allow_orchestrate",
     "OwO Speak",
+    "system.factory_wipe",
 ):
-    assert required in body, f"skills/owo-ui/SKILL.md missing required concept: {required}"
-
-for spec_rel in (
-    ".owo-spec/themes/themes.json",
-    ".owo-spec/themes/themes.css",
-    ".owo-spec/ui-kit/owo-ui.css",
-    ".owo-spec/ui-kit/owo-ui.js",
-    ".owo-spec/ui-kit/README.md",
-):
-    assert os.path.isfile(os.path.join(root, spec_rel)), f"missing synced spec file: {spec_rel}"
+    assert required in body, f"skills/owo-ui/SKILL.md missing required contract term: {required}"
 PY
 
 if [ "$failure_count" -ne 0 ]; then

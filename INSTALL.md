@@ -227,7 +227,7 @@ Macros: follow `$OWO_HOME/harness/tools/macros/README.md`. Binding the keys goes
 
 Artifact helper: nothing to build - the script ships in `$OWO_HOME/harness/tools/artifact/`, opens via `open` on macOS and `xdg-open` on Linux, and the `artifact` alias came with the aliases.
 
-Control panel & OwO UI: `cargo install --path "$OWO_HOME/harness/tools/control-panel"`. The human opens harness setup via the `control-panel` skill (spelled per your harness's Skill call fact in `$OWO_HOME/harnesses.md`). For OwO Line product configs, local WebViews (`owo ui <surface>`), and Pillar 5 Micro-Approval Cards (`owo ui approve`), agents use the shipped `owo-ui` skill (`skills/owo-ui/SKILL.md`).
+Control panel & OwO UI: `cargo install --path "$OWO_HOME/harness/tools/control-panel"`. The human opens harness setup via the `control-panel` skill (spelled per your harness's Skill call fact in `$OWO_HOME/harnesses.md`). For OwO Line product configs, local WebViews (`owo ui <product>`), and Pillar 5 `prompt-user` Micro-Approval Cards, agents use the shipped `owo-ui` skill (`skills/owo-ui/SKILL.md`).
 
 Check: a new shell has `artifact` and `caffeine`, `command -v owo-monitor` resolves, `bash "$OWO_HOME/harness/tools/statusline/test.sh"` ends with `all checks passed`, the statusline (if wired) shows in a new session and writes `$OWO_HOME/cache/usage.txt` once a session with plan limits has run, `bash "$OWO_HOME/harness/tools/artifact/test.sh"` ends with `all checks passed`, and `control-panel status` prints `"running":false`.
 
