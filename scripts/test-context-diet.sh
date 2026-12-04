@@ -65,12 +65,13 @@ check_agents_size() {
 }
 check "rules/AGENTS.md is <= 5000 bytes" check_agents_size
 
-# 2. All 20 Bucket 1 core rule IDs present as rule headers in rules/AGENTS.md
+# 2. All 21 Bucket 1 core rule IDs present as rule headers in rules/AGENTS.md
 bucket1_rules=(
     RULE-001 RULE-003 RULE-005 RULE-006 RULE-007
     RULE-009 RULE-011 RULE-012 RULE-024 RULE-025
     RULE-030 RULE-033 RULE-035 RULE-037 RULE-038
     RULE-041 RULE-042 RULE-044 RULE-048 RULE-050
+    RULE-052
 )
 for rule_id in "${bucket1_rules[@]}"; do
     check "rules/AGENTS.md contains core rule $rule_id" has_rule_header "$agents_md" "$rule_id"
@@ -100,6 +101,12 @@ check "rules/AGENTS.md defaults substantive output to artifacts and auto-opens w
 check "rules/AGENTS.md highlights the 4 test tiers and agent entry points" bash -c '
     grep -q "4 test tiers" "$1" && grep -q "Unit" "$1" && grep -q "Integration" "$1" && grep -q "Sim" "$1" && grep -q "Agent fuzzing" "$1" && grep -q "agent entry points" "$1"
 ' _ "$agents_md"
+check "rules/AGENTS.md requires RULE-052 splitting large/multi-part prompts into subagents to protect driver context" bash -c '
+    grep -qi "protect the driver.*context" "$1" &&
+    grep -qiE "split.*(large|multi-part)" "$1" &&
+    grep -qiE "(large|multi-part).*(prompt|ask).*subagent" "$1" &&
+    grep -qi "main chat" "$1"
+' _ "$agents_md"
 check "rules/AGENTS.md drops obsolete guides/extensions.md reference" bash -c '! grep -q "guides/extensions.md" "$1"' _ "$agents_md"
 
 # 4. Moved, hook-enforced, and retired rules are NOT active rule headers in rules/AGENTS.md
@@ -118,9 +125,12 @@ check "rules/AGENTS.md does not reference retired RULE-051" bash -c "! grep -q '
 
 # 5. Bucket 3 moved rule homes
 # 5a. guides/workflow.md
-for rule_id in RULE-004 RULE-010 RULE-013 RULE-018 RULE-034; do
+for rule_id in RULE-004 RULE-010 RULE-013 RULE-018 RULE-034 RULE-052; do
     check "guides/workflow.md defines $rule_id" has_rule_header "$workflow_md" "$rule_id"
 done
+check "guides/workflow.md documents RULE-052 driver context protection" bash -c '
+    [ -f "$1" ] && grep -qi "protect the driver.*context" "$1"
+' _ "$workflow_md"
 check "guides/workflow.md defines <scratchpad>" bash -c '[ -f "$1" ] && grep -qF "<scratchpad>" "$1"' _ "$workflow_md"
 
 # 5b. guides/audits.md
