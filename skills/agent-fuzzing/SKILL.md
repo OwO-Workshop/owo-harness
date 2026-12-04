@@ -5,9 +5,9 @@ description: "Agent fuzzing: a team of subagents tries to break a system, with a
 
 # Agent fuzzing
 
-**Agent fuzzing** is tier 4 under Test tiers in `$OWO_HOME/harness/guides/programming.md` (PROG-008). The doors it goes through are Agent entry points (PROG-010 to PROG-013) and Layout - seams in that file.
+**Agent fuzzing** is tier 4 under Test tiers in `guides/programming.md` (PROG-008; relative guide paths resolve from the plugin root or `$OWO_HOME/harness/` on a manual clone). The doors it goes through are Agent entry points (PROG-010 to PROG-013) and Layout - seams in that file.
 
-This audit only suggests (RULE-023): no code changes and nothing is filed until the human approves a suggested ticket (step 7).
+This audit only suggests (RULE-023 in `guides/audits.md`): no code changes and nothing is filed until the human approves a suggested ticket (step 7).
 
 Fuzz the repo the arguments name, or the current one. Scratch goes under `<scratchpad>/agent-fuzzing/`, one folder per agent.
 
@@ -66,7 +66,7 @@ Dispatch the hunters together, or in turn where the layout says so. Give each it
 - the target, the commit, the rung, and the door commands that ran in step 1
 - its dials and seed, each with its line from `DIALS.md`, and its role in the layout
 - its budget from the tier
-- the other agents, their worktrees and scratch folders (RULE-034)
+- the other agents, their worktrees and scratch folders (RULE-034 in `guides/workflow.md`)
 - the finding bar and the guardrails below
 - the report: one file per finding in its scratch folder, written once two reruns from its seed break again - what broke, the seed, the replay command, the output line, and the input
 
@@ -120,19 +120,19 @@ Done when every suggested ticket has a verdict: care, with a clean-cut fix, or d
 
 Report only the tickets the reviewers cared about. Merge them where they share a root cause - the same cause at the same `file:line`, not the same stack trace - and drop any an open issue already covers. Remove every worktree the run made.
 
-Add the report as a new tab in the project's audit artifact (RULE-046 in `$OWO_HOME/harness/rules/AGENTS.md`), in four parts:
+Add the report as a new tab in the project's audit artifact (RULE-046 in `guides/audits.md`), in four parts:
 
 1. **Headline:** seed, commit, tier, layout, and suggested tickets by rank.
 2. **Suggested tickets**, ranked: safety and leaks; then panics, hangs and lost data; then wrong answers and nondeterminism; then mismatches with docs or contract.
 3. **Not worth fixing, dropped and unresearched:** one line each, with the reviewer's reason, the drop reason or the replay.
 4. **Not checked:** the surfaces no hunter drew, and the missing doors from step 1.
 
-Log the run in `$OWO_HOME/audits/<project>.md` by Audits in `$OWO_HOME/harness/rules/AGENTS.md` (RULE-022). Its headline is the report's, followed by the whole `draw.json` line - the log is the only memory between runs. The entry names the run's tab.
+Log the run in `$OWO_HOME/audits/<project>.md` by `guides/audits.md` (RULE-022). Its headline is the report's, followed by the whole `draw.json` line - the log is the only memory between runs. The entry names the run's tab.
 
 Done when every finding from step 3 is in the report once, as a ticket, a merge, not worth fixing, a drop or unresearched, every missing door is under Not checked, no worktree is left, and the log entry is appended.
 
 ## 7. Act on a yes
 
-Wait for the human. File each suggested ticket they approve by RULE-006 in `$OWO_HOME/harness/rules/AGENTS.md`. Then delete `<scratchpad>/agent-fuzzing/` (RULE-044).
+Wait for the human. File each suggested ticket they approve by RULE-006 in `rules/AGENTS.md`. Then delete `<scratchpad>/agent-fuzzing/` (RULE-044).
 
 Done when every approved suggested ticket is filed, listed in the run's log entry, and only the log entry and the run's tab in the audit artifact are left.

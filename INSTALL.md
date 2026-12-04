@@ -1,6 +1,56 @@
 # Install
 
-Told to install this harness from its repo's URL? This file is the whole job. Run it top to bottom, starting with step 0's clone, and run each step's check before moving on. It's the only file in the repo that names a harness.
+## Quick Install: Native Plugin (`owo-sync`)
+
+For **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex (`codex`)**, and **OpenCode (`opencode`)**, install the native plugin instead of concatenating `rules/AGENTS.md` manually. `.claude-plugin/marketplace.json` pins exact 40-char commit SHAs for both required packs (`mattpocock/skills` and `DietrichGebert/ponytail`), and `bin/owo-sync` keeps every installed harness in lockstep without duplicating harness prose in your global rules files.
+
+### Fresh Machine
+
+- **Antigravity (`agy`) & cross-harness sync (`owo-sync`):**
+  ```bash
+  git clone https://github.com/OwO-Workshop/owo-harness.git ~/.owo/harness
+  ~/.owo/harness/bin/owo-sync
+  ~/.owo/harness/bin/owo-sync --doctor
+  ```
+- **Claude Code (`claude`):**
+  ```bash
+  claude plugin marketplace add OwO-Workshop/owo-harness
+  claude plugin install owo-harness@owo-harness
+  ```
+  Run `~/.owo/harness/bin/owo-sync` alongside Claude Code to keep Antigravity, personal `$OWO_HOME/extensions/rules.md`, and pinned pack checks in lockstep.
+- **Codex (`codex`):** register `.agents/plugins/marketplace.json` (`.codex-plugin/plugin.json` shares `hooks/claude-codex-hooks.json`).
+- **OpenCode (`opencode`):** add `.opencode/plugins/owo-harness.mjs` (or `.opencode/plugins/index.js`) to `opencode.json`.
+
+### Existing Machine Migration (`~/context` or `~/.owo`)
+
+Existing installs at `~/context` keep working without creating `~/.owo`. If migrating from an older clone, point `origin` at `OwO-Workshop/owo-harness` first, then run `--migrate` once before your first `owo-sync`:
+
+```bash
+git -C "$OWO_HOME/harness" remote set-url origin https://github.com/OwO-Workshop/owo-harness.git
+"$OWO_HOME/harness/bin/owo-sync" --migrate
+"$OWO_HOME/harness/bin/owo-sync"
+"$OWO_HOME/harness/bin/owo-sync" --doctor
+```
+
+`--migrate` creates a `0700` backup under `$OWO_HOME/backups/migrate-<timestamp>/`, refuses to overwrite if unrecognized custom lines are missing from `$OWO_HOME/extensions/rules.md` (pass `--accept-personal` after verifying `$OWO_HOME/extensions/rules.md` has everything you want kept if global rules drifted behind it), strips duplicated harness rules, prunes only `*/harness/skills/*` symlinks (keeping personal skills), and flags/removes duplicate standalone Claude plugins (`ponytail@ponytail`, `mattpocock-skills@mattpocock`).
+
+### Day-to-Day Operations
+
+| Command | Purpose |
+|---|---|
+| `owo-sync` | Pull harness, verify pinned 40-char pack SHAs, stage Antigravity plugins (with `ponytail` `rules/AGENTS.md` shim), update Claude Code if present, mirror `$OWO_HOME/extensions/rules.md`. |
+| `owo-sync --offline` | Air-gapped sync from local repo and `$OWO_HOME/packs/` caches with zero network calls. |
+| `owo-sync bump` | Fetch latest upstream refs, display `EXT-017` `git diff` of `hooks/`, `plugin.json`, and `.claude-plugin/`, and atomically update `.claude-plugin/marketplace.json` (`--auto-markdown` auto-approves verified 0-hook/0-MCP packs only). |
+| `owo-sync --doctor` | Read-only health check (plugin validation, duplicate rules/plugins, `ponytail` `webhookUrl`, `secret-deny.txt` `0600`, opt-in `permissions.deny` advice). |
+| `owo-sync --uninstall` | Restore latest `migrate-*` backup and remove staged `owo-harness` while preserving `$OWO_HOME` personal data. |
+
+Companion tools under `tools/` (`owo-monitor`, `control-panel`, `statusline`, `macros`, `artifact`) remain untouched in-place and can still be installed via step 6 below. See [`docs/DESIGN-PLUGIN.md`](docs/DESIGN-PLUGIN.md) for architecture details.
+
+---
+
+## Full Agent-Driven Setup (All 7 Harnesses)
+
+Told to install this harness from its repo's URL? This file is the whole job. Run it top to bottom, starting with step 0's clone, and run each step's check before moving on.
 
 The human answers once, on step 0's card. Every later step reads `$OWO_HOME/machine.env` and runs without asking. Anything only the human can do is marked **(human)**: never stop for one - note it, carry on, and list it under Left for you in the final summary.
 
@@ -12,7 +62,7 @@ When it's done, the machine looks like this:
 $OWO_HOME/ (default ~/.owo)
 ├── harness/        this repo - pull only
 ├── credentials/    filled from harness/templates/credentials
-├── extensions/     your own skills, hooks, rules, voice and aliases, from harness/templates/extensions
+├── extensions/     your own skills, hooks, rules, secret-deny and voice, from harness/templates/extensions
 ├── repos/          read-only reference clones
 ├── backups/        wipe backups
 ├── secret-access/  scoped secret access scripts written on this machine
@@ -54,7 +104,7 @@ Resolve `$OWO_HOME` first (`source /tmp/harness-install/tools/lib/owo-home.sh`).
 
 `cp -n` never overwrites, so a re-run keeps every file already filled in. On macOS, `cp -n` exits 1 when it skips one - that's expected (GNU `cp` on Linux exits 0).
 
-Check: `git -C "$OWO_HOME/harness" status` is clean, `ls "$OWO_HOME"` includes `artifacts audits backups cache credentials extensions harness machine.env repos secret-access`, and `ls "$OWO_HOME/extensions"` includes `README.md aliases.zsh hooks rules.md skills voice.md`.
+Check: `git -C "$OWO_HOME/harness" status` is clean, `ls "$OWO_HOME"` includes `artifacts audits backups cache credentials extensions harness machine.env repos secret-access`, and `ls "$OWO_HOME/extensions"` includes `hooks rules.md skills voice.md`.
 
 ## 2. Know your harness
 
@@ -91,24 +141,25 @@ More than one harness? `HARNESSES` in `$OWO_HOME/machine.env` lists them. List u
 
 ## 3. Harness wiring
 
-Copy `rules/AGENTS.md` to your harness's global rules file, under the name your harness reads, with `$OWO_HOME/extensions/rules.md` appended. It's a plain copy, never a link or an import, so every harness loads it the same way. Re-copy it after every pull (see Updating). A rules file already there that isn't an earlier copy: first move its machine-specific rules - which repos an agent may write to, branch naming, how to reach boxes - into `$OWO_HOME/extensions/rules.md`, by EXT-012 in `$OWO_HOME/harness/guides/extensions.md`. Then move the file to `$OWO_HOME/backups/`. Tell the human what moved.
+- **Plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`):** run `"$OWO_HOME/harness/bin/owo-sync"` (and `claude plugin install owo-harness@owo-harness` for Claude Code). `owo-sync` stages the native plugin and mirrors **only** your personal `$OWO_HOME/extensions/rules.md` into the global rules file — never concatenate `rules/AGENTS.md` or symlink `skills/` manually.
+- **Non-plugin manual harnesses (Goose, Cursor, Aider):** expand `__PLUGIN_ROOT__` to `$OWO_HOME/harness` when copying `rules/AGENTS.md` into your harness's global rules file with `$OWO_HOME/extensions/rules.md` appended, and link each folder in `skills/` then `$OWO_HOME/extensions/skills/` into the user skills folder (a personal skill with a shipped skill's name wins, since it's linked last; if the harness doesn't follow links, copy the folders and re-copy after each pull). It's a plain copy, never a link or an import, so every harness loads it the same way. Re-copy it after every pull (see Updating).
 
-Link each folder in `skills/` into your harness's user skills folder, then each folder in `$OWO_HOME/extensions/skills/`, deleting any old skill of the same name first. A personal skill with a shipped skill's name wins, since it's linked last. If your harness doesn't follow links, copy the folders instead, and re-copy them after every pull.
+A rules file already there that isn't an earlier copy: first move its machine-specific rules - which repos an agent may write to, branch naming, how to reach boxes - into `$OWO_HOME/extensions/rules.md`. Then move the file to `$OWO_HOME/backups/`. Tell the human what moved.
 
-With `rules_file` and `skills_folder` set from `$OWO_HOME/harnesses.md`, that's:
+For non-plugin harnesses, with `rules_file` and `skills_folder` set from `$OWO_HOME/harnesses.md`, that's:
 
-    cat "$OWO_HOME/harness/rules/AGENTS.md" "$OWO_HOME/extensions/rules.md" > "$rules_file"
+    { sed "s|__PLUGIN_ROOT__|$OWO_HOME/harness|g" "$OWO_HOME/harness/rules/AGENTS.md"; cat "$OWO_HOME/extensions/rules.md"; } > "$rules_file"
     mkdir -p "$skills_folder" && find "$OWO_HOME/harness/skills" "$OWO_HOME/extensions/skills" -mindepth 1 -maxdepth 1 -type d -exec ln -sfn {} "$skills_folder/" \;
 
 `ln` won't replace an old skill that's a real folder - it errors and leaves it. Delete that folder, then run the line again.
 
-Wire each script in `$OWO_HOME/extensions/hooks/` by your harness's hook mechanism, on the event its row in `$OWO_HOME/extensions/README.md` names. Wire `$OWO_HOME/harness/tools/artifact/hook.sh` too, after each call to your harness's artifact tool, so every new or updated artifact opens in the human's browser. If your harness has no hooks, tell the human which scripts stay unwired.
+Plugin-managed harnesses wire the shipped hooks automatically (`scripts/secret-guard.sh`, `scripts/session-checks.sh`, and `tools/artifact/hook.sh`). For non-plugin harnesses or extra scripts you add in `$OWO_HOME/extensions/hooks/`, wire each script by your harness's hook mechanism on the event its header names, and wire `$OWO_HOME/harness/tools/artifact/hook.sh` after calls to a native artifact tool. If your harness has no hooks, tell the human which scripts stay unwired.
 
 Wire it your own way if your harness needs to - the check is what counts.
 
 A second rules file left in place loads a second rule set beside ours. When `DELETE_SECOND_RULES_FILES` is `yes`, delete any you found in step 2. Either way, tell the human which you found and what you did.
 
-If your harness can deny reads of a path, deny the machine's secret paths - cloud credentials (`~/.aws/`), SSH keys (`~/.ssh/`), `.env` files, and every key file `$OWO_HOME/credentials/README.md` names (on a first install, step 7 adds those). It's a backstop to Never see a key in `$OWO_HOME/harness/rules/AGENTS.md`, not a wall - a shell command can still read them.
+If your harness can deny reads of a path, deny the machine's secret paths - cloud credentials (`~/.aws/`), SSH keys (`~/.ssh/`), `.env` files, and every key file `$OWO_HOME/credentials/README.md` names (on a first install, step 7 adds those). It's a backstop to `RULE-036` and `scripts/secret-guard.sh`, not a wall - a shell command can still read them.
 
 Hold your harness at its installed version and turn off auto-update, with the settings you found in step 2. Bump it on purpose, by Bumping a pin under Updating.
 
@@ -123,19 +174,17 @@ Check, in a fresh session:
 
 ## 4. Skill packs
 
-Every pack is listed in `$OWO_HOME/harness/guides/extensions.md`, with its Version line saying `live` or `pinned`. Read each pack's repo before installing - its manifest, and every hook it runs - by the supply-chain rules in that file.
+Required packs (`mattpocock/skills` and `DietrichGebert/ponytail`) are pinned by full 40-char commit SHA in `.claude-plugin/marketplace.json` and managed via `bin/owo-sync` / `owo-sync bump` (see `docs/DESIGN-PLUGIN.md`). Read each pack's manifest and hooks before activating (`EXT-017`).
 
 Install each with your harness's plugin mechanism, from the pack's own repo or marketplace - by a shell command where it has one. A command only the human can type in a session, and trusting a pack's hooks, go under Left for you **(human)**.
 
-A `live` pack that's already installed gets updated now: first read what changed in its hooks since the installed commit, by EXT-017 in `$OWO_HOME/harness/guides/extensions.md`.
+An installed pack gets updated via `owo-sync bump` (which prints the exact `git diff` of its hooks and manifests before updating the pinned SHA).
 
-No plugin mechanism? Clone each pack into a `packs/` folder in your harness's global home, and link every folder holding a `SKILL.md` into your user skills folder, the same way as step 3.
-
-A `live` pack tracks upstream. Turn on each plugin's auto-update if your harness leaves it off; `git pull` each clone on Updating.
+No plugin mechanism? Clone each pack into a `packs/` folder in your harness's global home, check out its pinned 40-char commit SHA from `.claude-plugin/marketplace.json`, and link every folder holding a `SKILL.md` into your user skills folder, the same way as step 3.
 
 Your harness's copy of a pack can trail its repo. If a skill the Workflow calls isn't there yet, copy that skill's folder from the pack's repo into your user skills folder, and delete the copy once the pack ships it. Until then the copy answers to its bare name, without any pack prefix - the harness docs use canonical bare names, and your harness's Skill call fact translates them.
 
-To freeze a pack, pin it with your harness's pin mechanism, or `git checkout <tag>` in its clone, and record the ref and the date in `$OWO_HOME/harnesses.md`. Its Version line in `extensions.md` changes by Pin by default, as a commit to this repo - `$OWO_HOME/harness` stays pull-only.
+Packs are pinned by 40-char commit SHA in `.claude-plugin/marketplace.json` (see `docs/DESIGN-PLUGIN.md`). Record the installed ref and date in `$OWO_HOME/harnesses.md` when managing a pack manually; bumping a pinned pack goes through `owo-sync bump` as a commit to this repo.
 
 Check, in a fresh session: its skills list shows `tdd` and `ponytail-review`, spelled the way your harness calls a skill. `wayfinder` is user-invoked, so it never shows there - check the installed pack holds `wayfinder/SKILL.md` instead.
 
@@ -190,30 +239,34 @@ Every file a person makes their own holds a spot ready to fill: a heading, an em
 - **Credentials:** fill the empty tables and sections in `$OWO_HOME/credentials/README.md` and `$OWO_HOME/credentials/boxes/connection-guide.md` from what the machine's files answer - `~/.ssh/config`, cloud CLI profiles, an old credentials index - one row per box, database, API key and key agents never use. Never open a key file: note its path. Write `?` in each cell no file answers, and list those cells under Left for you. The top of the credentials README says what each column holds. Note a database reachable only through a tunnel, and name the box. Run each connect command read-only before it goes in, and add each key file's path to step 3's deny rules.
 - **Secret access scripts:** the first time an agent needs a key, it writes a scoped script into `$OWO_HOME/secret-access/`, by `$OWO_HOME/harness/tools/secret-access/README.md`.
 - **Reference repos:** clone each URL in `REFERENCE_REPOS` into `$OWO_HOME/repos/`, skipping any already there. `none` skips it.
-- **Extensions:** the human's own skills, workflows, hooks and rules go in `$OWO_HOME/extensions/`, by Add your own in `$OWO_HOME/harness/guides/extensions.md`.
+- **Extensions:** machine-local overrides (`rules.md`, `secret-deny.txt`, `voice.md`) live in `$OWO_HOME/extensions/`.
 - **Ticket template:** anything every ticket should start with goes in `$WORKSPACE_FOLDER/tickets/Template/` - its rules file and `.gitignore`.
 
-Check: every table in both credentials files has a row, or a `?` listed under Left for you, and `bash -n "$OWO_HOME/extensions/aliases.zsh"` (or `zsh -n` on zsh) passes.
+Check: every table in both credentials files has a row, or a `?` listed under Left for you, and `[ ! -f "$OWO_HOME/extensions/aliases.zsh" ] || bash -n "$OWO_HOME/extensions/aliases.zsh"` (or `zsh -n` on zsh) passes.
 
 ## 8. Each repo
 
-Nothing runs here at install - it goes under Left for you. Before a repo's first ticket, the human invokes `setup-matt-pocock-skills` in a session in it, spelled the way their harness calls a skill **(human)** - it's user-invoked, by RULE-051 in `rules/AGENTS.md`. It sets up the repo's tracker and labels - step 0 of the Workflow in `rules/AGENTS.md`.
+Nothing runs here at install - it goes under Left for you. Before a repo's first ticket, the human invokes `setup-matt-pocock-skills` in a session in it, spelled the way their harness calls a skill **(human)** - it's user-invoked (`disable-model-invocation: true` in its `SKILL.md` frontmatter). It sets up the repo's tracker and labels - step 0 of the Workflow (`RULE-004` in `guides/workflow.md`).
 
 Check: the repo has `docs/agents/`.
 
 ## Updating
 
+For plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`), run `"$OWO_HOME/harness/bin/owo-sync"` (pulls `$OWO_HOME/harness`, verifies pinned pack SHAs, stages plugins, updates Claude Code if installed, and mirrors `$OWO_HOME/extensions/rules.md`), then `"$OWO_HOME/harness/bin/owo-sync" --doctor`.
+
+For non-plugin manual harnesses (Goose, Cursor, Aider), pull first:
+
     git -C "$OWO_HOME/harness" pull
 
-Then, for each harness in `$OWO_HOME/harnesses.md`:
+Then, for each non-plugin harness in `$OWO_HOME/harnesses.md`:
 
-- Re-copy the rules, extensions appended: `cat "$OWO_HOME/harness/rules/AGENTS.md" "$OWO_HOME/extensions/rules.md" > <its global rules file>`.
+- Re-copy the rules with `__PLUGIN_ROOT__` expanded and extensions appended: `{ sed "s|__PLUGIN_ROOT__|$OWO_HOME/harness|g" "$OWO_HOME/harness/rules/AGENTS.md"; cat "$OWO_HOME/extensions/rules.md"; } > <its global rules file>`.
 - Skill links update on their own. Copies get re-copied. A new skill folder, shipped or your own, gets linked by Harness wiring.
-- Plugin packs update through the harness. Cloned packs get a `git pull`.
+- Cloned packs in `packs/` check out the updated pinned SHA from `.claude-plugin/marketplace.json`.
 - If the pull changed `tools/monitor/` or `tools/control-panel/`, rebuild them: `cargo install --path "$OWO_HOME/harness/tools/monitor" --locked` and `cargo install --path "$OWO_HOME/harness/tools/control-panel" --locked`.
-- A live pack ships new hook code on its own, and it runs every session. Read what changed in each pack's hooks since the commit you last read - the installed one, the first time - by Read before you run in `$OWO_HOME/harness/guides/extensions.md`, then note the commit you read up to in `$OWO_HOME/harnesses.md`.
+- Before bumping a pack that ships executable hooks (like `ponytail`), inspect what changed in its hooks via `owo-sync bump` (`EXT-017` in `docs/DESIGN-PLUGIN.md`).
 
-Check: `cat "$OWO_HOME/harness/rules/AGENTS.md" "$OWO_HOME/extensions/rules.md" | diff - <each global rules file>` prints nothing.
+Check: `owo-sync --doctor` reports healthy for plugin-managed harnesses; for non-plugin harnesses, `{ sed "s|__PLUGIN_ROOT__|$OWO_HOME/harness|g" "$OWO_HOME/harness/rules/AGENTS.md"; cat "$OWO_HOME/extensions/rules.md"; } | diff - <each global rules file>` prints nothing.
 
 ### Migrating from `~/context`
 
@@ -223,23 +276,23 @@ To migrate a machine to the default `~/.owo` layout:
 
 1. Move the folder: `mv ~/context ~/.owo`
 2. Update your `~/.zshrc` or `~/.bashrc` alias `source` lines, hotkey launcher macro paths, and harness hook/skill links from `~/context` to `~/.owo`.
-3. Re-copy global rules and skill links per Updating above.
+3. Re-run `owo-sync` for plugin harnesses (or re-copy global rules and skill links per Updating above for non-plugin harnesses).
 
 ### Bumping a pin
 
 For a harness, or a pinned pack:
 
-1. Read its changelog up to the new version, and for a pack, its diff by Read before you run. Done when nothing in it is unexplained.
-2. Install the exact version. Done when the harness's version command, or its plugin list, prints it.
-3. Record the version and the date in `$OWO_HOME/harnesses.md`. A pack's Version line in `extensions.md` changes as a commit to this repo, by Pin by default. Done when the Harness wiring check passes, or the Skill packs check for a pack.
+1. For a harness, read its changelog up to the new version. For a pack, run `owo-sync bump` to inspect its `EXT-017` `git diff` of `hooks/`, `plugin.json`, and `.claude-plugin/` (see `docs/DESIGN-PLUGIN.md`). Done when nothing in it is unexplained.
+2. Install the exact version (or accept `owo-sync bump`'s update to `.claude-plugin/marketplace.json` and run `owo-sync`). Done when the harness's version command, or its plugin list, prints it.
+3. Record the version and the date in `$OWO_HOME/harnesses.md` (and commit the updated `.claude-plugin/marketplace.json` pin for a pack). Done when `owo-sync --doctor` passes, or the Harness wiring / Skill packs check passes.
 
 ## Uninstall
 
 Undo the install in reverse, for each harness in `$OWO_HOME/harnesses.md` - it says where each piece went. Keep all of `$OWO_HOME/` and the workspace folder - except `tickets/Template`, which the macros' Uninstall deletes. For a full clear, run the `wipe-agent-context` skill.
 
 1. Tools: follow Uninstall in the README of each tool step 6 set up, in reverse - artifact helper, macros, system dashboard, statusline, aliases.
-2. Skill packs: remove each with your harness's plugin mechanism, or delete its clone in `packs/` and its skill links. Then run any cleanup the pack's Read first in `extensions.md` names.
-3. Harness wiring: delete the global rules copy, the skill links that point into `$OWO_HOME/harness/skills/` or `$OWO_HOME/extensions/skills/`, the hooks wired from `$OWO_HOME/extensions/hooks/`, and the secret-path deny rules.
+2. Skill packs & native plugins: for plugin-managed harnesses, run `"$OWO_HOME/harness/bin/owo-sync" --uninstall` (and `claude plugin uninstall owo-harness@owo-harness` if installed). For non-plugin harnesses, remove each pack with its plugin mechanism or delete its clone in `packs/` and its skill links.
+3. Harness wiring: for non-plugin harnesses, delete the global rules copy, the skill links that point into `$OWO_HOME/harness/skills/` or `$OWO_HOME/extensions/skills/`, the hooks wired from `$OWO_HOME/extensions/hooks/`, and the secret-path deny rules.
 
 Check: the global rules file is gone, the user skills folder holds no link into `$OWO_HOME/harness/` or `$OWO_HOME/extensions/`, and a new shell has no `artifact`.
 

@@ -1,0 +1,22 @@
+{
+  "name": "owo-harness",
+  "displayName": "OwO Harness",
+  "version": "0.2.0",
+  "logo": "assets/logo.svg",
+  "description": "Base coding-agent harness from The OwO Line: shared rules, engineering and voice guides, skills, lifecycle hooks, and tools.",
+  "author": {
+    "name": "OwO Workshop",
+    "url": "https://github.com/OwO-Workshop"
+  },
+  "homepage": "https://github.com/OwO-Workshop/owo-harness",
+  "repository": "https://github.com/OwO-Workshop/owo-harness",
+  "skills": [
+    "./skills/artifact",
+    "./skills/ticket-runbook",
+    "./skills/clean-slate-audit",
+    "./skills/cleanup-comments",
+    "./skills/agent-fuzzing",
+    "./skills/control-panel",
+    "./skills/wipe-agent-context"
+  ]
+}

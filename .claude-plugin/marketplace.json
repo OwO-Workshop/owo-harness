@@ -1,0 +1,39 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "owo-harness",
+  "description": "OwO Harness plugin marketplace with pinned companion skill packs.",
+  "owner": {
+    "name": "OwO Workshop",
+    "url": "https://github.com/OwO-Workshop"
+  },
+  "plugins": [
+    {
+      "name": "owo-harness",
+      "description": "Base coding-agent harness from The OwO Line: shared rules, engineering and voice guides, skills, lifecycle hooks, and tools.",
+      "source": "./",
+      "category": "productivity"
+    },
+    {
+      "name": "mattpocock-skills",
+      "description": "Matt Pocock's engineering and productivity skill pack pinned to a verified commit.",
+      "source": {
+        "source": "github",
+        "repo": "mattpocock/skills",
+        "ref": "main",
+        "sha": "58af1d77d729302e277e034758973e42561a63f8"
+      },
+      "category": "productivity"
+    },
+    {
+      "name": "ponytail",
+      "description": "Lazy senior dev mode skill pack pinned to a verified commit.",
+      "source": {
+        "source": "github",
+        "repo": "DietrichGebert/ponytail",
+        "ref": "main",
+        "sha": "ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10"
+      },
+      "category": "productivity"
+    }
+  ]
+}

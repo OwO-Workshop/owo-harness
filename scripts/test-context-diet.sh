@@ -1,0 +1,218 @@
+#!/bin/bash
+set -euo pipefail
+# Verification tests for HARN-06a: Context Diet & On-Demand Rule Homes.
+# Run from anywhere: bash scripts/test-context-diet.sh
+
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+repo_root="$(cd "$script_dir/.." && pwd)"
+
+failure_count=0
+
+check() {
+    local description="$1"
+    shift
+    if "$@"; then
+        echo "ok    $description"
+    else
+        echo "FAIL  $description"
+        failure_count=$((failure_count + 1))
+    fi
+}
+
+has_rule_header() {
+    local file="$1"
+    local rule_id="$2"
+    [ -f "$file" ] && grep -qE "^\*\*${rule_id} - " "$file"
+}
+
+lacks_rule_header() {
+    local file="$1"
+    local rule_id="$2"
+    [ -f "$file" ] && ! grep -qE "^\*\*${rule_id} - " "$file"
+}
+
+agents_md="$repo_root/rules/AGENTS.md"
+workflow_md="$repo_root/guides/workflow.md"
+audits_md="$repo_root/guides/audits.md"
+programming_md="$repo_root/guides/programming.md"
+voice_md="$repo_root/guides/voice.md"
+design_doc="$repo_root/docs/DESIGN-PLUGIN.md"
+extensions_md="$repo_root/guides/extensions.md"
+suggested_dir="$repo_root/extensions/suggested"
+logo_svg="$repo_root/assets/logo.svg"
+plugin_json="$repo_root/plugin.json"
+install_md="$repo_root/INSTALL.md"
+tools_readme="$repo_root/tools/README.md"
+macros_readme="$repo_root/tools/macros/README.md"
+artifact_readme="$repo_root/tools/artifact/README.md"
+artifact_skill="$repo_root/skills/artifact/SKILL.md"
+ticket_runbook="$repo_root/skills/ticket-runbook/SKILL.md"
+clean_slate_audit="$repo_root/skills/clean-slate-audit/SKILL.md"
+agent_fuzzing="$repo_root/skills/agent-fuzzing/SKILL.md"
+control_panel="$repo_root/skills/control-panel/SKILL.md"
+
+# 1. Context diet ceiling on rules/AGENTS.md (strictly <= 5000 bytes)
+check_agents_size() {
+    [ -f "$agents_md" ] || return 1
+    local byte_count
+    byte_count="$(wc -c < "$agents_md" | tr -d '[:space:]')"
+    if [ "$byte_count" -le 5000 ]; then
+        return 0
+    else
+        echo "      rules/AGENTS.md is ${byte_count} bytes (ceiling: 5000)" >&2
+        return 1
+    fi
+}
+check "rules/AGENTS.md is <= 5000 bytes" check_agents_size
+
+# 2. All 20 Bucket 1 core rule IDs present as rule headers in rules/AGENTS.md
+bucket1_rules=(
+    RULE-001 RULE-003 RULE-005 RULE-006 RULE-007
+    RULE-009 RULE-011 RULE-012 RULE-024 RULE-025
+    RULE-030 RULE-033 RULE-035 RULE-037 RULE-038
+    RULE-041 RULE-042 RULE-044 RULE-048 RULE-050
+)
+for rule_id in "${bucket1_rules[@]}"; do
+    check "rules/AGENTS.md contains core rule $rule_id" has_rule_header "$agents_md" "$rule_id"
+done
+
+# 3. No hardcoded $OWO_HOME/harness/ paths in rules/AGENTS.md; uses __PLUGIN_ROOT__/ for packaged guides
+check "rules/AGENTS.md has zero \$OWO_HOME/harness/ references" bash -c "! grep -qF '\$OWO_HOME/harness/' \"$agents_md\""
+for guide in programming.md voice.md workflow.md audits.md; do
+    check "rules/AGENTS.md references __PLUGIN_ROOT__/guides/$guide" grep -qF "__PLUGIN_ROOT__/guides/$guide" "$agents_md"
+done
+check "rules/AGENTS.md keeps \$OWO_HOME/ machine-local paths" grep -qF '$OWO_HOME/credentials/' "$agents_md"
+check "rules/AGENTS.md notes zero-token hooks for RULE-036, RULE-039, RULE-021, RULE-047" bash -c '
+    grep -q "RULE-036" "$1" && grep -q "RULE-039" "$1" && grep -q "RULE-021" "$1" && grep -q "RULE-047" "$1"
+' _ "$agents_md"
+check "rules/AGENTS.md keeps RULE-036 secret-access scoped script reference" bash -c '
+    grep -qF "\$OWO_HOME/secret-access/" "$1" && grep -qF "__PLUGIN_ROOT__/tools/secret-access/README.md" "$1"
+' _ "$agents_md"
+check "rules/AGENTS.md keeps RULE-039 pull-first command beside \$OWO_HOME/repos/" bash -c '
+    grep -qF "\$OWO_HOME/repos/" "$1" && grep -qF "pull -q --ff-only" "$1"
+' _ "$agents_md"
+check "rules/AGENTS.md clarifies RULE-047 native auto-open vs standalone HTML artifact skill" bash -c '
+    grep -q "native artifact auto-open" "$1" && grep -q "standalone HTML" "$1" && grep -q "artifact skill" "$1"
+' _ "$agents_md"
+check "rules/AGENTS.md highlights the 4 test tiers and agent entry points" bash -c '
+    grep -q "4 test tiers" "$1" && grep -q "Unit" "$1" && grep -q "Integration" "$1" && grep -q "Sim" "$1" && grep -q "Agent fuzzing" "$1" && grep -q "agent entry points" "$1"
+' _ "$agents_md"
+check "rules/AGENTS.md drops obsolete guides/extensions.md reference" bash -c '! grep -q "guides/extensions.md" "$1"' _ "$agents_md"
+
+# 4. Moved, hook-enforced, and retired rules are NOT active rule headers in rules/AGENTS.md
+non_core_rules=(
+    RULE-002 RULE-004 RULE-010 RULE-013 RULE-018
+    RULE-020 RULE-021 RULE-022 RULE-023 RULE-027
+    RULE-028 RULE-029 RULE-034 RULE-036 RULE-039
+    RULE-043 RULE-045 RULE-046 RULE-047 RULE-049
+    RULE-051
+)
+for rule_id in "${non_core_rules[@]}"; do
+    check "rules/AGENTS.md does not define active rule header $rule_id" lacks_rule_header "$agents_md" "$rule_id"
+done
+check "rules/AGENTS.md does not reference retired RULE-002" bash -c "! grep -q 'RULE-002' \"$agents_md\""
+check "rules/AGENTS.md does not reference retired RULE-051" bash -c "! grep -q 'RULE-051' \"$agents_md\""
+
+# 5. Bucket 3 moved rule homes
+# 5a. guides/workflow.md
+for rule_id in RULE-004 RULE-010 RULE-013 RULE-018 RULE-034; do
+    check "guides/workflow.md defines $rule_id" has_rule_header "$workflow_md" "$rule_id"
+done
+check "guides/workflow.md defines <scratchpad>" bash -c '[ -f "$1" ] && grep -qF "<scratchpad>" "$1"' _ "$workflow_md"
+
+# 5b. guides/audits.md
+for rule_id in RULE-020 RULE-022 RULE-023 RULE-046; do
+    check "guides/audits.md defines $rule_id" has_rule_header "$audits_md" "$rule_id"
+done
+check "guides/audits.md notes RULE-021 is enforced by driver-only SessionStart hook" bash -c '
+    [ -f "$1" ] && grep -q "RULE-021" "$1" && grep -qi "SessionStart" "$1" && grep -qi "driver" "$1"
+' _ "$audits_md"
+check "guides/audits.md documents disable-model-invocation fallback for improve-codebase-architecture" bash -c '
+    [ -f "$1" ] && grep -q "disable-model-invocation: true" "$1" && grep -q "improve-codebase-architecture" "$1" && grep -q "SKILL.md" "$1"
+' _ "$audits_md"
+
+# 5c. guides/programming.md
+for rule_id in RULE-027 RULE-028 RULE-029; do
+    check "guides/programming.md defines $rule_id" has_rule_header "$programming_md" "$rule_id"
+done
+
+# 5d. guides/voice.md
+check "guides/voice.md defines RULE-043" has_rule_header "$voice_md" "RULE-043"
+check "guides/voice.md cites rules/AGENTS.md (RULE-001)" bash -c '
+    grep -q "rules/AGENTS.md.*RULE-001" "$1" && ! grep -q "see Rule IDs in" "$1"
+' _ "$voice_md"
+
+# 5e. skills/artifact/SKILL.md
+check_artifact_frontmatter() {
+    [ -f "$artifact_skill" ] || return 1
+    local first_line
+    first_line="$(head -n 1 "$artifact_skill")"
+    [ "$first_line" = "---" ] || return 1
+    local frontmatter
+    frontmatter="$(awk 'NR==1{next} /^---$/{exit} {print}' "$artifact_skill")"
+    printf '%s\n' "$frontmatter" | grep -qE '^name:[[:space:]]*artifact[[:space:]]*$' || return 1
+    printf '%s\n' "$frontmatter" | grep -qE '^description:[[:space:]]*.+' || return 1
+}
+check "skills/artifact/SKILL.md has valid agentskills.io YAML frontmatter" check_artifact_frontmatter
+for rule_id in RULE-045 RULE-047 RULE-049; do
+    check "skills/artifact/SKILL.md defines $rule_id" has_rule_header "$artifact_skill" "$rule_id"
+done
+
+# 6. Obsolete extensions bloat removed; retired IDs & logo verified
+check "guides/extensions.md is removed (replaced by marketplace.json + owo-sync)" [ ! -e "$extensions_md" ]
+check "extensions/suggested/ is removed" [ ! -e "$suggested_dir" ]
+check "docs/DESIGN-PLUGIN.md documents RULE-002 as retired" bash -c '
+    grep -q "RULE-002" "$1" && grep -qi "retired" "$1"
+' _ "$design_doc"
+check "docs/DESIGN-PLUGIN.md documents RULE-051 as retired in favor of disable-model-invocation" bash -c '
+    grep -q "RULE-051" "$1" && grep -q "disable-model-invocation: true" "$1"
+' _ "$design_doc"
+check "assets/logo.svg exists and plugin.json declares it" bash -c '
+    [ -f "$1" ] && grep -q "\"logo\": \"assets/logo.svg\"" "$2"
+' _ "$logo_svg" "$plugin_json"
+
+# 7. Skill cross-references updated to new guide homes
+check "skills/ticket-runbook/SKILL.md points RULE-013 and <scratchpad> to guides/workflow.md" bash -c '
+    grep -q "guides/workflow.md" "$1" &&
+    ! grep -qE "RULE-013 in .*AGENTS\.md" "$1" &&
+    ! grep -qE "<scratchpad>: see .*AGENTS\.md" "$1"
+' _ "$ticket_runbook"
+check "skills/clean-slate-audit/SKILL.md points RULE-018 to guides/workflow.md and audit rules to guides/audits.md" bash -c '
+    grep -q "guides/workflow.md" "$1" &&
+    grep -q "guides/audits.md" "$1" &&
+    ! grep -qE "RULE-018 .*AGENTS\.md" "$1"
+' _ "$clean_slate_audit"
+check "skills/agent-fuzzing/SKILL.md points audit rules to guides/audits.md" bash -c '
+    grep -q "guides/audits.md" "$1" &&
+    ! grep -qE "RULE-046 in .*AGENTS\.md" "$1" &&
+    ! grep -qE "Audits in .*AGENTS\.md" "$1"
+' _ "$agent_fuzzing"
+check "skills/control-panel/SKILL.md drops retired RULE-002 and RULE-051 references" bash -c '
+    ! grep -q "RULE-002" "$1" && ! grep -q "RULE-051" "$1"
+' _ "$control_panel"
+
+# 8. Docs and companion READMEs stay aligned with plugin architecture and retired rule IDs
+check "INSTALL.md drops retired RULE-051, deleted extensions.md refs, and stale harness claim" bash -c '
+    ! grep -q "RULE-051" "$1" &&
+    ! grep -q "extensions\.md" "$1" &&
+    ! grep -q "only file in the repo that names a harness" "$1"
+' _ "$install_md"
+check "tools/README.md drops retired RULE-002 reference" bash -c '! grep -q "RULE-002" "$1"' _ "$tools_readme"
+check "tools/macros/README.md drops retired RULE-002 and RULE-051 references" bash -c '
+    ! grep -q "RULE-002" "$1" && ! grep -q "RULE-051" "$1"
+' _ "$macros_readme"
+check "tools/artifact/README.md points RULE-045 to skills/artifact/SKILL.md" bash -c '
+    grep -q "skills/artifact/SKILL.md" "$1" && ! grep -q "RULE-045 in .*AGENTS\.md" "$1"
+' _ "$artifact_readme"
+check "docs/DESIGN-PLUGIN.md removes deleted guides/extensions.md from tree and fixes secret-guard.sh args" bash -c '
+    ! grep -q "└── extensions.md" "$1" && ! grep -q -- "--format claude" "$1"
+' _ "$design_doc"
+
+echo ""
+if [ "$failure_count" -eq 0 ]; then
+    echo "all checks passed"
+    exit 0
+else
+    echo "$failure_count check(s) failed" >&2
+    exit 1
+fi

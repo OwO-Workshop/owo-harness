@@ -2,11 +2,15 @@
 
 How anything written as me should sound: code comments, docs, PR bodies, tickets, Slack and email.
 
-Rule IDs: see Rule IDs in `$OWO_HOME/harness/rules/AGENTS.md`.
+Rule IDs: see `rules/AGENTS.md` (`RULE-001`).
 
-Which comments and docstrings to write lives in `$OWO_HOME/harness/skills/cleanup-comments/SKILL.md`: the Keep list in step 1, and step 3.
+Which comments and docstrings to write lives in `skills/cleanup-comments/SKILL.md`: the Keep list in step 1, and step 3.
 
-These defaults establish a direct, plain-English baseline until you override them in extensions/voice.md.
+**RULE-043 - Written as me**
+
+Anything written as me: my voice, per this guide (overridden by `$OWO_HOME/extensions/voice.md` when present), formatted for the medium.
+
+These defaults establish a direct, plain-English baseline until you override them in `$OWO_HOME/extensions/voice.md`.
 
 **VOICE-001 - Your samples win**
 

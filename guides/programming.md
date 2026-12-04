@@ -1,10 +1,24 @@
 # Programming guide
 
-The patterns behind the Code rules in `$OWO_HOME/harness/rules/AGENTS.md`, which also explains Rule IDs.
+The patterns behind the Code rules in `rules/AGENTS.md`, which also explains Rule IDs.
 
 **PROG-096 - Existing code sets the style**
 
 This guide is written for greenfield projects. Examples are Rust; on another stack, use that language's nearest equivalent. In an existing codebase, do your best to match its style - its paradigm, naming and layout. That's a strong default, not a hard rule. Correctness and security hold in every codebase and outweigh its style: Handle every error (RULE-025), Test first (RULE-030), and here the TDD, Checks and Errors sections, money (PROG-057) and secrets (PROG-049, PROG-081, PROG-092). Old code that breaks them gets fixed, not copied - inside the ticket's reach, and the rest logged as a finding.
+
+## Structure and naming
+
+**RULE-027 - Shared logic, one function**
+
+Logic used in more than one place lives in one function that every caller uses.
+
+**RULE-028 - Plain functions**
+
+Write plain functions a reader can follow, in place of macros, metaprogramming or hidden global state.
+
+**RULE-029 - Long, plain names**
+
+Use long, plain names: `pending_withdrawal_amount` over `pwa`. Standard short forms are fine: `rpc`, `id`, `url`, `db`, and `i`/`j`/`k`.
 
 ## TDD - test-driven development
 
@@ -240,7 +254,7 @@ The shared setup installs the redaction, so no call site can skip it. A field wh
 
 ## Comments and docstrings
 
-Which comments stay, and what every docstring states, live in `$OWO_HOME/harness/skills/cleanup-comments/SKILL.md` - the Keep list in step 1, and step 3. It's copied into other repos, so it holds them in full. `$OWO_HOME/harness/guides/voice.md` owns comment shape and tone.
+Which comments stay, and what every docstring states, live in `skills/cleanup-comments/SKILL.md` - the Keep list in step 1, and step 3. It's copied into other repos, so it holds them in full. `guides/voice.md` owns comment shape and tone.
 
 ## Tooling and CI
 

@@ -43,7 +43,7 @@ Set `OWO_MACROS_TERMINAL` to override terminal selection: `auto` (default, prefe
 
    Rename `$WORKSPACE_FOLDER/tickets/Template/AGENTS.md` to the rules file name of the `MACROS_HARNESS` harness - the one the macros start - from its section in `$OWO_HOME/harnesses.md`.
 
-   Set up the tracker in `$WORKSPACE_FOLDER/tickets/Template` - no hand-over. `setup-matt-pocock-skills` is user-invoked (RULE-051), so read its `SKILL.md` in the pack's folder and follow it by hand: pick the local markdown tracker and take the recommended answer at every other question. Every ticket copies this tracker setup.
+   Set up the tracker in `$WORKSPACE_FOLDER/tickets/Template` - no hand-over. `setup-matt-pocock-skills` is user-invoked (`disable-model-invocation: true` in its `SKILL.md` frontmatter), so read its `SKILL.md` in the pack's folder and follow it by hand: pick the local markdown tracker and take the recommended answer at every other question. Every ticket copies this tracker setup.
 
    Done when `ls -A "$WORKSPACE_FOLDER/tickets/Template"` shows that rules file, `.gitignore` and `docs/agents/`.
 
@@ -57,7 +57,7 @@ Remove each key binding, then `source "$OWO_HOME/machine.env" && rm -rf "$WORKSP
 
 ## A new macro
 
-Make it in a working clone of this repo, as a PR - `$OWO_HOME/harness/` is pull-only (RULE-002). Copy the pattern of `new-chat.sh`:
+Make it in a working clone of this repo, as a PR - the installed plugin / `$OWO_HOME/harness/` checkout stays pull-only. Copy the pattern of `new-chat.sh`:
 
 1. Put the values a person may change as variables at the top of the header.
 2. `source "$(dirname "$0")/macro-helpers.sh"`, then `reopen_in_terminal_unless_interactive "$0"` before the first question.

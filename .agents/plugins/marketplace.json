@@ -1,0 +1,21 @@
+{
+  "name": "owo-harness",
+  "interface": {
+    "displayName": "OwO Harness"
+  },
+  "plugins": [
+    {
+      "name": "owo-harness",
+      "source": {
+        "source": "url",
+        "url": "https://github.com/OwO-Workshop/owo-harness.git",
+        "ref": "main"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
