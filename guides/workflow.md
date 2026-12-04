@@ -14,6 +14,16 @@ Once per repo, by step 8 (Each repo) of `INSTALL.md`. Done when the repo has a t
 
 Humans shape tickets; agents finish them. The human agrees on what each ticket is before it's filed, and each one is small enough that an agent can run every step alone. After that, agents take tickets with no further input until code lands, which a human reviews.
 
+## Driver & subagent delegation
+
+**RULE-052 - Split large prompts**
+
+Protect the driver's context at all costs. Keep the driver's (main chat's) context window clean and thin: whenever the user sends a large or multi-part prompt or ask, automatically decompose it into scoped subagents instead of doing heavy reading, research, or coding in main chat (`RULE-009`).
+
+- Give each subagent a clear brief naming its owned files or questions, constraints, and expected output.
+- Main chat stays thin to coordinate, synthesize subagent results, make decisions, and report back (`RULE-041`).
+- Code changes still follow `RULE-003` (Plan -> Ticket -> Work) and `RULE-034` (one agent per worktree).
+
 ## Clean slate
 
 **RULE-018 - Clean slate**
