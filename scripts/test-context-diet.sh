@@ -94,6 +94,9 @@ check "rules/AGENTS.md keeps RULE-039 pull-first command beside \$OWO_HOME/repos
 check "rules/AGENTS.md clarifies RULE-047 native auto-open vs standalone HTML artifact skill" bash -c '
     grep -q "native artifact auto-open" "$1" && grep -q "standalone HTML" "$1" && grep -q "artifact skill" "$1"
 ' _ "$agents_md"
+check "rules/AGENTS.md defaults substantive output to artifacts and auto-opens without being asked" bash -c '
+    grep -q "RULE-045" "$1" && grep -qi "automatically open" "$1" && grep -qi "without being asked" "$1"
+' _ "$agents_md"
 check "rules/AGENTS.md highlights the 4 test tiers and agent entry points" bash -c '
     grep -q "4 test tiers" "$1" && grep -q "Unit" "$1" && grep -q "Integration" "$1" && grep -q "Sim" "$1" && grep -q "Agent fuzzing" "$1" && grep -q "agent entry points" "$1"
 ' _ "$agents_md"
@@ -157,6 +160,9 @@ check "skills/artifact/SKILL.md has valid agentskills.io YAML frontmatter" check
 for rule_id in RULE-045 RULE-047 RULE-049; do
     check "skills/artifact/SKILL.md defines $rule_id" has_rule_header "$artifact_skill" "$rule_id"
 done
+check "skills/artifact/SKILL.md mandates artifact-by-default and auto-open without being asked" bash -c '
+    grep -qi "by default" "$1" && grep -qi "without waiting to be asked\|without being asked" "$1"
+' _ "$artifact_skill"
 
 # 6. Obsolete extensions bloat removed; retired IDs & logo verified
 check "guides/extensions.md is removed (replaced by marketplace.json + owo-sync)" [ ! -e "$extensions_md" ]
