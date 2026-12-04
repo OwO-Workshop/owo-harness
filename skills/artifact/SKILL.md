@@ -1,21 +1,21 @@
 ---
 name: artifact
-description: "Artifacts and FigJam-style diagrams: when to create a rich standalone HTML or native artifact, how to open and announce it via artifact.sh (manual fallback when the auto-open hook isn't active), and how to style diagrams like a FigJam board. Use whenever presenting a large report, audit, diagram, or anything needing structured user feedback."
+description: "Artifacts and FigJam-style diagrams: default to putting substantive output in an artifact, automatically open every artifact in the browser as soon as it is ready without being asked via artifact.sh, and style diagrams like a FigJam board. Use by default for plans, reports, reviews, audits, research, diagrams, or anything needing structured user feedback."
 ---
 
 # Artifact
 
-When presenting dense findings, audit reports, architecture diagrams, or plans that need structured user feedback, present them as an **artifact** instead of dumping walls of text into chat.
+Default to presenting substantive output - plans, design docs, research, reviews, audits, walkthroughs, architecture diagrams, or anything needing structured user feedback (anything beyond a quick 1-2 line chat reply) - as an **artifact**, and **automatically open it in the browser as soon as it is ready without waiting to be asked**. Keep the chat message itself a short pointer (`RULE-041`).
 
 ## Rules
 
 **RULE-045 - Artifact**
 
-When there is a lot to give me, or you need my feedback on it, make an **artifact**: a page that presents the information and takes my feedback. Use your harness's native artifact where it has one, and a self-contained HTML file where it doesn't.
+Put everything substantive (plans, reports, reviews, audits, research, diagrams, multi-item summaries, or anything needing my feedback) in an **artifact** by default: a page that presents the information cleanly and takes my feedback. Use your harness's native artifact where it has one, and a self-contained HTML file where it doesn't.
 
-**RULE-047 - Artifact link**
+**RULE-047 - Artifact link & auto-open**
 
-A zero-token hook automatically opens artifacts created by native artifact tools where wired. Whenever you create or update a standalone HTML artifact - or whenever the hook isn't active - run the manual fallback to open it in the default browser and print the canonical link block:
+Always open every created or updated artifact in the browser **automatically as soon as it is ready — never wait for the user to ask**. A zero-token hook opens artifacts from native `Artifact` tool calls where wired. For standalone HTML artifacts (or whenever no hook ran), immediately run:
 
 ```sh
 artifact open "<title>" <link-or-path>
