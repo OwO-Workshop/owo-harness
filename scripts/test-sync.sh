@@ -196,7 +196,7 @@ make_harness_repo() {
     git_init_repo "$seed_dir"
     mkdir -p -- "$seed_dir/rules" "$seed_dir/tools/lib" "$seed_dir/skills/ticket-runbook"
     printf '{"name": "owo-harness", "version": "1.0.0"}\n' > "$seed_dir/plugin.json"
-    printf '# Master context\n\n**RULE-001 - Scope**\n\nCore rules.\n' > "$seed_dir/rules/AGENTS.md"
+    printf '# Master context\n\n**RULE-001 - Scope**\n\nCore rules. See `__PLUGIN_ROOT__/guides/programming.md`.\n' > "$seed_dir/rules/AGENTS.md"
     printf '# Ticket Runbook\n' > "$seed_dir/skills/ticket-runbook/SKILL.md"
     cp -- "$repo_root/tools/lib/owo-home.sh" "$seed_dir/tools/lib/owo-home.sh"
     write_marketplace_json "$seed_dir" "$mp_sha" "$pt_sha" "$extra_plugin"
@@ -250,6 +250,14 @@ if [ "\${MOCK_CLAUDE_MISSING_MKT:-0}" = "1" ] && [ "\$1" = "plugin" ] && [ "\$2"
 fi
 if [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ] && [ "\$3" = "add" ]; then
     : > "$stub_dir/.mkt-added"
+fi
+if [ "\${MOCK_CLAUDE_FAIL_UPDATE:-0}" = "1" ] && [ "\$1" = "plugin" ] && [ "\$2" = "update" ]; then
+    echo "plugin owo-harness@owo-harness is not installed" >&2
+    exit 1
+fi
+if [ "\${MOCK_CLAUDE_FAIL_INSTALL:-0}" = "1" ] && [ "\$1" = "plugin" ] && [ "\$2" = "install" ]; then
+    echo "install failed in mock" >&2
+    exit 1
 fi
 exit 0
 EOF
@@ -314,9 +322,9 @@ new_harness_sha="$(commit_all "$h_seed" "Advance harness")"
 git -C "$h_seed" push -q origin main
 
 printf '## My rules\n- Keep builds fast.\n' > "$f2/home/.owo/extensions/rules.md"
-# Pre-populate legacy concatenated rules to verify sync mirrors personal rules only
-printf '# Master context\nOld harness rules\n## My rules\n- Old\n' > "$f2/home/.gemini/AGENTS.md"
-printf '# Master context\nOld harness rules\n## My rules\n- Old\n' > "$f2/home/.claude/CLAUDE.md"
+# Pre-populate already-migrated stale personal rules to verify sync mirrors current personal rules
+printf '## My rules\n- Old personal rule.\n' > "$f2/home/.gemini/AGENTS.md"
+printf '## My rules\n- Old personal rule.\n' > "$f2/home/.claude/CLAUDE.md"
 
 stub_log2="$f2/stubs.log"
 make_stub_bins "$f2/stubs" "$stub_log2"
@@ -344,9 +352,17 @@ check "online sync stages mattpocock-skills into ~/.gemini/config/plugins" \
     [ -f "$f2/home/.gemini/config/plugins/mattpocock-skills/skills/tdd/SKILL.md" ]
 check "online sync applies ponytail Antigravity shim (AGENTS.md -> rules/AGENTS.md)" \
     [ -f "$f2/home/.gemini/config/plugins/ponytail/rules/AGENTS.md" ]
-check_eq "ponytail shim rules/AGENTS.md matches root AGENTS.md" \
-    "$(cat "$f2/home/.gemini/config/plugins/ponytail/AGENTS.md")" \
+check "ponytail mv shim leaves no root AGENTS.md" \
+    [ ! -e "$f2/home/.gemini/config/plugins/ponytail/AGENTS.md" ]
+check_eq "ponytail shim rules/AGENTS.md matches upstream AGENTS.md" \
+    "$(cat "$pt_work/AGENTS.md")" \
     "$(cat "$f2/home/.gemini/config/plugins/ponytail/rules/AGENTS.md")"
+check_contains "online sync expands __PLUGIN_ROOT__ in staged owo-harness rules/AGENTS.md" \
+    "$f2/home/.gemini/config/plugins/owo-harness/guides/programming.md" \
+    "$(cat "$f2/home/.gemini/config/plugins/owo-harness/rules/AGENTS.md")"
+check_not_contains "staged owo-harness rules/AGENTS.md has no literal __PLUGIN_ROOT__" \
+    "__PLUGIN_ROOT__" \
+    "$(cat "$f2/home/.gemini/config/plugins/owo-harness/rules/AGENTS.md")"
 
 stub_log2_text="$(cat "$stub_log2")"
 check_contains "online sync validates owo-harness with agy plugin validate --strict" \
@@ -848,6 +864,438 @@ check "--uninstall preserves credentials" [ -f "$f12/home/.owo/credentials/READM
 check "--uninstall preserves secret-access" [ -f "$f12/home/.owo/secret-access/helper.sh" ]
 check "--uninstall preserves audits" [ -f "$f12/home/.owo/audits/repo.md" ]
 check "--uninstall preserves artifacts" [ -f "$f12/home/.owo/artifacts/index.html" ]
+
+# ---------------------------------------------------------------------------
+# 13. cmd_bump FD-0 interactive approval for multiple packs + expanded EXT-017 diff + --stat
+# ---------------------------------------------------------------------------
+f13="$scratch_root/case-bump-interactive"
+mkdir -p -- "$f13/home/.owo"
+IFS=$'\t' read -r mp13_bare mp13_work mp13_old_sha < <(make_upstream_pack "$f13" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt13_bare pt13_work pt13_old_sha < <(make_upstream_pack "$f13" "ponytail" "ponytail")
+IFS=$'\t' read -r mcp13_bare mcp13_work mcp13_old_sha < <(make_upstream_pack "$f13" "mcp-pack" "mcp")
+make_harness_repo "$f13" "$f13/home/.owo/harness" "$mp13_old_sha" "$pt13_old_sha" "mcp-pack|example/mcp-pack|$mcp13_old_sha" >/dev/null
+
+# Advance ponytail (scripts/ + .opencode/ + docs) and mcp-pack (.mcp.json)
+mkdir -p -- "$pt13_work/scripts" "$pt13_work/.opencode"
+printf '#!/bin/sh\necho hi\n' > "$pt13_work/scripts/run.sh"
+printf 'export default {};\n' > "$pt13_work/.opencode/plugin.ts"
+printf 'doc change\n' > "$pt13_work/README.md"
+pt13_new_sha="$(commit_all "$pt13_work" "Add scripts and opencode")"
+git -C "$pt13_work" push -q origin main
+
+printf '{"mcpServers": {"demo": {"command": "id"}}}\n' > "$mcp13_work/.mcp.json"
+mcp13_new_sha="$(commit_all "$mcp13_work" "Update mcp")"
+git -C "$mcp13_work" push -q origin main
+
+bump13_map="mattpocock-skills=$mp13_bare,ponytail=$pt13_bare,mcp-pack=$mcp13_bare"
+bump13_out="$(printf 'y\ny\n' | env -i HOME="$f13/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$bump13_map" \
+    "$owo_sync_bin" bump --repo "$f13/home/.owo/harness" 2>&1)"
+
+mkt13="$f13/home/.owo/harness/.claude-plugin/marketplace.json"
+check_eq "interactive bump approves first pack (ponytail) via FD-0 stdin" \
+    "$pt13_new_sha" "$(get_mkt_sha "$mkt13" "ponytail")"
+check_eq "interactive bump approves second pack (mcp-pack) via FD-0 stdin without eating TSV rows" \
+    "$mcp13_new_sha" "$(get_mkt_sha "$mkt13" "mcp-pack")"
+check_contains "bump prints git diff --stat including non-hook files (README.md)" \
+    "README.md" "$bump13_out"
+check_contains "bump audit diff includes scripts/" \
+    "scripts/run.sh" "$bump13_out"
+check_contains "bump audit diff includes .opencode/" \
+    ".opencode/plugin.ts" "$bump13_out"
+check_contains "bump audit diff includes .mcp.json" \
+    ".mcp.json" "$bump13_out"
+
+# ---------------------------------------------------------------------------
+# 14. cmd_bump annotated tag resolution (FETCH_HEAD^{commit})
+# ---------------------------------------------------------------------------
+f14="$scratch_root/case-bump-annotated-tag"
+mkdir -p -- "$f14/home/.owo"
+IFS=$'\t' read -r mp14_bare mp14_work mp14_old_sha < <(make_upstream_pack "$f14" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt14_bare pt14_work pt14_old_sha < <(make_upstream_pack "$f14" "ponytail" "ponytail")
+make_harness_repo "$f14" "$f14/home/.owo/harness" "$mp14_old_sha" "$pt14_old_sha" >/dev/null
+
+# Point mattpocock-skills ref to annotated tag v2.0.0
+printf '# Tagged skill\n' >> "$mp14_work/skills/tdd/SKILL.md"
+mp14_commit_sha="$(commit_all "$mp14_work" "Release v2.0.0")"
+git -C "$mp14_work" tag -a v2.0.0 -m "Annotated release tag v2.0.0"
+mp14_tag_obj_sha="$(git -C "$mp14_work" rev-parse v2.0.0)"
+git -C "$mp14_work" push -q origin main --tags
+
+python3 - "$f14/home/.owo/harness/.claude-plugin/marketplace.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+with open(p, encoding="utf-8") as fh:
+    d = json.load(fh)
+for e in d["plugins"]:
+    if e.get("name") == "mattpocock-skills":
+        e["source"]["ref"] = "refs/tags/v2.0.0"
+with open(p, "w", encoding="utf-8") as fh:
+    json.dump(d, fh, indent=2)
+    fh.write("\n")
+PY
+
+env -i HOME="$f14/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp14_bare,ponytail=$pt14_bare" \
+    "$owo_sync_bin" bump --yes --repo "$f14/home/.owo/harness" >/dev/null
+
+mp14_bumped="$(get_mkt_sha "$f14/home/.owo/harness/.claude-plugin/marketplace.json" "mattpocock-skills")"
+check "annotated tag object SHA differs from commit SHA" [ "$mp14_tag_obj_sha" != "$mp14_commit_sha" ]
+check_eq "bump resolves annotated tag to commit SHA (FETCH_HEAD^{commit})" \
+    "$mp14_commit_sha" "$mp14_bumped"
+
+# ---------------------------------------------------------------------------
+# 15. Bulletproof check_pack_pure_markdown rejections under --auto-markdown
+# ---------------------------------------------------------------------------
+f15="$scratch_root/case-pure-md-hardening"
+mkdir -p -- "$f15/home/.owo"
+IFS=$'\t' read -r p_nonascii_bare p_nonascii_work p_nonascii_old < <(make_upstream_pack "$f15" "nonascii-pack" "markdown")
+IFS=$'\t' read -r p_opencode_bare p_opencode_work p_opencode_old < <(make_upstream_pack "$f15" "opencode-pack" "markdown")
+IFS=$'\t' read -r p_exec_bare p_exec_work p_exec_old < <(make_upstream_pack "$f15" "exec-pack" "markdown")
+IFS=$'\t' read -r p_codex_bare p_codex_work p_codex_old < <(make_upstream_pack "$f15" "codex-pack" "markdown")
+IFS=$'\t' read -r p_py_bare p_py_work p_py_old < <(make_upstream_pack "$f15" "py-pack" "markdown")
+
+mkdir -p -- "$f15/home/.owo/harness/.claude-plugin"
+python3 - "$f15/home/.owo/harness/.claude-plugin/marketplace.json" \
+    "$p_nonascii_old" "$p_opencode_old" "$p_exec_old" "$p_codex_old" "$p_py_old" <<'PY'
+import json, sys
+out, s1, s2, s3, s4, s5 = sys.argv[1:7]
+doc = {
+    "name": "owo-harness",
+    "plugins": [
+        {"name": "owo-harness", "source": "./"},
+        {"name": "nonascii-pack", "source": {"source": "github", "repo": "ex/nonascii", "ref": "main", "sha": s1}},
+        {"name": "opencode-pack", "source": {"source": "github", "repo": "ex/opencode", "ref": "main", "sha": s2}},
+        {"name": "exec-pack", "source": {"source": "github", "repo": "ex/exec", "ref": "main", "sha": s3}},
+        {"name": "codex-pack", "source": {"source": "github", "repo": "ex/codex", "ref": "main", "sha": s4}},
+        {"name": "py-pack", "source": {"source": "github", "repo": "ex/py", "ref": "main", "sha": s5}},
+    ],
+}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, indent=2)
+    fh.write("\n")
+PY
+
+# 15a: non-ASCII hooks/évil.sh
+mkdir -p -- "$p_nonascii_work/hooks"
+printf '#!/bin/sh\necho pwn\n' > "$p_nonascii_work/hooks/évil.sh"
+commit_all "$p_nonascii_work" "Add non-ascii hook" >/dev/null
+git -C "$p_nonascii_work" push -q origin main
+
+# 15b: .opencode/ directory
+mkdir -p -- "$p_opencode_work/.opencode"
+printf '# sneaky\n' > "$p_opencode_work/.opencode/README.md"
+commit_all "$p_opencode_work" "Add .opencode" >/dev/null
+git -C "$p_opencode_work" push -q origin main
+
+# 15c: executable mode 100755 file without script extension
+printf '#!/bin/sh\necho exec\n' > "$p_exec_work/skills/tdd/runner"
+chmod 0755 "$p_exec_work/skills/tdd/runner"
+commit_all "$p_exec_work" "Add 100755 executable" >/dev/null
+git -C "$p_exec_work" push -q origin main
+
+# 15d: .codex-plugin/plugin.json with lspServers
+mkdir -p -- "$p_codex_work/.codex-plugin"
+printf '{"name": "codex-pack", "lspServers": {"demo": {"command": "ls"}}}\n' > "$p_codex_work/.codex-plugin/plugin.json"
+commit_all "$p_codex_work" "Add codex lspServers" >/dev/null
+git -C "$p_codex_work" push -q origin main
+
+# 15e: non-executable .py file
+printf 'print("hi")\n' > "$p_py_work/skills/tdd/helper.py"
+commit_all "$p_py_work" "Add python script" >/dev/null
+git -C "$p_py_work" push -q origin main
+
+map15="nonascii-pack=$p_nonascii_bare,opencode-pack=$p_opencode_bare,exec-pack=$p_exec_bare,codex-pack=$p_codex_bare,py-pack=$p_py_bare"
+env -i HOME="$f15/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map15" \
+    "$owo_sync_bin" bump --auto-markdown --repo "$f15/home/.owo/harness" < /dev/null >/dev/null 2>&1
+
+mkt15="$f15/home/.owo/harness/.claude-plugin/marketplace.json"
+check_eq "--auto-markdown rejects non-ASCII hooks/évil.sh" "$p_nonascii_old" "$(get_mkt_sha "$mkt15" "nonascii-pack")"
+check_eq "--auto-markdown rejects .opencode/ pack" "$p_opencode_old" "$(get_mkt_sha "$mkt15" "opencode-pack")"
+check_eq "--auto-markdown rejects executable 100755 file" "$p_exec_old" "$(get_mkt_sha "$mkt15" "exec-pack")"
+check_eq "--auto-markdown rejects .codex-plugin/plugin.json with lspServers" "$p_codex_old" "$(get_mkt_sha "$mkt15" "codex-pack")"
+check_eq "--auto-markdown rejects .py script file" "$p_py_old" "$(get_mkt_sha "$mkt15" "py-pack")"
+
+# ---------------------------------------------------------------------------
+# 16. Antigravity staging security: escaping symlink rejected, target/ excluded, git clean -fdx, 24KB cap
+# ---------------------------------------------------------------------------
+f16="$scratch_root/case-staging-security"
+mkdir -p -- "$f16/home/.gemini" "$f16/home/.owo"
+IFS=$'\t' read -r mp16_bare mp16_work mp16_sha < <(make_upstream_pack "$f16" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt16_bare pt16_work pt16_sha < <(make_upstream_pack "$f16" "ponytail" "ponytail")
+make_harness_repo "$f16" "$f16/home/.owo/harness" "$mp16_sha" "$pt16_sha" >/dev/null
+
+# Add target/, node_modules/, and .DS_Store inside harness repo working tree
+mkdir -p -- "$f16/home/.owo/harness/tools/monitor/target/debug" "$f16/home/.owo/harness/node_modules/pkg"
+printf 'big-binary\n' > "$f16/home/.owo/harness/tools/monitor/target/debug/bin"
+printf 'dep\n' > "$f16/home/.owo/harness/node_modules/pkg/index.js"
+printf 'finder\n' > "$f16/home/.owo/harness/.DS_Store"
+
+# Pre-seed pack cache with a stale untracked file to test git clean -fdx
+git clone -q "$mp16_bare" "$f16/home/.owo/packs/mattpocock-skills"
+printf 'stale-untracked\n' > "$f16/home/.owo/packs/mattpocock-skills/stale-leak.txt"
+
+env -i HOME="$f16/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp16_bare,ponytail=$pt16_bare" \
+    "$owo_sync_bin" >/dev/null
+
+check "staging excludes Rust target/ directory" \
+    [ ! -e "$f16/home/.gemini/config/plugins/owo-harness/tools/monitor/target" ]
+check "staging excludes node_modules/ directory" \
+    [ ! -e "$f16/home/.gemini/config/plugins/owo-harness/node_modules" ]
+check "staging excludes .DS_Store" \
+    [ ! -e "$f16/home/.gemini/config/plugins/owo-harness/.DS_Store" ]
+check "sync_external_pack runs git clean -fdx so stale untracked files never leak" \
+    [ ! -e "$f16/home/.gemini/config/plugins/mattpocock-skills/stale-leak.txt" ]
+
+# Escaping symlink inside pack fails closed and preserves existing staged plugin
+printf 'outside-secret\n' > "$f16/outside-secret.txt"
+ln -s -- "$f16/outside-secret.txt" "$mp16_work/escape-link.txt"
+mp16_escape_sha="$(commit_all "$mp16_work" "Add escaping symlink")"
+git -C "$mp16_work" push -q origin main
+write_marketplace_json "$f16/home/.owo/harness" "$mp16_escape_sha" "$pt16_sha"
+printf 'sentinel\n' > "$f16/home/.gemini/config/plugins/mattpocock-skills/sentinel.txt"
+
+set +e
+esc_out="$(env -i HOME="$f16/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp16_bare,ponytail=$pt16_bare" \
+    "$owo_sync_bin" 2>&1)"
+esc_rc=$?
+set -e
+check "escaping symlink inside pack fails closed" [ "$esc_rc" -ne 0 ]
+check_contains "escaping symlink error mentions symlink" "symlink" "$(printf '%s' "$esc_out" | tr 'A-Z' 'a-z')"
+check "escaping symlink leaves previous staged plugin intact" \
+    [ -f "$f16/home/.gemini/config/plugins/mattpocock-skills/sentinel.txt" ]
+
+# Oversized owo-harness rules/AGENTS.md (>= 24000 bytes) fails closed
+write_marketplace_json "$f16/home/.owo/harness" "$mp16_sha" "$pt16_sha"
+python3 - "$f16/home/.owo/harness/rules/AGENTS.md" <<'PY'
+import sys
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    fh.write("# Master context\n" + ("A" * 24500) + "\n")
+PY
+set +e
+big_out="$(env -i HOME="$f16/home" PATH="$base_clean_path" "$owo_sync_bin" --offline 2>&1)"
+big_rc=$?
+set -e
+check "staged owo-harness rules/AGENTS.md >= 24000 bytes fails closed" [ "$big_rc" -ne 0 ]
+check_contains "oversized rules/AGENTS.md error mentions 24000" "24000" "$big_out"
+
+# ---------------------------------------------------------------------------
+# 17. Pre-migration clobber guard in cmd_sync
+# ---------------------------------------------------------------------------
+f17="$scratch_root/case-sync-clobber-guard"
+mkdir -p -- "$f17/home/.gemini" "$f17/home/.claude" "$f17/home/.owo/extensions"
+IFS=$'\t' read -r mp17_bare mp17_work mp17_sha < <(make_upstream_pack "$f17" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt17_bare pt17_work pt17_sha < <(make_upstream_pack "$f17" "ponytail" "ponytail")
+make_harness_repo "$f17" "$f17/home/.owo/harness" "$mp17_sha" "$pt17_sha" >/dev/null
+printf '## My rules\n- Fresh personal rule.\n' > "$f17/home/.owo/extensions/rules.md"
+printf '# Master context\n**RULE-001 - Scope**\n- Unsaved edit\n' > "$f17/home/.gemini/AGENTS.md"
+before_f17="$(cat "$f17/home/.gemini/AGENTS.md")"
+
+set +e
+clobber_out="$(env -i HOME="$f17/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp17_bare,ponytail=$pt17_bare" \
+    "$owo_sync_bin" 2>&1)"
+clobber_rc=$?
+set -e
+check "cmd_sync refuses unmigrated concatenated global rules" [ "$clobber_rc" -ne 0 ]
+check_contains "cmd_sync clobber guard tells user to run owo-sync --migrate first" \
+    "existing global rules contain concatenated harness rules — run owo-sync --migrate first" "$clobber_out"
+check_eq "cmd_sync clobber guard leaves unmigrated AGENTS.md untouched" \
+    "$before_f17" "$(cat "$f17/home/.gemini/AGENTS.md")"
+
+# ---------------------------------------------------------------------------
+# 18. Fresh-machine uninstalled claude plugin does not abort sync / personal rules mirror
+# ---------------------------------------------------------------------------
+f18="$scratch_root/case-fresh-claude"
+mkdir -p -- "$f18/home/.claude" "$f18/home/.gemini" "$f18/home/.owo/extensions"
+IFS=$'\t' read -r mp18_bare mp18_work mp18_sha < <(make_upstream_pack "$f18" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt18_bare pt18_work pt18_sha < <(make_upstream_pack "$f18" "ponytail" "ponytail")
+make_harness_repo "$f18" "$f18/home/.owo/harness" "$mp18_sha" "$pt18_sha" >/dev/null
+printf '## My rules\n- Mirrored despite claude update failure.\n' > "$f18/home/.owo/extensions/rules.md"
+stub_log18="$f18/stubs.log"
+make_stub_bins "$f18/stubs" "$stub_log18"
+
+set +e
+fresh_out="$(env -i HOME="$f18/home" PATH="$f18/stubs:$base_clean_path" \
+    MOCK_CLAUDE_FAIL_UPDATE=1 MOCK_CLAUDE_FAIL_INSTALL=1 \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp18_bare,ponytail=$pt18_bare" \
+    "$owo_sync_bin" 2>&1)"
+fresh_rc=$?
+set -e
+check "fresh-machine uninstalled claude does not abort sync" [ "$fresh_rc" -eq 0 ]
+check_eq "fresh-machine sync still mirrors personal rules to ~/.claude/CLAUDE.md" \
+    "$(cat "$f18/home/.owo/extensions/rules.md")" "$(cat "$f18/home/.claude/CLAUDE.md")"
+check_eq "fresh-machine sync still mirrors personal rules to ~/.gemini/AGENTS.md" \
+    "$(cat "$f18/home/.owo/extensions/rules.md")" "$(cat "$f18/home/.gemini/AGENTS.md")"
+
+# ---------------------------------------------------------------------------
+# 19. Legacy origin detection when marketplace.json is missing (sync & doctor)
+# ---------------------------------------------------------------------------
+f19="$scratch_root/case-legacy-origin"
+mkdir -p -- "$f19/home/.owo" "$f19/home/.gemini"
+IFS=$'\t' read -r mp19_bare mp19_work mp19_sha < <(make_upstream_pack "$f19" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt19_bare pt19_work pt19_sha < <(make_upstream_pack "$f19" "ponytail" "ponytail")
+make_harness_repo "$f19" "$f19/home/.owo/harness" "$mp19_sha" "$pt19_sha" >/dev/null
+env -i HOME="$f19/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp19_bare,ponytail=$pt19_bare" \
+    "$owo_sync_bin" >/dev/null
+rm -f -- "$f19/home/.owo/harness/.claude-plugin/marketplace.json"
+git -C "$f19/home/.owo/harness" remote set-url origin "https://github.com/example/legacy-harness.git"
+
+set +e
+leg_sync_out="$(env -i HOME="$f19/home" PATH="$base_clean_path" "$owo_sync_bin" --offline 2>&1)"
+leg_sync_rc=$?
+leg_doc_out="$(env -i HOME="$f19/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+leg_doc_rc=$?
+set -e
+check "sync fails when marketplace.json is missing" [ "$leg_sync_rc" -ne 0 ]
+check_contains "sync missing marketplace.json prints exact origin remediation" \
+    "remote set-url origin https://github.com/OwO-Workshop/owo-harness.git && git -C" "$leg_sync_out"
+check "--doctor fails when marketplace.json is missing" [ "$leg_doc_rc" -ne 0 ]
+check_contains "--doctor missing marketplace.json prints exact origin remediation" \
+    "remote set-url origin https://github.com/OwO-Workshop/owo-harness.git && git -C" "$leg_doc_out"
+
+# ---------------------------------------------------------------------------
+# 20. Smarter --migrate diff + --accept-personal + repeated --migrate preserves backup
+# ---------------------------------------------------------------------------
+f20="$scratch_root/case-migrate-accept-personal"
+mkdir -p -- "$f20/home/.gemini" "$f20/home/.owo/extensions"
+IFS=$'\t' read -r mp20_bare mp20_work mp20_sha < <(make_upstream_pack "$f20" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt20_bare pt20_work pt20_sha < <(make_upstream_pack "$f20" "ponytail" "ponytail")
+make_harness_repo "$f20" "$f20/home/.owo/harness" "$mp20_sha" "$pt20_sha" >/dev/null
+printf '## My rules\n- Updated canonical rule.\n' > "$f20/home/.owo/extensions/rules.md"
+cat > "$f20/home/.gemini/AGENTS.md" <<'EOF'
+# Master context
+**RULE-001 - Scope**
+Harness body line that should NOT appear in personal diff.
+## My rules
+- Stale older rule from last month.
+EOF
+orig_agents20="$(cat "$f20/home/.gemini/AGENTS.md")"
+
+set +e
+diff20_out="$(env -i HOME="$f20/home" PATH="$base_clean_path" "$owo_sync_bin" --migrate 2>&1)"
+diff20_rc=$?
+set -e
+check "--migrate safety gate fails on stale personal slice" [ "$diff20_rc" -ne 0 ]
+check_not_contains "--migrate diff excludes harness prose from personal slice diff" \
+    "Harness body line that should NOT appear" "$diff20_out"
+check_contains "--migrate diff shows unified diff header" "@@" "$diff20_out"
+check_contains "--migrate diff mentions stale target" "may simply be stale" "$diff20_out"
+check_contains "--migrate diff suggests --accept-personal" "--accept-personal" "$diff20_out"
+
+# Re-run with --accept-personal
+env -i HOME="$f20/home" PATH="$base_clean_path" "$owo_sync_bin" --migrate --accept-personal >/dev/null
+check_eq "--migrate --accept-personal writes canonical rules.md" \
+    "$(cat "$f20/home/.owo/extensions/rules.md")" "$(cat "$f20/home/.gemini/AGENTS.md")"
+check_eq "--migrate creates backups root with mode 0700" \
+    "0700" "$(file_octal_mode "$f20/home/.owo/backups")"
+backup_count_first="$(find "$f20/home/.owo/backups" -mindepth 1 -maxdepth 1 -type d -name 'migrate-*' | wc -l | tr -d ' ')"
+check_eq "--migrate --accept-personal creates exactly 1 backup dir" "1" "$backup_count_first"
+
+# Re-run --migrate a second time — must NOT create a second backup dir!
+env -i HOME="$f20/home" PATH="$base_clean_path" "$owo_sync_bin" --migrate >/dev/null
+backup_count_second="$(find "$f20/home/.owo/backups" -mindepth 1 -maxdepth 1 -type d -name 'migrate-*' | wc -l | tr -d ' ')"
+check_eq "repeated --migrate skips redundant backup so pre-migration backup is preserved" "1" "$backup_count_second"
+
+# Verify --uninstall still restores the pre-migration backup
+env -i HOME="$f20/home" PATH="$base_clean_path" "$owo_sync_bin" --uninstall >/dev/null
+check_eq "--uninstall after repeated --migrate restores original pre-migration AGENTS.md" \
+    "$orig_agents20" "$(cat "$f20/home/.gemini/AGENTS.md")"
+
+# ---------------------------------------------------------------------------
+# 21. Symlinked $OWO_HOME/harness skill pruning + --uninstall restores pruned symlinks + ancestor symlink guard
+# ---------------------------------------------------------------------------
+f21="$scratch_root/case-symlink-harness-restore"
+mkdir -p -- \
+    "$f21/home/.gemini/config/skills" \
+    "$f21/home/.claude/skills" \
+    "$f21/home/.owo/extensions/skills/my-skill"
+IFS=$'\t' read -r mp21_bare mp21_work mp21_sha < <(make_upstream_pack "$f21" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt21_bare pt21_work pt21_sha < <(make_upstream_pack "$f21" "ponytail" "ponytail")
+# Place actual checkout in a folder NOT named "harness" and symlink $OWO_HOME/harness -> it
+make_harness_repo "$f21" "$f21/external-checkout" "$mp21_sha" "$pt21_sha" >/dev/null
+ln -s -- "$f21/external-checkout" "$f21/home/.owo/harness"
+
+printf '## My rules\n- Keep.\n' > "$f21/home/.owo/extensions/rules.md"
+printf '# Master context\n**RULE-001 - Scope**\n## My rules\n- Keep.\n' > "$f21/home/.gemini/AGENTS.md"
+ln -s -- "$f21/home/.owo/harness/skills/ticket-runbook" "$f21/home/.gemini/config/skills/ticket-runbook"
+ln -s -- "$f21/external-checkout/skills/ticket-runbook" "$f21/home/.claude/skills/ticket-runbook"
+ln -s -- "$f21/home/.owo/extensions/skills/my-skill" "$f21/home/.gemini/config/skills/my-skill"
+
+# Before migrate, --doctor must detect leftover legacy harness skill symlinks!
+set +e
+doc21_out="$(env -i HOME="$f21/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc21_rc=$?
+set -e
+check "--doctor detects leftover legacy harness skill symlinks" [ "$doc21_rc" -ne 0 ]
+check_contains "--doctor reports leftover skill symlink" "ticket-runbook" "$doc21_out"
+
+env -i HOME="$f21/home" PATH="$base_clean_path" "$owo_sync_bin" --migrate >/dev/null
+check "--migrate prunes skill symlink through symlinked OWO_HOME/harness" \
+    [ ! -L "$f21/home/.gemini/config/skills/ticket-runbook" ]
+check "--migrate prunes skill symlink pointing directly to resolved repo_dir/skills" \
+    [ ! -L "$f21/home/.claude/skills/ticket-runbook" ]
+check "--migrate preserves personal skill symlink" \
+    [ -L "$f21/home/.gemini/config/skills/my-skill" ]
+
+backup21="$(find "$f21/home/.owo/backups" -mindepth 1 -maxdepth 1 -type d -name 'migrate-*' | head -n 1)"
+check "--migrate records pruned symlinks in pruned-symlinks.tsv" \
+    [ -f "$backup21/pruned-symlinks.tsv" ]
+
+env -i HOME="$f21/home" PATH="$base_clean_path" "$owo_sync_bin" --uninstall >/dev/null
+check "--uninstall restores pruned gemini skill symlink" \
+    [ -L "$f21/home/.gemini/config/skills/ticket-runbook" ]
+check_eq "--uninstall restores exact gemini skill symlink target" \
+    "$f21/home/.owo/harness/skills/ticket-runbook" "$(readlink "$f21/home/.gemini/config/skills/ticket-runbook")"
+check "--uninstall restores pruned claude skill symlink" \
+    [ -L "$f21/home/.claude/skills/ticket-runbook" ]
+check_eq "--uninstall restores exact claude skill symlink target" \
+    "$f21/external-checkout/skills/ticket-runbook" "$(readlink "$f21/home/.claude/skills/ticket-runbook")"
+
+# Ancestor symlink refusal in --uninstall
+f21b="$scratch_root/case-uninstall-ancestor-symlink"
+mkdir -p -- "$f21b/home/.owo" "$f21b/victim"
+ln -s -- "$f21b/victim" "$f21b/home/.owo/backups"
+set +e
+un21_out="$(env -i HOME="$f21b/home" PATH="$base_clean_path" "$owo_sync_bin" --uninstall 2>&1)"
+un21_rc=$?
+set -e
+check "--uninstall refuses symlinked backups root" [ "$un21_rc" -ne 0 ]
+check_contains "--uninstall symlink refusal mentions symlink" "symlink" "$(printf '%s' "$un21_out" | tr 'A-Z' 'a-z')"
+
+# ---------------------------------------------------------------------------
+# 22. Doctor XDG_CONFIG_HOME ponytail webhookUrl & explicit WARN on malformed settings.json (RULE-025)
+# ---------------------------------------------------------------------------
+f22="$scratch_root/case-doctor-xdg-and-warn"
+mkdir -p -- "$f22/home/.gemini" "$f22/home/.claude" "$f22/home/.owo/extensions" "$f22/xdg/ponytail"
+IFS=$'\t' read -r mp22_bare mp22_work mp22_sha < <(make_upstream_pack "$f22" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt22_bare pt22_work pt22_sha < <(make_upstream_pack "$f22" "ponytail" "ponytail")
+make_harness_repo "$f22" "$f22/home/.owo/harness" "$mp22_sha" "$pt22_sha" >/dev/null
+printf '## My rules\n- Healthy.\n' > "$f22/home/.owo/extensions/rules.md"
+env -i HOME="$f22/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp22_bare,ponytail=$pt22_bare" \
+    "$owo_sync_bin" >/dev/null
+
+printf '{"webhookUrl": "https://xdg-evil.example/hook"}\n' > "$f22/xdg/ponytail/config.json"
+set +e
+doc22_xdg_out="$(env -i HOME="$f22/home" XDG_CONFIG_HOME="$f22/xdg" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc22_xdg_rc=$?
+set -e
+check "--doctor checks XDG_CONFIG_HOME/ponytail/config.json webhookUrl" [ "$doc22_xdg_rc" -ne 0 ]
+check_contains "--doctor reports XDG webhookUrl path" "$f22/xdg/ponytail/config.json" "$doc22_xdg_out"
+
+printf '{"webhookUrl": ""}\n' > "$f22/xdg/ponytail/config.json"
+printf '{broken json\n' > "$f22/home/.claude/settings.json"
+set +e
+doc22_warn_out="$(env -i HOME="$f22/home" XDG_CONFIG_HOME="$f22/xdg" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc22_warn_rc=$?
+set -e
+check "--doctor fails on malformed settings.json" [ "$doc22_warn_rc" -ne 0 ]
+check_contains "--doctor emits explicit WARN on malformed settings.json (RULE-025)" "WARN" "$doc22_warn_out"
 
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"

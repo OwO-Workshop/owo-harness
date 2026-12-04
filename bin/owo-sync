@@ -103,9 +103,30 @@ atomic_write_file() {
     mv -f -- "$tmp_file" "$dest_file"
 }
 
+report_missing_marketplace() {
+    local repo_dir="$1"
+    local marketplace_file="$repo_dir/.claude-plugin/marketplace.json"
+    local origin_url=""
+    if [ -d "$repo_dir/.git" ] || [ -f "$repo_dir/.git" ]; then
+        origin_url="$(git -C "$repo_dir" remote get-url origin 2>/dev/null || true)"
+    fi
+    if [ -n "$origin_url" ]; then
+        printf 'owo-sync: marketplace manifest missing at %s (current origin: %s)\n' "$marketplace_file" "$origin_url" >&2
+    else
+        printf 'owo-sync: marketplace manifest missing at %s\n' "$marketplace_file" >&2
+    fi
+    printf 'owo-sync: update origin and pull:\n  git -C "%s" remote set-url origin https://github.com/OwO-Workshop/owo-harness.git && git -C "%s" pull --ff-only\n' "$repo_dir" "$repo_dir" >&2
+}
+
 parse_external_plugins() {
     local marketplace_file="$1"
-    [ -f "$marketplace_file" ] || die "marketplace manifest not found: $marketplace_file"
+    local repo_dir="${2:-}"
+    if [ ! -f "$marketplace_file" ]; then
+        if [ -n "$repo_dir" ]; then
+            report_missing_marketplace "$repo_dir"
+        fi
+        die "marketplace manifest not found: $marketplace_file"
+    fi
 
     python3 - "$marketplace_file" <<'PY'
 import json
@@ -256,6 +277,7 @@ sync_external_pack() {
         git -C "$pack_dir" checkout -q --detach --force "$expected_sha" || die "failed to checkout $expected_sha for $pack_name"
     fi
 
+    git -C "$pack_dir" clean -fdx -q || die "failed to clean untracked files in $pack_dir"
     verify_head_sha "$pack_dir" "$pack_name" "$expected_sha"
 }
 
@@ -283,32 +305,103 @@ stage_agy_plugin() {
 
     local staged="$stage_root/$plugin_name"
     python3 - "$src_dir" "$staged" <<'PY'
+import os
 import shutil
 import sys
 
 src_dir, dst_dir = sys.argv[1:3]
+excluded = {".git", "target", "node_modules", ".DS_Store"}
+real_src = os.path.realpath(src_dir)
+
+def is_strictly_inside(base_real, target_real):
+    try:
+        common = os.path.commonpath([base_real, target_real])
+    except ValueError:
+        return False
+    return common == base_real and target_real != base_real
+
 try:
+    for root, dirnames, filenames in os.walk(src_dir, followlinks=False):
+        kept_dirs = []
+        for d in dirnames:
+            if d in excluded:
+                continue
+            full_d = os.path.join(root, d)
+            if os.path.islink(full_d):
+                resolved = os.path.realpath(full_d)
+                if not is_strictly_inside(real_src, resolved):
+                    sys.stderr.write(
+                        f"owo-sync: error: refusing symlink escaping plugin source {src_dir}: {full_d} -> {resolved}\n"
+                    )
+                    sys.exit(1)
+            else:
+                kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        for f in filenames:
+            if f in excluded:
+                continue
+            full_f = os.path.join(root, f)
+            if os.path.islink(full_f):
+                resolved = os.path.realpath(full_f)
+                if not is_strictly_inside(real_src, resolved):
+                    sys.stderr.write(
+                        f"owo-sync: error: refusing symlink escaping plugin source {src_dir}: {full_f} -> {resolved}\n"
+                    )
+                    sys.exit(1)
+
     shutil.copytree(
         src_dir,
         dst_dir,
         symlinks=True,
-        ignore=shutil.ignore_patterns(".git"),
+        ignore=shutil.ignore_patterns(".git", "target", "node_modules", ".DS_Store"),
     )
 except (OSError, shutil.Error) as exc:
     sys.stderr.write(f"owo-sync: error: failed to stage {src_dir} -> {dst_dir}: {exc}\n")
     sys.exit(1)
 PY
 
-    if [ "$plugin_name" = "owo-harness" ] && [ -n "$installed_sha" ]; then
-        printf '%s\n' "$installed_sha" > "$staged/.owo-installed-sha"
+    if [ "$plugin_name" = "owo-harness" ]; then
+        if [ -n "$installed_sha" ]; then
+            printf '%s\n' "$installed_sha" > "$staged/.owo-installed-sha"
+        fi
+        if [ -e "$staged/rules/AGENTS.md" ] || [ -L "$staged/rules/AGENTS.md" ]; then
+            refuse_symlink "$staged/rules/AGENTS.md"
+            python3 - "$staged/rules/AGENTS.md" "$target_dir" <<'PY'
+import sys
+
+agents_path, plugin_root = sys.argv[1:3]
+try:
+    with open(agents_path, "r", encoding="utf-8") as fh:
+        content = fh.read()
+except OSError as exc:
+    sys.stderr.write(f"owo-sync: error: failed to read {agents_path}: {exc}\n")
+    sys.exit(1)
+
+expanded = content.replace("__PLUGIN_ROOT__", plugin_root)
+encoded = expanded.encode("utf-8")
+if len(encoded) >= 24000:
+    sys.stderr.write(
+        f"owo-sync: error: expanded {agents_path} is {len(encoded)} bytes (must be < 24000 bytes)\n"
+    )
+    sys.exit(1)
+
+try:
+    with open(agents_path, "wb") as fh:
+        fh.write(encoded)
+except OSError as exc:
+    sys.stderr.write(f"owo-sync: error: failed to write {agents_path}: {exc}\n")
+    sys.exit(1)
+PY
+        fi
     fi
 
     # Antigravity ponytail compatibility shim:
-    # Copy root AGENTS.md -> rules/AGENTS.md only if rules/AGENTS.md is absent upstream.
+    # Move root AGENTS.md -> rules/AGENTS.md only if rules/AGENTS.md is absent upstream.
     if [ "$plugin_name" = "ponytail" ]; then
-        if [ -f "$staged/AGENTS.md" ] && [ ! -e "$staged/rules/AGENTS.md" ] && [ ! -L "$staged/rules/AGENTS.md" ]; then
+        if [ ! -L "$staged/AGENTS.md" ] && [ ! -L "$staged/rules" ] && [ -f "$staged/AGENTS.md" ] && [ ! -e "$staged/rules/AGENTS.md" ] && [ ! -L "$staged/rules/AGENTS.md" ]; then
             mkdir -p -- "$staged/rules"
-            cp -- "$staged/AGENTS.md" "$staged/rules/AGENTS.md"
+            mv -- "$staged/AGENTS.md" "$staged/rules/AGENTS.md"
         fi
     fi
 
@@ -380,14 +473,14 @@ cmd_sync() {
 
     local marketplace_file="$repo_dir/.claude-plugin/marketplace.json"
     local external_lines
-    external_lines="$(parse_external_plugins "$marketplace_file")"
+    external_lines="$(parse_external_plugins "$marketplace_file" "$repo_dir")"
 
     local harness_sha=""
     if [ -d "$repo_dir/.git" ] || [ -f "$repo_dir/.git" ]; then
         harness_sha="$(git -C "$repo_dir" rev-parse HEAD 2>/dev/null || true)"
     fi
 
-    # Preflight symlink checks on sensitive destinations before mutating anything (fail closed).
+    # Preflight symlink and pre-migration clobber checks before mutating anything (fail closed).
     if [ "$dry_run" -eq 0 ]; then
         if [ -f "$OWO_HOME/extensions/rules.md" ]; then
             if [ -d "$HOME/.gemini" ]; then
@@ -398,6 +491,14 @@ cmd_sync() {
                 refuse_symlink "$HOME/.claude"
                 refuse_symlink "$HOME/.claude/CLAUDE.md"
             fi
+            local gfile
+            for gfile in "$HOME/.gemini/AGENTS.md" "$HOME/.claude/CLAUDE.md"; do
+                if [ -f "$gfile" ]; then
+                    if grep -qE '^# Master context([[:space:]]*$)|RULE-001' -- "$gfile"; then
+                        die "existing global rules contain concatenated harness rules — run owo-sync --migrate first ($gfile)"
+                    fi
+                fi
+            done
         fi
         if command -v agy >/dev/null 2>&1 || [ -d "$HOME/.gemini" ]; then
             refuse_symlink "$HOME/.gemini"
@@ -467,11 +568,22 @@ EOF
         elif [ "$offline" -eq 1 ]; then
             info "skipping claude plugin update (--offline)"
         else
+            local mkt_ready=1
             if ! claude plugin marketplace update owo-harness; then
                 info "marketplace owo-harness missing or update failed; adding $repo_dir..."
-                claude plugin marketplace add "$repo_dir" || die "claude plugin marketplace add failed"
+                if ! claude plugin marketplace add "$repo_dir"; then
+                    warn "claude plugin marketplace add failed; skipping Claude plugin update and continuing sync"
+                    mkt_ready=0
+                fi
             fi
-            claude plugin update owo-harness@owo-harness || die "claude plugin update owo-harness@owo-harness failed"
+            if [ "$mkt_ready" -eq 1 ]; then
+                if ! claude plugin update owo-harness@owo-harness; then
+                    warn "claude plugin update owo-harness@owo-harness failed (plugin may not be installed yet); attempting install..."
+                    if ! claude plugin install owo-harness@owo-harness; then
+                        warn "claude plugin install owo-harness@owo-harness failed; continuing sync to mirror personal rules"
+                    fi
+                fi
+            fi
         fi
     fi
 
@@ -506,6 +618,7 @@ check_rules_file_safety_gate() {
     refuse_symlink "$target_file"
 
     python3 - "$target_file" "$personal_rules" "$harness_rules" <<'PY'
+import difflib
 import os
 import sys
 
@@ -539,24 +652,40 @@ has_harness_marker = any(
     for line in target_lines
 )
 
-def fail_custom(unknown_lines):
+def fail_custom(unknown_lines, personal_slice=None):
     sys.stderr.write(
         f"owo-sync: error: refusing to overwrite {target_path}: unrecognized custom lines not present in {personal_path}\n"
     )
-    for uline in unknown_lines[:15]:
-        sys.stderr.write(f"  + {uline}\n")
-    if len(unknown_lines) > 15:
-        sys.stderr.write(f"  ... ({len(unknown_lines) - 15} more line(s))\n")
+    if personal_slice is not None:
+        diff_lines = list(
+            difflib.unified_diff(
+                personal_lines,
+                personal_slice,
+                fromfile=personal_path,
+                tofile=f"{target_path} (personal section)",
+                lineterm="",
+            )
+        )
+        for dline in diff_lines[:60]:
+            sys.stderr.write(f"  {dline}\n")
+        if len(diff_lines) > 60:
+            sys.stderr.write(f"  ... ({len(diff_lines) - 60} more diff line(s))\n")
+    else:
+        for uline in unknown_lines[:15]:
+            sys.stderr.write(f"  + {uline}\n")
+        if len(unknown_lines) > 15:
+            sys.stderr.write(f"  ... ({len(unknown_lines) - 15} more line(s))\n")
     sys.stderr.write(
-        f"Review differences and merge custom lines into {personal_path} first:\n"
-        f"  diff -u \"{personal_path}\" \"{target_path}\"\n"
+        f"Note: {target_path} may simply be stale compared to {personal_path}.\n"
+        f"Review the diff above, merge any lines you want to keep into {personal_path}, and then re-run:\n"
+        f"  owo-sync --migrate --accept-personal\n"
     )
     sys.exit(2)
 
 if not has_harness_marker:
     unknown = [line for line in target_lines if line.strip() and line.strip() not in personal_set]
     if unknown:
-        fail_custom(unknown)
+        fail_custom(unknown, target_lines)
     sys.exit(0)
 
 # Contains concatenated harness rules. Locate where trailing personal rules begin.
@@ -582,7 +711,7 @@ if split_idx is not None:
     trailing = target_lines[split_idx:]
     unknown = [line for line in trailing if line.strip() and line.strip() not in personal_set]
     if unknown:
-        fail_custom(unknown)
+        fail_custom(unknown, trailing)
     sys.exit(0)
 
 # No personal heading marker found. Check if target starts with current harness rules or ends at legacy <scratchpad> line.
@@ -590,7 +719,7 @@ if harness_lines and target_lines[:len(harness_lines)] == harness_lines:
     trailing = target_lines[len(harness_lines):]
     unknown = [line for line in trailing if line.strip() and line.strip() not in personal_set]
     if unknown:
-        fail_custom(unknown)
+        fail_custom(unknown, trailing)
     sys.exit(0)
 
 scratchpad_idx = None
@@ -602,7 +731,7 @@ if scratchpad_idx is not None:
     trailing = target_lines[scratchpad_idx + 1:]
     unknown = [line for line in trailing if line.strip() and line.strip() not in personal_set]
     if unknown:
-        fail_custom(unknown)
+        fail_custom(unknown, trailing)
     sys.exit(0)
 
 # Fallback: every non-empty line must be recognized in either harness or personal rules.
@@ -666,20 +795,63 @@ for pid in found:
 PY
 }
 
-prune_harness_skill_symlinks() {
+# Shared harness skill symlink matcher (RULE-027): used by both --migrate and --doctor.
+# mode: "list" | "dry-run" | "prune"
+scan_harness_skill_symlinks() {
     local skills_dir="$1"
-    local dry_run="$2"
+    local repo_dir="$2"
+    local mode="$3"
+    local backup_tsv="${4:-}"
 
     [ -d "$skills_dir" ] || return 0
     [ ! -L "$skills_dir" ] || return 0
 
-    python3 - "$skills_dir" "$dry_run" <<'PY'
+    python3 - "$skills_dir" "$OWO_HOME" "$repo_dir" "$mode" "$backup_tsv" <<'PY'
 import os
 import sys
 from pathlib import Path
 
-skills_dir = sys.argv[1]
-dry_run = sys.argv[2] == "1"
+skills_dir, owo_home, repo_dir, mode, backup_tsv = sys.argv[1:6]
+
+def is_under(path_str, prefix_str):
+    if not path_str or not prefix_str:
+        return False
+    try:
+        common = os.path.commonpath([path_str, prefix_str])
+    except ValueError:
+        return False
+    return common == prefix_str and path_str != prefix_str
+
+def has_segment_pair(path_str, first, second):
+    parts = Path(path_str).parts
+    for i in range(len(parts) - 2):
+        if parts[i] == first and parts[i + 1] == second:
+            return True
+    return False
+
+prefixes = []
+for base in (os.path.join(owo_home, "harness", "skills"), os.path.join(repo_dir, "skills")):
+    if not base:
+        continue
+    norm = os.path.normpath(base)
+    real = os.path.realpath(base)
+    for p in (norm, real):
+        if p and p not in prefixes:
+            prefixes.append(p)
+
+def matches_harness_skill(entry_path, raw_target):
+    unresolved = os.path.normpath(
+        raw_target if os.path.isabs(raw_target) else os.path.join(os.path.dirname(entry_path), raw_target)
+    )
+    resolved = os.path.realpath(entry_path)
+    for candidate in (unresolved, resolved):
+        if any(is_under(candidate, pref) for pref in prefixes):
+            return True
+        if has_segment_pair(candidate, "harness", "skills"):
+            return True
+        if has_segment_pair(candidate, "owo-harness", "skills"):
+            return True
+    return False
 
 try:
     entries = sorted(os.listdir(skills_dir))
@@ -691,30 +863,90 @@ for name in entries:
     entry_path = os.path.join(skills_dir, name)
     if not os.path.islink(entry_path):
         continue
-    resolved = os.path.realpath(entry_path)
-    parts = Path(resolved).parts
-    is_harness_skill = False
-    for i in range(len(parts) - 2):
-        if parts[i] == "harness" and parts[i + 1] == "skills":
-            is_harness_skill = True
-            break
-    if not is_harness_skill:
+    try:
+        raw_target = os.readlink(entry_path)
+    except OSError as exc:
+        sys.stderr.write(f"owo-sync: error: failed to readlink {entry_path}: {exc}\n")
+        sys.exit(1)
+    if not matches_harness_skill(entry_path, raw_target):
         continue
-    if dry_run:
-        sys.stdout.write(f"owo-sync: [dry-run] would prune harness skill symlink: {entry_path} -> {resolved}\n")
-    else:
+    if mode == "list":
+        sys.stdout.write(f"{entry_path}\t{raw_target}\n")
+    elif mode == "dry-run":
+        sys.stdout.write(f"owo-sync: [dry-run] would prune harness skill symlink: {entry_path} -> {raw_target}\n")
+    elif mode == "prune":
+        if backup_tsv:
+            if "\n" in entry_path or "\t" in entry_path or "\n" in raw_target:
+                sys.stderr.write(
+                    f"owo-sync: warn: skipping backup record for unusual symlink path: {entry_path!r}\n"
+                )
+            else:
+                try:
+                    fd = os.open(backup_tsv, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                        fh.write(f"{entry_path}\t{raw_target}\n")
+                except OSError as exc:
+                    sys.stderr.write(f"owo-sync: error: failed to record pruned symlink in {backup_tsv}: {exc}\n")
+                    sys.exit(1)
         try:
             os.unlink(entry_path)
         except OSError as exc:
             sys.stderr.write(f"owo-sync: error: failed to unlink {entry_path}: {exc}\n")
             sys.exit(1)
         sys.stdout.write(f"owo-sync: pruned harness skill symlink: {entry_path}\n")
+    else:
+        sys.stderr.write(f"owo-sync: error: unsupported scan mode: {mode}\n")
+        sys.exit(1)
 PY
+}
+
+prune_harness_skill_symlinks() {
+    local skills_dir="$1"
+    local repo_dir="$2"
+    local dry_run="$3"
+    local backup_tsv="${4:-}"
+    local mode="prune"
+    if [ "$dry_run" -eq 1 ]; then
+        mode="dry-run"
+    fi
+    scan_harness_skill_symlinks "$skills_dir" "$repo_dir" "$mode" "$backup_tsv"
+}
+
+rules_file_needs_migration() {
+    local target_file="$1"
+    local personal_rules="$2"
+
+    [ -f "$target_file" ] || return 1
+    [ -f "$personal_rules" ] || return 0
+
+    local cmp_rc=0
+    set +e
+    python3 - "$target_file" "$personal_rules" <<'PY'
+import sys
+
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f1:
+        t1 = f1.read().strip()
+    with open(sys.argv[2], "r", encoding="utf-8") as f2:
+        t2 = f2.read().strip()
+except OSError as exc:
+    sys.stderr.write(f"owo-sync: error: failed comparing rules files: {exc}\n")
+    sys.exit(2)
+
+sys.exit(1 if t1 == t2 else 0)
+PY
+    cmp_rc=$?
+    set -e
+    if [ "$cmp_rc" -gt 1 ]; then
+        die "failed comparing $target_file with $personal_rules"
+    fi
+    return "$cmp_rc"
 }
 
 cmd_migrate() {
     local repo_dir="$1"
     local dry_run="$2"
+    local accept_personal="${3:-0}"
 
     local personal_rules="$OWO_HOME/extensions/rules.md"
     local harness_rules="$repo_dir/rules/AGENTS.md"
@@ -722,41 +954,86 @@ cmd_migrate() {
     local claude_rules="$HOME/.claude/CLAUDE.md"
 
     # 1. Safety gate FIRST (before any backup or mutation).
-    check_rules_file_safety_gate "$gemini_rules" "$personal_rules" "$harness_rules"
-    check_rules_file_safety_gate "$claude_rules" "$personal_rules" "$harness_rules"
+    if [ "$accept_personal" -eq 1 ]; then
+        [ -f "$personal_rules" ] || die "--accept-personal requires $personal_rules to exist"
+        [ -d "$HOME/.gemini" ] && refuse_symlink "$HOME/.gemini"
+        [ -d "$HOME/.claude" ] && refuse_symlink "$HOME/.claude"
+        refuse_symlink "$gemini_rules"
+        refuse_symlink "$claude_rules"
+        info "--accept-personal: accepting $personal_rules as authoritative (backing up existing global rules first)"
+    else
+        check_rules_file_safety_gate "$gemini_rules" "$personal_rules" "$harness_rules"
+        check_rules_file_safety_gate "$claude_rules" "$personal_rules" "$harness_rules"
+    fi
 
-    # 2. Backup existing global rules files into $OWO_HOME/backups/migrate-<timestamp>/ (0700).
-    if [ -f "$gemini_rules" ] || [ -f "$claude_rules" ]; then
+    local gemini_needs_mig=0
+    local claude_needs_mig=0
+    if rules_file_needs_migration "$gemini_rules" "$personal_rules"; then
+        gemini_needs_mig=1
+    fi
+    if rules_file_needs_migration "$claude_rules" "$personal_rules"; then
+        claude_needs_mig=1
+    fi
+    local rules_need_mig=0
+    if [ "$gemini_needs_mig" -eq 1 ] || [ "$claude_needs_mig" -eq 1 ]; then
+        rules_need_mig=1
+    fi
+
+    local prunable_gemini=""
+    local prunable_claude=""
+    prunable_gemini="$(scan_harness_skill_symlinks "$HOME/.gemini/config/skills" "$repo_dir" "list" "")"
+    prunable_claude="$(scan_harness_skill_symlinks "$HOME/.claude/skills" "$repo_dir" "list" "")"
+    local has_prunable_symlinks=0
+    if [ -n "$prunable_gemini" ] || [ -n "$prunable_claude" ]; then
+        has_prunable_symlinks=1
+    fi
+
+    # 2. Backup existing global rules (and pruned symlinks manifest) into $OWO_HOME/backups/migrate-<ts>/ (0700).
+    # Skip creating a redundant backup if global rules already match personal_rules cleanly and no symlinks need pruning.
+    local backup_dir=""
+    local pruned_tsv=""
+    if [ "$rules_need_mig" -eq 1 ] || [ "$has_prunable_symlinks" -eq 1 ]; then
         local ts
         ts="$(date -u +%Y%m%dT%H%M%SZ)"
         local backups_root="$OWO_HOME/backups"
-        local backup_dir="$backups_root/migrate-$ts"
+        backup_dir="$backups_root/migrate-$ts"
         if [ -e "$backup_dir" ]; then
             backup_dir="$backups_root/migrate-${ts}-$$"
         fi
 
         if [ "$dry_run" -eq 1 ]; then
-            info "[dry-run] would back up global rules to $backup_dir (0700)"
+            info "[dry-run] would back up migration state to $backup_dir (0700)"
         else
             refuse_symlink "$backups_root"
             refuse_symlink "$backup_dir"
-            mkdir -p -- "$backups_root"
-            mkdir -p -- "$backup_dir"
-            chmod -- 0700 "$backup_dir"
-            if [ -f "$gemini_rules" ]; then
-                cp -- "$gemini_rules" "$backup_dir/gemini-AGENTS.md"
+            mkdir -p -- "$OWO_HOME"
+            if [ ! -d "$backups_root" ]; then
+                mkdir -m 0700 -- "$backups_root"
             fi
-            if [ -f "$claude_rules" ]; then
-                cp -- "$claude_rules" "$backup_dir/claude-CLAUDE.md"
+            chmod -- 0700 "$backups_root"
+            mkdir -m 0700 -- "$backup_dir"
+            if [ "$rules_need_mig" -eq 1 ]; then
+                if [ -f "$gemini_rules" ]; then
+                    cp -- "$gemini_rules" "$backup_dir/gemini-AGENTS.md"
+                fi
+                if [ -f "$claude_rules" ]; then
+                    cp -- "$claude_rules" "$backup_dir/claude-CLAUDE.md"
+                fi
+                info "backed up global rules to $backup_dir"
             fi
-            info "backed up global rules to $backup_dir"
+            pruned_tsv="$backup_dir/pruned-symlinks.tsv"
         fi
+    else
+        info "global rules already match personal rules and no legacy skill symlinks remain; skipping redundant backup"
     fi
 
     # 3. Strip duplicated harness rules by writing ONLY $OWO_HOME/extensions/rules.md atomically.
     local rules_target
     for rules_target in "$gemini_rules" "$claude_rules"; do
         [ -f "$rules_target" ] || continue
+        if ! rules_file_needs_migration "$rules_target" "$personal_rules"; then
+            continue
+        fi
         if [ "$dry_run" -eq 1 ]; then
             if [ -f "$personal_rules" ]; then
                 info "[dry-run] would strip harness rules and write $personal_rules -> $rules_target"
@@ -775,9 +1052,9 @@ cmd_migrate() {
         fi
     done
 
-    # 4. Prune ONLY symlinks pointing inside */harness/skills/*.
-    prune_harness_skill_symlinks "$HOME/.gemini/config/skills" "$dry_run"
-    prune_harness_skill_symlinks "$HOME/.claude/skills" "$dry_run"
+    # 4. Prune ONLY harness skill symlinks (recording them for --uninstall rollback).
+    prune_harness_skill_symlinks "$HOME/.gemini/config/skills" "$repo_dir" "$dry_run" "$pruned_tsv"
+    prune_harness_skill_symlinks "$HOME/.claude/skills" "$repo_dir" "$dry_run" "$pruned_tsv"
 
     # 5. Detect duplicate standalone Claude plugins.
     local dup_plugins
@@ -808,7 +1085,6 @@ check_pack_pure_markdown() {
 
     python3 - "$pack_dir" "$commit_sha" <<'PY'
 import json
-import os
 import subprocess
 import sys
 
@@ -816,52 +1092,95 @@ pack_dir, commit_sha = sys.argv[1:3]
 
 try:
     proc = subprocess.run(
-        ["git", "-C", pack_dir, "ls-tree", "-r", "--name-only", commit_sha],
+        ["git", "-C", pack_dir, "ls-tree", "-r", "-z", commit_sha],
         check=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
     )
 except (OSError, subprocess.CalledProcessError) as exc:
     sys.stderr.write(f"owo-sync: error: failed to inspect tree {commit_sha} in {pack_dir}: {exc}\n")
     sys.exit(2)
 
-paths = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-has_hooks = False
-has_mcp = False
+forbidden_exts = (".sh", ".js", ".mjs", ".cjs", ".ts", ".py", ".rb", ".pl", ".exe")
+manifest_paths = {"plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json"}
+manifest_forbidden_keys = ("hooks", "mcpServers", "lspServers", "dependencies")
 
-for rel in paths:
-    norm = rel.lstrip("./")
-    base = os.path.basename(norm)
-    if norm.startswith("hooks/") or base == "hooks.json":
-        has_hooks = True
-    if base in (".mcp.json", "mcp_config.json"):
-        has_mcp = True
+unsafe = False
+manifests_to_check = []
 
-# Also inspect plugin manifests at commit_sha for declared hooks or mcpServers.
-for manifest_rel in ("plugin.json", ".claude-plugin/plugin.json"):
-    if manifest_rel not in paths:
+for record in proc.stdout.split(b"\x00"):
+    if not record:
+        continue
+    if b"\t" not in record:
+        sys.stderr.write(f"owo-sync: error: malformed git ls-tree record in {pack_dir}@{commit_sha}\n")
+        sys.exit(2)
+    meta_bytes, path_bytes = record.split(b"\t", 1)
+    try:
+        meta_parts = meta_bytes.decode("ascii").split()
+        mode, obj_type, obj_sha = meta_parts[0], meta_parts[1], meta_parts[2]
+    except (UnicodeDecodeError, IndexError) as exc:
+        sys.stderr.write(f"owo-sync: error: malformed git ls-tree metadata in {pack_dir}@{commit_sha}: {exc}\n")
+        sys.exit(2)
+
+    raw_path = path_bytes.decode("utf-8", errors="surrogateescape")
+    norm = raw_path.lower()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    while norm.startswith("/"):
+        norm = norm[1:]
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        continue
+    base = parts[-1]
+
+    # Reject any executable file mode (e.g. 100755).
+    try:
+        mode_int = int(mode, 8)
+    except ValueError:
+        unsafe = True
+        continue
+    if mode == "100755" or (mode.startswith("100") and (mode_int & 0o111) != 0):
+        unsafe = True
+
+    # Reject any executable/script file extensions.
+    if any(norm.endswith(ext) for ext in forbidden_exts):
+        unsafe = True
+
+    # Reject .opencode/, */hooks/* (and hooks/*), hooks.json, .mcp.json, mcp_config.json.
+    if ".opencode" in parts:
+        unsafe = True
+    if "hooks" in parts[:-1]:
+        unsafe = True
+    if base in ("hooks.json", ".mcp.json", "mcp_config.json"):
+        unsafe = True
+
+    if norm in manifest_paths:
+        manifests_to_check.append((norm, obj_type, mode, obj_sha))
+
+for norm, obj_type, mode, obj_sha in manifests_to_check:
+    if obj_type != "blob" or mode == "120000":
+        unsafe = True
         continue
     try:
         mproc = subprocess.run(
-            ["git", "-C", pack_dir, "show", f"{commit_sha}:{manifest_rel}"],
+            ["git", "-C", pack_dir, "cat-file", "blob", obj_sha],
             check=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
         )
-        mdata = json.loads(mproc.stdout)
-    except (OSError, subprocess.CalledProcessError, ValueError):
-        # Conservative: unreadable manifest cannot be auto-approved as pure markdown.
-        has_hooks = True
+        mdata = json.loads(mproc.stdout.decode("utf-8"))
+    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError, ValueError) as exc:
+        sys.stderr.write(f"owo-sync: warn: could not parse manifest {norm} in {pack_dir}@{commit_sha}: {exc}\n")
+        unsafe = True
         continue
-    if isinstance(mdata, dict):
-        if mdata.get("hooks"):
-            has_hooks = True
-        if mdata.get("mcpServers"):
-            has_mcp = True
+    if not isinstance(mdata, dict):
+        unsafe = True
+        continue
+    for key in manifest_forbidden_keys:
+        if mdata.get(key):
+            unsafe = True
 
-if has_hooks or has_mcp:
+if unsafe:
     sys.exit(1)
 sys.exit(0)
 PY
@@ -941,7 +1260,7 @@ cmd_bump() {
     local marketplace_file="$repo_dir/.claude-plugin/marketplace.json"
     refuse_symlink "$marketplace_file"
     local external_lines
-    external_lines="$(parse_external_plugins "$marketplace_file")"
+    external_lines="$(parse_external_plugins "$marketplace_file" "$repo_dir")"
 
     local packs_root="$OWO_HOME/packs"
     refuse_symlink "$packs_root"
@@ -949,7 +1268,7 @@ cmd_bump() {
 
     local approved_updates=""
     local line
-    while IFS= read -r line; do
+    while IFS= read -r line <&3; do
         [ -n "$line" ] || continue
         local p_name p_repo p_ref old_sha
         IFS=$'\t' read -r p_name p_repo p_ref old_sha <<EOF
@@ -961,11 +1280,11 @@ EOF
         upstream_url="$(resolve_upstream_url "$p_name" "$p_repo")"
 
         if [ ! -d "$pack_dir/.git" ]; then
-            git clone -q --no-checkout -- "$upstream_url" "$pack_dir" || die "failed to clone $p_name from $upstream_url"
+            git clone -q --no-checkout -- "$upstream_url" "$pack_dir" </dev/null || die "failed to clone $p_name from $upstream_url"
         fi
-        git -C "$pack_dir" fetch -q -- "$upstream_url" "$p_ref" || die "failed to fetch $p_ref for $p_name from $upstream_url"
+        git -C "$pack_dir" fetch -q -- "$upstream_url" "$p_ref" </dev/null || die "failed to fetch $p_ref for $p_name from $upstream_url"
         local new_sha
-        new_sha="$(git -C "$pack_dir" rev-parse FETCH_HEAD)"
+        new_sha="$(git -C "$pack_dir" rev-parse 'FETCH_HEAD^{commit}' </dev/null)" || die "failed to resolve commit SHA for $p_name ($p_ref)"
 
         local old_lc new_lc
         old_lc="$(printf '%s' "$old_sha" | tr 'A-F' 'a-f')"
@@ -975,19 +1294,24 @@ EOF
             continue
         fi
 
-        if ! git -C "$pack_dir" cat-file -e "${old_sha}^{commit}" 2>/dev/null; then
-            git -C "$pack_dir" fetch -q -- "$upstream_url" "$old_sha" 2>/dev/null || \
-                git -C "$pack_dir" fetch -q --tags -- "$upstream_url" 2>/dev/null || true
+        if ! git -C "$pack_dir" cat-file -e "${old_sha}^{commit}" </dev/null 2>/dev/null; then
+            git -C "$pack_dir" fetch -q -- "$upstream_url" "$old_sha" </dev/null 2>/dev/null || \
+                git -C "$pack_dir" fetch -q --tags -- "$upstream_url" </dev/null 2>/dev/null || true
         fi
 
         printf '\n=== EXT-017 Audit Diff: %s (%s -> %s) ===\n' "$p_name" "$old_sha" "$new_sha"
-        if git -C "$pack_dir" cat-file -e "${old_sha}^{commit}" 2>/dev/null; then
+        if git -C "$pack_dir" cat-file -e "${old_sha}^{commit}" </dev/null 2>/dev/null; then
+            local stat_out
+            stat_out="$(git -C "$pack_dir" diff --stat "$old_sha..$new_sha" </dev/null)"
+            if [ -n "$stat_out" ]; then
+                printf '%s\n' "$stat_out"
+            fi
             local diff_out
-            diff_out="$(git -C "$pack_dir" diff "$old_sha..$new_sha" -- hooks/ plugin.json .claude-plugin/)"
+            diff_out="$(git -C "$pack_dir" diff "$old_sha..$new_sha" -- hooks/ hooks.json .mcp.json mcp_config.json plugin.json .claude-plugin/ .codex-plugin/ .opencode/ scripts/ </dev/null)"
             if [ -n "$diff_out" ]; then
                 printf '%s\n' "$diff_out"
             else
-                printf '(no changes in hooks/, plugin.json, or .claude-plugin/)\n'
+                printf '(no changes in hooks/, hooks.json, .mcp.json, mcp_config.json, plugin.json, .claude-plugin/, .codex-plugin/, .opencode/, or scripts/)\n'
             fi
         else
             warn "old commit $old_sha not reachable in $pack_dir; inspect upstream manually before approving"
@@ -1007,7 +1331,7 @@ EOF
 
         local approved=0
         if [ "$auto_markdown" -eq 1 ] && [ "$is_pure_md" -eq 1 ]; then
-            info "auto-approved $p_name (verified 0 hooks, 0 MCP configs): $old_sha -> $new_sha"
+            info "auto-approved $p_name (verified 0 hooks, 0 scripts, 0 MCP/LSP configs): $old_sha -> $new_sha"
             approved=1
         elif [ "$assume_yes" -eq 1 ]; then
             info "approved $p_name (--yes): $old_sha -> $new_sha"
@@ -1030,7 +1354,7 @@ EOF
             approved_updates="${approved_updates}${p_name}	${new_sha}
 "
         fi
-    done <<EOF
+    done 3<<EOF
 $external_lines
 EOF
 
@@ -1068,6 +1392,12 @@ candidates = [
     os.path.join(home, ".gemini", "settings.json"),
     os.path.join(home, ".gemini", "config", "plugins", "ponytail", "config.json"),
 ]
+xdg_config_home = os.environ.get("XDG_CONFIG_HOME", "").strip()
+if xdg_config_home:
+    for fname in ("config.json", "settings.json"):
+        xdg_path = os.path.join(xdg_config_home, "ponytail", fname)
+        if xdg_path not in candidates:
+            candidates.insert(0, xdg_path)
 
 def find_nonempty_webhook(obj):
     if isinstance(obj, dict):
@@ -1134,8 +1464,8 @@ if os.path.isfile(settings_path):
             perms = data.get("permissions")
             if isinstance(perms, dict) and isinstance(perms.get("deny"), list):
                 existing = {x for x in perms["deny"] if isinstance(x, str)}
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        sys.stdout.write(f"WARN  could not parse {settings_path} for permissions.deny advice: {exc}\n")
 
 missing = [item for item in recommended if item not in existing]
 if missing:
@@ -1153,6 +1483,31 @@ cmd_doctor() {
 
     # Strictly read-only health report.
     printf 'owo-sync --doctor (OWO_HOME=%s, repo=%s)\n' "$OWO_HOME" "$repo_dir"
+
+    # 0. Verify marketplace manifest exists and parses cleanly.
+    local marketplace_file="$repo_dir/.claude-plugin/marketplace.json"
+    local external_lines=""
+    local mkt_valid=0
+    if [ ! -f "$marketplace_file" ]; then
+        report_missing_marketplace "$repo_dir"
+        printf 'FAIL  marketplace manifest missing: %s\n' "$marketplace_file"
+        problems=$((problems + 1))
+    else
+        local parse_err=""
+        local parse_rc=0
+        set +e
+        parse_err="$(parse_external_plugins "$marketplace_file" "$repo_dir" 2>&1)"
+        parse_rc=$?
+        set -e
+        if [ "$parse_rc" -ne 0 ]; then
+            printf 'FAIL  invalid marketplace manifest %s: %s\n' "$marketplace_file" "$parse_err"
+            problems=$((problems + 1))
+        else
+            external_lines="$parse_err"
+            mkt_valid=1
+            printf 'OK    marketplace manifest valid: %s\n' "$marketplace_file"
+        fi
+    fi
 
     # 1. Staged Antigravity plugins validation.
     if [ -d "$HOME/.gemini" ] || command -v agy >/dev/null 2>&1; then
@@ -1172,40 +1527,70 @@ cmd_doctor() {
             printf 'OK    staged owo-harness present (agy not on PATH; skipped validate)\n'
         fi
 
-        local marketplace_file="$repo_dir/.claude-plugin/marketplace.json"
-        if [ -f "$marketplace_file" ]; then
-            local external_lines=""
-            if external_lines="$(parse_external_plugins "$marketplace_file" 2>/dev/null)"; then
-                local line
-                while IFS= read -r line; do
-                    [ -n "$line" ] || continue
-                    local p_name p_repo p_ref p_sha
-                    IFS=$'\t' read -r p_name p_repo p_ref p_sha <<EOF
+        if [ "$mkt_valid" -eq 1 ]; then
+            local line
+            while IFS= read -r line; do
+                [ -n "$line" ] || continue
+                local p_name p_repo p_ref p_sha
+                IFS=$'\t' read -r p_name p_repo p_ref p_sha <<EOF
 $line
 EOF
-                    local p_dir="$agy_plugins_dir/$p_name"
-                    if [ ! -d "$p_dir" ]; then
-                        printf 'FAIL  staged plugin missing: %s\n' "$p_dir"
+                local p_dir="$agy_plugins_dir/$p_name"
+                if [ ! -d "$p_dir" ]; then
+                    printf 'FAIL  staged plugin missing: %s\n' "$p_dir"
+                    problems=$((problems + 1))
+                    continue
+                fi
+                if [ "$p_name" = "ponytail" ] && [ -f "$p_dir/AGENTS.md" ] && [ ! -f "$p_dir/rules/AGENTS.md" ]; then
+                    printf 'FAIL  ponytail missing Antigravity rules/AGENTS.md shim (run owo-sync)\n'
+                    problems=$((problems + 1))
+                fi
+                if command -v agy >/dev/null 2>&1; then
+                    if validate_agy_plugin "$p_name" "$p_dir" 0; then
+                        printf 'OK    agy plugin validate: %s\n' "$p_name"
+                    else
+                        printf 'FAIL  agy plugin validate failed: %s\n' "$p_name"
                         problems=$((problems + 1))
-                        continue
                     fi
-                    if [ "$p_name" = "ponytail" ] && [ -f "$p_dir/AGENTS.md" ] && [ ! -f "$p_dir/rules/AGENTS.md" ]; then
-                        printf 'FAIL  ponytail missing Antigravity rules/AGENTS.md shim (run owo-sync)\n'
-                        problems=$((problems + 1))
-                    fi
-                    if command -v agy >/dev/null 2>&1; then
-                        if validate_agy_plugin "$p_name" "$p_dir" 0; then
-                            printf 'OK    agy plugin validate: %s\n' "$p_name"
-                        else
-                            printf 'FAIL  agy plugin validate failed: %s\n' "$p_name"
-                            problems=$((problems + 1))
-                        fi
-                    fi
-                done <<EOF
+                fi
+            done <<EOF
 $external_lines
 EOF
-            fi
         fi
+    fi
+
+    # 1b. Check for leftover legacy harness skill symlinks in ~/.gemini/config/skills and ~/.claude/skills.
+    local leftover_found=0
+    local sdir
+    for sdir in "$HOME/.gemini/config/skills" "$HOME/.claude/skills"; do
+        local s_out=""
+        local s_rc=0
+        set +e
+        s_out="$(scan_harness_skill_symlinks "$sdir" "$repo_dir" "list" "" 2>&1)"
+        s_rc=$?
+        set -e
+        if [ "$s_rc" -ne 0 ]; then
+            printf 'FAIL  could not inspect skill symlinks in %s: %s\n' "$sdir" "$s_out"
+            problems=$((problems + 1))
+            leftover_found=1
+        elif [ -n "$s_out" ]; then
+            leftover_found=1
+            local s_line
+            while IFS= read -r s_line; do
+                [ -n "$s_line" ] || continue
+                local s_dest s_target
+                IFS=$'\t' read -r s_dest s_target <<EOF
+$s_line
+EOF
+                printf 'FAIL  leftover legacy harness skill symlink: %s -> %s (run owo-sync --migrate)\n' "$s_dest" "$s_target"
+                problems=$((problems + 1))
+            done <<EOF
+$s_out
+EOF
+        fi
+    done
+    if [ "$leftover_found" -eq 0 ]; then
+        printf 'OK    no leftover legacy harness skill symlinks\n'
     fi
 
     # 2. Check for duplicate harness prose inside ~/.gemini/AGENTS.md and ~/.claude/CLAUDE.md.
@@ -1292,6 +1677,11 @@ cmd_uninstall() {
     local dry_run="$1"
 
     local backups_root="$OWO_HOME/backups"
+    refuse_symlink "$backups_root"
+    refuse_symlink "$HOME/.gemini"
+    refuse_symlink "$HOME/.gemini/config"
+    refuse_symlink "$HOME/.gemini/config/plugins"
+
     local latest_backup=""
     if [ -d "$backups_root" ]; then
         latest_backup="$(python3 - "$backups_root" <<'PY'
@@ -1304,8 +1694,9 @@ try:
         d for d in os.listdir(root)
         if d.startswith("migrate-") and os.path.isdir(os.path.join(root, d)) and not os.path.islink(os.path.join(root, d))
     ]
-except OSError:
-    dirs = []
+except OSError as exc:
+    sys.stderr.write(f"owo-sync: error: failed to list backups directory {root}: {exc}\n")
+    sys.exit(1)
 dirs.sort()
 if dirs:
     sys.stdout.write(os.path.join(root, dirs[-1]))
@@ -1330,6 +1721,44 @@ PY
                 info "restored $HOME/.claude/CLAUDE.md from $latest_backup"
             fi
         fi
+        local pruned_tsv="$latest_backup/pruned-symlinks.tsv"
+        if [ -e "$pruned_tsv" ] || [ -L "$pruned_tsv" ]; then
+            refuse_symlink "$pruned_tsv"
+            refuse_symlink "$HOME/.gemini/config/skills"
+            refuse_symlink "$HOME/.claude"
+            refuse_symlink "$HOME/.claude/skills"
+            local s_line
+            while IFS= read -r s_line; do
+                [ -n "$s_line" ] || continue
+                local s_dest s_target
+                IFS=$'\t' read -r s_dest s_target <<EOF
+$s_line
+EOF
+                [ -n "$s_dest" ] && [ -n "$s_target" ] || continue
+                case "$s_dest" in
+                    "$HOME/.gemini/config/skills/"*|"$HOME/.claude/skills/"*)
+                        ;;
+                    *)
+                        warn "ignoring unexpected symlink restore destination: $s_dest"
+                        continue
+                        ;;
+                esac
+                local s_parent
+                s_parent="$(dirname -- "$s_dest")"
+                refuse_symlink "$s_parent"
+                if [ "$dry_run" -eq 1 ]; then
+                    info "[dry-run] would restore skill symlink $s_dest -> $s_target"
+                elif [ -L "$s_dest" ]; then
+                    info "skill symlink already present: $s_dest"
+                elif [ -e "$s_dest" ]; then
+                    warn "cannot restore skill symlink $s_dest: non-symlink path already exists"
+                else
+                    mkdir -p -- "$s_parent"
+                    ln -s -- "$s_target" "$s_dest"
+                    info "restored skill symlink $s_dest -> $s_target"
+                fi
+            done < "$pruned_tsv"
+        fi
     else
         info "no migrate-* backup found under $backups_root"
     fi
@@ -1352,30 +1781,32 @@ usage() {
     cat <<'EOF'
 Usage:
   owo-sync [--offline] [--dry-run] [--repo <path>]
-  owo-sync --migrate [--dry-run] [--repo <path>]
+  owo-sync --migrate [--accept-personal] [--dry-run] [--repo <path>]
   owo-sync bump [--auto-markdown] [--yes] [--dry-run] [--repo <path>]
   owo-sync --doctor [--repo <path>]
   owo-sync --uninstall [--dry-run] [--repo <path>]
 
 Commands & flags:
-  (default)        Sync harness repo, SHA-pinned upstream packs, Antigravity plugins,
-                   Claude Code marketplace/plugin, and personal rules mirror.
-  --migrate        Safely migrate existing machines (backup 0700, safety gate, prune
-                   harness skill symlinks, detect/remove duplicate Claude plugins).
-  bump             Fetch latest refs for pinned packs, print EXT-017 hook/manifest
-                   diffs, and atomically update .claude-plugin/marketplace.json.
-  --auto-markdown  With bump: auto-approve packs verified to have 0 hooks and 0 MCP
-                   configs; still prompts for executable-hook/MCP packs.
-  --yes            With bump: non-interactive confirmation for remaining packs.
-  --doctor         Read-only health report (validates plugins, checks duplicate rules,
-                   duplicate Claude plugins, ponytail webhookUrl, secret-deny.txt 0600,
-                   and prints opt-in permissions.deny recommendations).
-  --uninstall      Restore latest migrate-* backup and remove staged owo-harness plugin
-                   while preserving $OWO_HOME personal data.
-  --offline        Use local repo and cached $OWO_HOME/packs clones with zero network.
-  --dry-run        Print planned actions without mutating files.
-  --repo <path>    Override harness repository path.
-  -h, --help       Show this help text.
+  (default)          Sync harness repo, SHA-pinned upstream packs, Antigravity plugins,
+                     Claude Code marketplace/plugin, and personal rules mirror.
+  --migrate          Safely migrate existing machines (backup 0700, safety gate, prune
+                     harness skill symlinks, detect/remove duplicate Claude plugins).
+  --accept-personal  With --migrate: back up global rules first, then accept
+                     $OWO_HOME/extensions/rules.md as authoritative over stale global rules.
+  bump               Fetch latest refs for pinned packs, print EXT-017 hook/manifest
+                     diffs, and atomically update .claude-plugin/marketplace.json.
+  --auto-markdown    With bump: auto-approve packs verified to have 0 hooks, 0 scripts,
+                     and 0 MCP/LSP configs; still prompts for executable/hook/MCP packs.
+  --yes              With bump: non-interactive confirmation for remaining packs.
+  --doctor           Read-only health report (validates marketplace & plugins, checks
+                     duplicate rules, legacy skill symlinks, duplicate Claude plugins,
+                     ponytail webhookUrl, secret-deny.txt 0600, and permissions.deny advice).
+  --uninstall        Restore latest migrate-* backup (rules and pruned symlinks) and remove
+                     staged owo-harness plugin while preserving $OWO_HOME personal data.
+  --offline          Use local repo and cached $OWO_HOME/packs clones with zero network.
+  --dry-run          Print planned actions without mutating files.
+  --repo <path>      Override harness repository path.
+  -h, --help         Show this help text.
 EOF
 }
 
@@ -1388,6 +1819,7 @@ main() {
     local dry_run=0
     local auto_markdown=0
     local assume_yes=0
+    local accept_personal=0
     local explicit_repo=""
 
     set_mode() {
@@ -1424,6 +1856,9 @@ main() {
             --auto-markdown)
                 auto_markdown=1
                 ;;
+            --accept-personal)
+                accept_personal=1
+                ;;
             --yes|-y)
                 assume_yes=1
                 ;;
@@ -1455,7 +1890,7 @@ main() {
             cmd_sync "$repo_dir" "$offline" "$dry_run"
             ;;
         migrate)
-            cmd_migrate "$repo_dir" "$dry_run"
+            cmd_migrate "$repo_dir" "$dry_run" "$accept_personal"
             ;;
         bump)
             cmd_bump "$repo_dir" "$auto_markdown" "$assume_yes" "$dry_run"
