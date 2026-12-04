@@ -79,7 +79,8 @@ jobs:
       - name: Privacy leak gate
         run: |
           set +e
-          matches=$(git grep -n -I -E '[c]onstdecimals9|[c]onst-decimals-harness|/[V]olumes/[A-Za-z0-9._-]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|/[U]sers/[A-Za-z0-9._-]+|[L]hava|[B]abylon|[c]lockwork' -- ':!*.lock')
+          # .owo-spec/ is a verbatim mirror of OwO-Workshop/owo-spec verified by check-owo-spec.yml
+          matches=$(git grep -n -I -E '[c]onstdecimals9|[c]onst-decimals-harness|/[V]olumes/[A-Za-z0-9._-]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|/[U]sers/[A-Za-z0-9._-]+|[L]hava|[B]abylon|[c]lockwork' -- ':!*.lock' ':!.owo-spec')
           rc=$?
           set -e
           if [ "$rc" -gt 1 ]; then
