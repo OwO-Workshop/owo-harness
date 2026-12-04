@@ -99,12 +99,31 @@ make_upstream_pack() {
     local bare_dir="$base_dir/bare-$pack_name.git"
 
     git_init_repo "$work_dir"
-    printf '{\n  "name": "%s",\n  "version": "1.0.0"\n}\n' "$pack_name" > "$work_dir/plugin.json"
+    if [ "$pack_kind" != "claude-only" ]; then
+        printf '{\n  "name": "%s",\n  "version": "1.0.0"\n}\n' "$pack_name" > "$work_dir/plugin.json"
+    fi
 
     case "$pack_kind" in
         markdown)
             mkdir -p -- "$work_dir/skills/tdd"
             printf '# TDD Skill\n' > "$work_dir/skills/tdd/SKILL.md"
+            ;;
+        claude-only)
+            mkdir -p -- "$work_dir/.claude-plugin" "$work_dir/skills/engineering/tdd"
+            printf '# TDD Skill\n' > "$work_dir/skills/engineering/tdd/SKILL.md"
+            cat > "$work_dir/.claude-plugin/plugin.json" <<'JSON'
+{
+  "name": "mattpocock-skills",
+  "version": "1.3.2",
+  "description": "Matt Pocock skills",
+  "author": {
+    "name": "Matt Pocock",
+    "url": "https://www.aihero.dev"
+  },
+  "keywords": ["tdd"],
+  "skills": ["./skills/engineering/tdd"]
+}
+JSON
             ;;
         ponytail)
             mkdir -p -- "$work_dir/hooks" "$work_dir/.claude-plugin"
@@ -234,6 +253,19 @@ if [ "\${MOCK_AGY_FAIL_STRICT_NAME:-}" != "" ]; then
                 ;;
         esac
     done
+fi
+if [ "\$1" = "plugin" ] && [ "\$2" = "validate" ]; then
+    target_dir=""
+    for arg in "\$@"; do
+        target_dir="\$arg"
+    done
+    if [ -d "\$target_dir" ] \
+        && [ ! -f "\$target_dir/plugin.json" ] \
+        && [ ! -f "\$target_dir/.antigravity-plugin/plugin.json" ] \
+        && [ ! -f "\$target_dir/.gemini-plugin/plugin.json" ]; then
+        echo "plugin.json: no plugin.json found at the plugin root" >&2
+        exit 1
+    fi
 fi
 exit 0
 EOF
@@ -1296,6 +1328,40 @@ doc22_warn_rc=$?
 set -e
 check "--doctor fails on malformed settings.json" [ "$doc22_warn_rc" -ne 0 ]
 check_contains "--doctor emits explicit WARN on malformed settings.json (RULE-025)" "WARN" "$doc22_warn_out"
+
+# ---------------------------------------------------------------------------
+# 23. Claude-only upstream plugin (.claude-plugin/plugin.json, no root plugin.json)
+# ---------------------------------------------------------------------------
+f23="$scratch_root/case-claude-only-pack"
+mkdir -p -- "$f23/home/.gemini" "$f23/home/.owo/extensions"
+make_stub_bins "$f23/stubs" "$f23/stub.log"
+IFS=$'\t' read -r mp23_bare mp23_work mp23_sha < <(make_upstream_pack "$f23" "mattpocock-skills" "claude-only")
+IFS=$'\t' read -r pt23_bare pt23_work pt23_sha < <(make_upstream_pack "$f23" "ponytail" "ponytail")
+make_harness_repo "$f23" "$f23/home/.owo/harness" "$mp23_sha" "$pt23_sha" >/dev/null
+printf '## My rules\n- Claude-only test.\n' > "$f23/home/.owo/extensions/rules.md"
+
+set +e
+sync23_out="$(env -i HOME="$f23/home" PATH="$f23/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp23_bare,ponytail=$pt23_bare" \
+    "$owo_sync_bin" 2>&1)"
+sync23_rc=$?
+set -e
+check "owo-sync succeeds for Claude-only upstream pack (synthesizes Antigravity plugin.json)" [ "$sync23_rc" -eq 0 ]
+check "synthesized plugin.json exists for mattpocock-skills" \
+    [ -f "$f23/home/.gemini/config/plugins/mattpocock-skills/plugin.json" ]
+if [ -f "$f23/home/.gemini/config/plugins/mattpocock-skills/plugin.json" ]; then
+    mp23_parsed="$(python3 - "$f23/home/.gemini/config/plugins/mattpocock-skills/plugin.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print(d.get("name", ""), d.get("version", ""), repr(d.get("author")), d.get("skills"), "keywords" in d)
+PY
+)"
+    check_eq "synthesized plugin.json unwraps author dict, preserves skills, drops unknown keys" \
+        "mattpocock-skills 1.3.2 'Matt Pocock' ['./skills/engineering/tdd'] False" "$mp23_parsed"
+fi
+# Ensure ponytail's existing root plugin.json is preserved (not overwritten by .claude-plugin/plugin.json)
+check_contains "existing root plugin.json is preserved for ponytail" \
+    '"name": "ponytail"' "$(cat "$f23/home/.gemini/config/plugins/ponytail/plugin.json")"
 
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
