@@ -21,26 +21,14 @@ fi
 
 script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 default_root="$(CDPATH='' cd -- "$script_dir/.." && pwd)"
-plugin_root="${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-$default_root}}"
+plugin_root="${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-${PLUGIN_ROOT:-$default_root}}}"
 while [ "${#plugin_root}" -gt 1 ] && [ "${plugin_root%"/"}" != "$plugin_root" ]; do
     plugin_root="${plugin_root%/}"
 done
 
 if [ -f "$default_root/tools/lib/owo-home.sh" ]; then
     # shellcheck disable=SC1091
-    . "$default_root/tools/lib/owo-home.sh"
-elif [ -z "${OWO_HOME:-}" ]; then
-    if [ -n "${HOME:-}" ]; then
-        if [ -e "$HOME/.owo" ] || [ -L "$HOME/.owo" ]; then
-            OWO_HOME="$HOME/.owo"
-        elif [ -e "$HOME/context" ] || [ -L "$HOME/context" ]; then
-            OWO_HOME="$HOME/context"
-        else
-            OWO_HOME="$HOME/.owo"
-        fi
-    else
-        OWO_HOME=""
-    fi
+    . "$default_root/tools/lib/owo-home.sh" || OWO_HOME="${OWO_HOME:-}"
 fi
 
 # Read optional stdin JSON payload without blocking an interactive tty.
@@ -65,6 +53,25 @@ append_note() {
         notes="${notes}
 $1"
     fi
+}
+
+# Strict [A-Za-z0-9._-] sanitizer (max 80 chars, no traversal/control chars) per RULE-038.
+sanitize_slug() {
+    local raw="$1"
+    local cleaned
+    cleaned="$(printf '%s' "$raw" | LC_ALL=C tr -cd 'A-Za-z0-9._-' | cut -c1-80)"
+    while [ "${cleaned#.}" != "$cleaned" ]; do
+        cleaned="${cleaned#.}"
+    done
+    while [ "${cleaned%.}" != "$cleaned" ]; do
+        cleaned="${cleaned%.}"
+    done
+    case "$cleaned" in
+        *..*)
+            cleaned="$(printf '%s' "$cleaned" | sed 's/\.\.\.*/-/g')"
+            ;;
+    esac
+    printf '%s' "$cleaned"
 }
 
 # Resolve HEAD SHA locally without network calls (reads loose ref directly when possible).
@@ -108,13 +115,30 @@ fi
 
 # Check 2: Personal rules drift between $OWO_HOME/extensions/rules.md and harness global rules file.
 if [ -n "${OWO_HOME:-}" ] && [ -n "${HOME:-}" ] && [ -f "$OWO_HOME/extensions/rules.md" ]; then
+    skip_rules_drift=0
+    target_rules=""
     if [ "$mode" = "agy" ]; then
         target_rules="$HOME/.gemini/AGENTS.md"
     else
-        target_rules="$HOME/.claude/CLAUDE.md"
+        # Skip Claude rules drift check under Codex-only sessions or when Claude config dir does not exist.
+        if { [ -n "${CODEX_PLUGIN_ROOT:-}" ] || [ -n "${PLUGIN_DATA:-}" ]; } && [ -z "${CLAUDE_PROJECT_DIR:-}" ]; then
+            skip_rules_drift=1
+        else
+            claude_config_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+            while [ "${#claude_config_dir}" -gt 1 ] && [ "${claude_config_dir%"/"}" != "$claude_config_dir" ]; do
+                claude_config_dir="${claude_config_dir%/}"
+            done
+            if [ ! -d "$claude_config_dir" ]; then
+                skip_rules_drift=1
+            else
+                target_rules="$claude_config_dir/CLAUDE.md"
+            fi
+        fi
     fi
-    if [ ! -f "$target_rules" ] || ! cmp -s "$OWO_HOME/extensions/rules.md" "$target_rules"; then
-        append_note "Personal rules in $OWO_HOME/extensions/rules.md changed — run owo-sync"
+    if [ "$skip_rules_drift" -eq 0 ] && [ -n "$target_rules" ]; then
+        if [ ! -f "$target_rules" ] || ! cmp -s "$OWO_HOME/extensions/rules.md" "$target_rules"; then
+            append_note "Personal rules in $OWO_HOME/extensions/rules.md changed — run owo-sync"
+        fi
     fi
 fi
 
@@ -142,6 +166,7 @@ if [ -n "${OWO_HOME:-}" ] && [ -d "$OWO_HOME/audits" ]; then
                 /^\[/ { in_origin=0 }
                 in_origin && /^[[:space:]]*url[[:space:]]*=/ {
                     sub(/^[[:space:]]*url[[:space:]]*=[[:space:]]*/, "", $0)
+                    sub(/\r$/, "", $0)
                     print $0
                     exit
                 }
@@ -153,12 +178,28 @@ if [ -n "${OWO_HOME:-}" ] && [ -d "$OWO_HOME/audits" ]; then
         gh_log=""
         if [ -n "$origin_url" ]; then
             stripped_url="${origin_url%.git}"
-            gh_slug="$(printf '%s' "$stripped_url" | sed -nE 's#.*github\.com[:/]([^/]+)/([^/]+)$#\1-\2#p')"
-            if [ -n "$gh_slug" ]; then
-                gh_log="${gh_slug}.md"
+            # Reject any URL with control chars, whitespace, or non-slug characters in owner/repo (RULE-038).
+            raw_gh_slug="$(printf '%s' "$stripped_url" | LC_ALL=C sed -nE 's#.*github\.com[:/]([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)$#\1-\2#p')"
+            if [ -n "$raw_gh_slug" ]; then
+                case "$raw_gh_slug" in
+                    *..*|.*)
+                        raw_gh_slug=""
+                        ;;
+                esac
+            fi
+            if [ -n "$raw_gh_slug" ]; then
+                gh_slug="$(sanitize_slug "$raw_gh_slug")"
+                if [ -n "$gh_slug" ]; then
+                    gh_log="${gh_slug}.md"
+                fi
             fi
         fi
-        folder_log="$(basename -- "$repo_root").md"
+
+        folder_slug="$(sanitize_slug "$(basename -- "$repo_root")")"
+        if [ -z "$folder_slug" ]; then
+            folder_slug="repo"
+        fi
+        folder_log="${folder_slug}.md"
 
         audit_log="$folder_log"
         if [ -n "$gh_log" ] && [ -f "$OWO_HOME/audits/$gh_log" ]; then
@@ -211,7 +252,10 @@ if [ -n "${OWO_HOME:-}" ] && [ -d "$OWO_HOME/audits" ]; then
                     }
                 ' "$audit_file")"
             fi
-            project_name="${audit_log%.md}"
+            project_name="$(sanitize_slug "${audit_log%.md}")"
+            if [ -z "$project_name" ]; then
+                project_name="repo"
+            fi
             append_note "Daily audit due for ${project_name} (RULE-021): run ${next_audit}"
         fi
     fi

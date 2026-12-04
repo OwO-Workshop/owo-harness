@@ -10,6 +10,11 @@ const pluginRoot = path.resolve(currentDir, '../..');
 const rulesFilePath = path.join(pluginRoot, 'rules', 'AGENTS.md');
 const skillsDirectoryPath = path.join(pluginRoot, 'skills');
 
+const OPENCODE_GUARD_NOTE = [
+  'RULE-036 (OpenCode self-enforced — no PreToolUse hook): never read secrets (~/.ssh, ~/.aws, ~/.gnupg, .env*, *.pem/*.p12/*.p8/*.key, credentials.json, $OWO_HOME/credentials except README/connection-guide); use scoped scripts (tools/secret-access/README.md).',
+  'RULE-039 (OpenCode self-enforced — no PreToolUse hook): never edit or write inside $OWO_HOME/repos/** or this plugin root.',
+].join('\n');
+
 function loadExpandedRules(rootPath, rulesPath) {
   let rawRules;
   try {
@@ -20,7 +25,8 @@ function loadExpandedRules(rootPath, rulesPath) {
       { cause: error },
     );
   }
-  return rawRules.replaceAll('__PLUGIN_ROOT__', rootPath);
+  const expanded = rawRules.replaceAll('__PLUGIN_ROOT__', rootPath).trimEnd();
+  return `${expanded}\n\n${OPENCODE_GUARD_NOTE}\n`;
 }
 
 function stripWrappingQuotes(value) {
@@ -47,38 +53,19 @@ function parseSkillMarkdown(rawContent, fallbackId, filePath) {
     };
   }
 
-  const closingIdx = normalized.indexOf('\n---\n', 4);
-  if (closingIdx === -1) {
+  const frontmatterMatch = /^---\n([\s\S]*?)\n---[^\S\n]*(?:\n|$)([\s\S]*)$/.exec(normalized);
+  if (!frontmatterMatch) {
     throw new Error(`owo-harness: unterminated YAML frontmatter in ${filePath}`);
   }
 
-  const frontmatterLines = normalized.slice(4, closingIdx).split('\n');
-  const body = normalized.slice(closingIdx + 5).trim();
+  const frontmatterLines = frontmatterMatch[1].split('\n');
+  const body = frontmatterMatch[2].trim();
   const metadata = {};
 
-  for (let index = 0; index < frontmatterLines.length; index += 1) {
-    const line = frontmatterLines[index];
+  for (const line of frontmatterLines) {
     const match = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
     if (!match) continue;
-    const key = match[1];
-    const rawValue = match[2].trim();
-
-    if (rawValue === '>' || rawValue === '>-' || rawValue === '|' || rawValue === '|-') {
-      const blockLines = [];
-      while (index + 1 < frontmatterLines.length) {
-        const nextLine = frontmatterLines[index + 1];
-        if (nextLine === '' || /^\s+/.test(nextLine)) {
-          blockLines.push(nextLine.trim());
-          index += 1;
-        } else {
-          break;
-        }
-      }
-      const separator = rawValue.startsWith('>') ? ' ' : '\n';
-      metadata[key] = blockLines.filter((entry) => entry.length > 0).join(separator);
-    } else {
-      metadata[key] = stripWrappingQuotes(rawValue);
-    }
+    metadata[match[1]] = stripWrappingQuotes(match[2]);
   }
 
   return {
@@ -167,11 +154,7 @@ export default {
         if (!Array.isArray(output.system)) {
           output.system = [];
         }
-        if (output.system.length > 0) {
-          output.system[output.system.length - 1] += `\n\n${rulesText}`;
-        } else {
-          output.system.push(rulesText);
-        }
+        output.system.push(rulesText);
       },
     };
   },

@@ -6,12 +6,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/inject-rules.sh\" SessionStart",
+            "command": "\"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-.}}/scripts/inject-rules.sh\" SessionStart",
             "timeout": 10
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-checks.sh\" claude",
+            "command": "\"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-.}}/scripts/session-checks.sh\" claude",
             "timeout": 10
           }
         ]
@@ -22,7 +22,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/inject-rules.sh\" SubagentStart",
+            "command": "\"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-.}}/scripts/inject-rules.sh\" SubagentStart",
             "timeout": 10
           }
         ]
@@ -30,11 +30,11 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Read|Edit|Write|Grep|Glob|Bash",
+        "matcher": "Read|Edit|MultiEdit|Write|NotebookEdit|Grep|Glob|Bash|apply_patch",
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/secret-guard.sh\" claude",
+            "command": "\"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-.}}/scripts/secret-guard.sh\" claude",
             "timeout": 10
           }
         ]
@@ -42,11 +42,11 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Write",
+        "matcher": "Artifact",
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/tools/artifact/hook.sh\"",
+            "command": "\"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-.}}/tools/artifact/hook.sh\"",
             "timeout": 10
           }
         ]
