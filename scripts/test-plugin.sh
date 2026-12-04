@@ -91,6 +91,7 @@ expected_skills = {
     "./skills/agent-fuzzing",
     "./skills/control-panel",
     "./skills/wipe-agent-context",
+    "./skills/owo-ui",
 }
 assert set(pj["skills"]) == expected_skills, (pj["skills"], expected_skills)
 
@@ -262,7 +263,8 @@ const ctx = {
   },
 };
 await plugin.setup(ctx);
-assert.ok(addedSkills.length >= 6, `expected >= 6 skills, got ${addedSkills.length}`);
+assert.ok(addedSkills.length >= 8, `expected >= 8 skills, got ${addedSkills.length}`);
+assert.ok(addedSkills.some((s) => s.name === 'owo-ui'), 'OpenCode plugin must load owo-ui skill');
 assert.equal(typeof sessionHooks.context, 'function');
 assert.equal(typeof sessionHooks.compaction, 'function');
 
@@ -783,6 +785,63 @@ sc_noclaude_home="$scratch_dir/sc-noclaude-home"
 mkdir -p "$sc_noclaude_home"
 out_noclaude="$(printf '{"cwd":"%s"}' "$sc_repo" | env -u CLAUDE_CONFIG_DIR -u CODEX_PLUGIN_ROOT -u PLUGIN_DATA HOME="$sc_noclaude_home" OWO_HOME="$sc_owo" PLUGIN_ROOT="$sc_plugin" bash "$checks_script" claude)"
 check "session-checks skips personal rules drift when ~/.claude does not exist" [ "$out_noclaude" = "{}" ]
+
+# ---------------------------------------------------------------------------
+# 9. owo-ui skill (pure agentskills.io) & synced .owo-spec ui-kit/themes
+# ---------------------------------------------------------------------------
+
+check "skills/owo-ui/SKILL.md is pure agentskills.io and documents owo ui, owo config/mcp, and Pillar 5 approval cards" python3 - "$repo_root" <<'PY'
+import os
+import re
+import sys
+
+root = sys.argv[1]
+skill_path = os.path.join(root, "skills", "owo-ui", "SKILL.md")
+assert os.path.isfile(skill_path), f"missing {skill_path}"
+
+with open(skill_path, "r", encoding="utf-8") as fh:
+    text = fh.read()
+
+m = re.match(r"^---\n([\s\S]*?)\n---\n([\s\S]*)$", text)
+assert m, "missing valid YAML frontmatter"
+fm, body = m.group(1), m.group(2)
+
+assert re.search(r"^name:\s*owo-ui\s*$", fm, re.M), fm
+assert re.search(r"^description:\s*.+$", fm, re.M), fm
+assert "disable-model-invocation" not in fm, "owo-ui must remain model-invocable"
+assert not re.search(r"/(?:owo-harness|claude|mattpocock-skills):", text), "must not contain Claude-only slash prefixes"
+
+for required in (
+    "owo config",
+    "owo mcp",
+    "owo ui",
+    "config",
+    "mux",
+    "speak",
+    "hardware",
+    "harness",
+    "install",
+    "owo-ui://",
+    "WKWebView",
+    "127.0.0.1",
+    "X-OwO-Token",
+    "Pillar 5",
+    "owo ui approve",
+    "mcp-policy.toml",
+    "allow_orchestrate",
+    "OwO Speak",
+):
+    assert required in body, f"skills/owo-ui/SKILL.md missing required concept: {required}"
+
+for spec_rel in (
+    ".owo-spec/themes/themes.json",
+    ".owo-spec/themes/themes.css",
+    ".owo-spec/ui-kit/owo-ui.css",
+    ".owo-spec/ui-kit/owo-ui.js",
+    ".owo-spec/ui-kit/README.md",
+):
+    assert os.path.isfile(os.path.join(root, spec_rel)), f"missing synced spec file: {spec_rel}"
+PY
 
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"

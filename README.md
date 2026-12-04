@@ -19,7 +19,7 @@ Every tool in **[The OwO Line](https://constdecimalserrno.dev/owo/)** works stan
 |---|---|---|---|
 | **Common Hub** | **OwO Spec** | [`OwO-Workshop/owo-spec`](https://github.com/OwO-Workshop/owo-spec) | Master charter, security & Apple Silicon policies, product design docs, JSON Schemas (`schemas/v1/`), Brand Kit, tokens |
 | **Layer 0** | **OwO Harness & OwO Monitor** *(this repo)* | **[`OwO-Workshop/owo-harness`](https://github.com/OwO-Workshop/owo-harness)** | **Agent-agnostic native plugin rules, skills, guides, status line, browser control panel, and native Apple Silicon Rust TUI keep-awake dashboard** |
-| **Layer 1 (Control)** | **OwO Control**, `owo` CLI/TUI & `owo mcp` | [`OwO-Workshop/owo-control`](https://github.com/OwO-Workshop/owo-control) | Optional native SwiftUI/AppKit/Metal configuration hub & Hardware Studio, `owo-config-core`, standalone zero-network `owo mcp` router, `owo-hw-broker`, 3-zone verified installer |
+| **Layer 1 (Control)** | **OwO Control**, `owo` CLI, `owo ui` & `owo mcp` | [`OwO-Workshop/owo-control`](https://github.com/OwO-Workshop/owo-control) | Unified `owo` CLI, on-demand local WebView UI (`owo ui <product>` via `OwO Mux` `WKWebView` or hardened loopback browser), `owo-config-core`, standalone zero-network `owo mcp` router, `owo-hw-broker`, 3-zone verified installer |
 | **Layer 1 (Cockpit)** | **OwO Mux & OwO Buddy** | [`OwO-Workshop/owo-mux`](https://github.com/OwO-Workshop/owo-mux) | Native Apple Silicon Rust/GPUI Metal multiplexer for parallel local & remote SSH agent sessions with clean-room 2-color pixel companions |
 | **Layer 1 (Voice)** | **OwO Speak** | [`OwO-Workshop/owo-speak`](https://github.com/OwO-Workshop/owo-speak) | Native Apple Silicon zero-network local dictation and encrypted `.owoe` raw meeting transcription |
 | **Layer 2 (Hardware)** | **OwO Terminal, OwO Pad, OwO Studio & OwO Helper** | [`OwO-Workshop/owo-hardware`](https://github.com/OwO-Workshop/owo-hardware) | 100% FOSS (`build123d` + `KiCad 10` + `Blender 5.2.1 LTS`) CNC aluminum/brass AMOLED/audio companion (`ESP32-S3`), snap-on 3-key hot-swap keypad (`RP2040`/QMK), static web configurator, and macOS menu-bar hotkey helper |
@@ -103,7 +103,7 @@ For architectural rationale and contracts, see [`docs/DESIGN-PLUGIN.md`](docs/DE
 - `scripts/` — zero-token hook scripts and offline CI test suites (`test-sync.sh`, `test-plugin.sh`, `test-context-diet.sh`).
 - `rules/AGENTS.md` — the ~4.6 KB core rules every agent loads.
 - `guides/` — on-demand programming (incl. 4 test tiers & agent entry points), voice, workflow, and audits guides.
-- `skills/` — standard `agentskills.io` skills (`artifact`, `ticket-runbook`, `clean-slate-audit`, `cleanup-comments`, `agent-fuzzing`, `control-panel`, `wipe-agent-context`).
+- `skills/` — standard `agentskills.io` skills (`artifact`, `owo-ui`, `ticket-runbook`, `clean-slate-audit`, `cleanup-comments`, `agent-fuzzing`, `control-panel`, `wipe-agent-context`).
 - `assets/logo.svg` — clean-room OwO Buddy vector icon for the plugin manifest.
 - `docs/DESIGN-PLUGIN.md` — plugin encapsulation architecture, retired rule IDs, and security design doc.
 - `INSTALL.md` — quickstart + full machine setup guide for all 7 harnesses.
