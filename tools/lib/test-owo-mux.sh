@@ -44,7 +44,7 @@ fi
 if [ -n "${ZSH_VERSION:-}" ]; then
     shell_bin="${SHELL_BIN:-zsh}"
 else
-    shell_bin="${SHELL_BIN:-bash}"
+    shell_bin="${SHELL_BIN:-${BASH:-bash}}"
 fi
 
 make_unix_socket() {
@@ -145,17 +145,17 @@ assert_no_calls() {
     fi
 }
 
-# 1. owo_mux_register_app minimal invocation
+# 1. owo_mux_register_app minimal invocation (--title + target)
 rm -f "$call_log"
-out="$(run_helper 'owo_mux_register_app --title "Build Monitor"' \
+out="$(run_helper 'owo_mux_register_app --title "Build Monitor" --app-name "Build Monitor"' \
     "OWO_MUX_BIN=$stub_mux" \
     "OWO_MUX_SOCKET=$safe_sock" \
     'FAKE_OWO_MUX_STDOUT={"session_id":42}')"
 check_eq "owo_mux_register_app prints JSON result" '{"session_id":42}' "$out"
 assert_last_argv "owo_mux_register_app passes minimal argv" \
-    ctl --socket "$safe_sock" session register-app --title "Build Monitor"
+    ctl --socket "$safe_sock" session register-app --title "Build Monitor" --app-name "Build Monitor"
 
-# 2. owo_mux_register_app full flags + --adopt-session + metacharacters
+# 2. owo_mux_register_app full flags + --adopt-session (numeric and session-<n>) + metacharacters
 rm -f "$call_log"
 # shellcheck disable=SC2016
 out="$(run_helper 'owo_mux_register_app --title '\''Render "Watcher" $(id) `uname` ; *'\'' --bundle-id "com.example.render-watcher" --app-name "Render '\''Pro'\'' | Watcher" --pid 12345 --folder "Work & Tools" --adopt-session 7' \
@@ -173,15 +173,33 @@ assert_last_argv "owo_mux_register_app preserves spaces, quotes, metacharacters,
     --folder "Work & Tools" \
     --adopt-session 7
 
+rm -f "$call_log"
+run_helper 'owo_mux_register_app --title "Adopt Prefixed" --pid 9876 --adopt-session session-7' \
+    "OWO_MUX_BIN=$stub_mux" \
+    "OWO_MUX_SOCKET=$safe_sock" >/dev/null
+assert_last_argv "owo_mux_register_app accepts session-<n> for --adopt-session" \
+    ctl --socket "$safe_sock" session register-app \
+    --title "Adopt Prefixed" --pid 9876 --adopt-session session-7
+
 # 3. owo_mux_register_app validation failures
 for bad_case in \
     'owo_mux_register_app' \
-    'owo_mux_register_app --title ""' \
+    'owo_mux_register_app --title "No Target"' \
+    'owo_mux_register_app --title "" --app-name "App"' \
     'owo_mux_register_app --title' \
+    'owo_mux_register_app --title "App" --bundle-id ""' \
+    'owo_mux_register_app --title "App" --app-name ""' \
+    'owo_mux_register_app --title "App" --pid ""' \
+    'owo_mux_register_app --title "App" --pid 123 --folder ""' \
+    'owo_mux_register_app --title "App" --pid 123 --adopt-session ""' \
     'owo_mux_register_app --title "App" --pid 0' \
+    'owo_mux_register_app --title "App" --pid 00' \
     'owo_mux_register_app --title "App" --pid notapid' \
-    'owo_mux_register_app --title "App" --adopt-session nope' \
-    'owo_mux_register_app --title "App" --unknown flag'; do
+    'owo_mux_register_app --title "App" --pid 123 --adopt-session 0' \
+    'owo_mux_register_app --title "App" --pid 123 --adopt-session 00' \
+    'owo_mux_register_app --title "App" --pid 123 --adopt-session session-0' \
+    'owo_mux_register_app --title "App" --pid 123 --adopt-session nope' \
+    'owo_mux_register_app --title "App" --pid 123 --unknown flag'; do
     rm -f "$call_log"
     set +e
     err="$(run_helper "$bad_case" "OWO_MUX_BIN=$stub_mux" "OWO_MUX_SOCKET=$safe_sock" 2>&1 >/dev/null)"
@@ -219,6 +237,13 @@ run_helper 'owo_mux_set_status --id 42 --status running --subtitle ""' \
 assert_last_argv "owo_mux_set_status forwards empty --subtitle verbatim" \
     ctl --socket "$safe_sock" session set-status --id 42 --status running --subtitle ""
 
+rm -f "$call_log"
+run_helper 'owo_mux_set_status --id session-42 --status running --subtitle "-1 exit"' \
+    "OWO_MUX_BIN=$stub_mux" \
+    "OWO_MUX_SOCKET=$safe_sock" >/dev/null
+assert_last_argv "owo_mux_set_status accepts session-<n> and leading-dash --subtitle" \
+    ctl --socket "$safe_sock" session set-status --id session-42 --status running --subtitle "-1 exit"
+
 # 5. owo_mux_set_status rejects invalid statuses and malformed args (live AND offline)
 for bad_status in idle RUNNING alert "" "running;id"; do
     rm -f "$call_log"
@@ -237,9 +262,13 @@ err="$(run_helper 'owo_mux_set_status --id 42 --status bogus' "OWO_MUX_BIN=" "OW
 rc=$?
 set -e
 check "owo_mux_set_status still rejects invalid status when owo-mux is absent" [ "$rc" -ne 0 ]
+check "owo_mux_set_status prints stderr when offline invalid status rejected" [ -n "$err" ]
 
 for bad_case in \
     'owo_mux_set_status --status running' \
+    'owo_mux_set_status --id 0 --status running' \
+    'owo_mux_set_status --id 00 --status running' \
+    'owo_mux_set_status --id session-0 --status running' \
     'owo_mux_set_status --id abc --status running' \
     'owo_mux_set_status --id 42' \
     'owo_mux_set_status --id 42 --status running --subtitle'; do
@@ -264,12 +293,26 @@ assert_last_argv "owo_mux_stage_rect passes exact argv" \
     ctl --socket "$safe_sock" session stage-rect --id 42
 
 rm -f "$call_log"
-set +e
-run_helper 'owo_mux_stage_rect --id notanumber' "OWO_MUX_BIN=$stub_mux" "OWO_MUX_SOCKET=$safe_sock" >/dev/null 2>&1
-rc=$?
-set -e
-check "owo_mux_stage_rect rejects non-numeric --id" [ "$rc" -ne 0 ]
-assert_no_calls "owo_mux_stage_rect skips owo-mux on invalid --id"
+run_helper 'owo_mux_stage_rect --id session-42' \
+    "OWO_MUX_BIN=$stub_mux" \
+    "OWO_MUX_SOCKET=$safe_sock" >/dev/null
+assert_last_argv "owo_mux_stage_rect accepts session-<n>" \
+    ctl --socket "$safe_sock" session stage-rect --id session-42
+
+for bad_case in \
+    'owo_mux_stage_rect' \
+    'owo_mux_stage_rect --id 0' \
+    'owo_mux_stage_rect --id 00' \
+    'owo_mux_stage_rect --id notanumber' \
+    'owo_mux_stage_rect --id 42 --extra foo'; do
+    rm -f "$call_log"
+    set +e
+    run_helper "$bad_case" "OWO_MUX_BIN=$stub_mux" "OWO_MUX_SOCKET=$safe_sock" >/dev/null 2>&1
+    rc=$?
+    set -e
+    check "owo_mux_stage_rect rejects invalid args ($bad_case)" [ "$rc" -ne 0 ]
+    assert_no_calls "owo_mux_stage_rect skips owo-mux on invalid args ($bad_case)"
+done
 
 # 7. owo_mux_release_app
 rm -f "$call_log"
@@ -282,12 +325,25 @@ assert_last_argv "owo_mux_release_app passes exact argv" \
     ctl --socket "$safe_sock" session release-app --id 42
 
 rm -f "$call_log"
-set +e
-run_helper 'owo_mux_release_app' "OWO_MUX_BIN=$stub_mux" "OWO_MUX_SOCKET=$safe_sock" >/dev/null 2>&1
-rc=$?
-set -e
-check "owo_mux_release_app rejects missing --id" [ "$rc" -ne 0 ]
-assert_no_calls "owo_mux_release_app skips owo-mux on missing --id"
+run_helper 'owo_mux_release_app --id session-42' \
+    "OWO_MUX_BIN=$stub_mux" \
+    "OWO_MUX_SOCKET=$safe_sock" >/dev/null
+assert_last_argv "owo_mux_release_app accepts session-<n>" \
+    ctl --socket "$safe_sock" session release-app --id session-42
+
+for bad_case in \
+    'owo_mux_release_app' \
+    'owo_mux_release_app --id 0' \
+    'owo_mux_release_app --id notanumber' \
+    'owo_mux_release_app --id 42 --extra foo'; do
+    rm -f "$call_log"
+    set +e
+    run_helper "$bad_case" "OWO_MUX_BIN=$stub_mux" "OWO_MUX_SOCKET=$safe_sock" >/dev/null 2>&1
+    rc=$?
+    set -e
+    check "owo_mux_release_app rejects invalid args ($bad_case)" [ "$rc" -ne 0 ]
+    assert_no_calls "owo_mux_release_app skips owo-mux on invalid args ($bad_case)"
+done
 
 # 8. CLI failure propagation (RULE-025)
 rm -f "$call_log"
@@ -304,7 +360,7 @@ check_eq "helper preserves stderr from owo-mux ctl" '{"error":"session not found
 
 # 9. Clean fail-open no-op when owo-mux absent, socket absent, or inside SSH
 for helper_call in \
-    'owo_mux_register_app --title "Demo App"' \
+    'owo_mux_register_app --title "Demo App" --bundle-id "com.example.demo"' \
     'owo_mux_set_status --id 42 --status running --subtitle "ok"' \
     'owo_mux_stage_rect --id 42' \
     'owo_mux_release_app --id 42'; do
@@ -334,6 +390,11 @@ out_err="$(run_helper 'owo_mux_stage_rect --id 42' "OWO_MUX_BIN=$stub_mux" "OWO_
 check "SSH_TTY is clean no-op" [ -z "$out_err" ]
 assert_no_calls "SSH_TTY does not invoke stub"
 
+rm -f "$call_log"
+out_err="$(run_helper 'owo_mux_stage_rect --id 42' "OWO_MUX_BIN=$stub_mux" "OWO_MUX_SOCKET=$safe_sock" "SSH_CLIENT=10.0.0.2 50000 22" 2>&1)"
+check "SSH_CLIENT is clean no-op" [ -z "$out_err" ]
+assert_no_calls "SSH_CLIENT does not invoke stub"
+
 # 10. Fail-closed on unsafe/tampered sockets (never invoke owo-mux, exit non-zero)
 unsafe_perm_sock="$scratch_folder/unsafe-perm/control.sock"
 make_unix_socket "$unsafe_perm_sock" 0700 0644
@@ -350,6 +411,9 @@ ln -s "$safe_sock" "$symlink_sock"
 dangling_symlink_sock="$scratch_folder/dangling-symlink.sock"
 ln -s "$scratch_folder/does-not-exist.sock" "$dangling_symlink_sock"
 
+symlink_parent_dir="$scratch_folder/symlink-parent"
+ln -s "$scratch_folder/sock-dir" "$symlink_parent_dir"
+
 regular_file_sock="$scratch_folder/regular-file.sock"
 printf 'not a socket\n' > "$regular_file_sock"
 chmod 0600 "$regular_file_sock"
@@ -360,14 +424,17 @@ for bad_sock_desc in \
     "0777 parent dir|$unsafe_dir_sock" \
     "symlink socket|$symlink_sock" \
     "dangling symlink socket|$dangling_symlink_sock" \
+    "symlinked parent dir|$symlink_parent_dir/control.sock" \
     "regular file socket|$regular_file_sock" \
+    "trailing slash on unsafe socket|$unsafe_perm_sock/" \
+    "trailing slash on regular file|$regular_file_sock/" \
     "relative socket path|relative/control.sock" \
     "dot-dot traversal socket|$scratch_folder/sock-dir/../sock-dir/control.sock"; do
     desc="${bad_sock_desc%%|*}"
     bad_sock="${bad_sock_desc#*|}"
     rm -f "$call_log"
     set +e
-    err="$(run_helper 'owo_mux_register_app --title "Untrusted"' \
+    err="$(run_helper 'owo_mux_register_app --title "Untrusted" --app-name "Untrusted"' \
         "OWO_MUX_BIN=$stub_mux" \
         "OWO_MUX_SOCKET=$bad_sock" 2>&1 >/dev/null)"
     rc=$?

@@ -77,12 +77,30 @@ _owo_mux_path_syntax_is_safe() {
         *) return 1 ;;
     esac
     case "$socket_path" in
+        */) return 1 ;;
+    esac
+    case "$socket_path" in
         *[[:cntrl:]]*) return 1 ;;
     esac
     case "/$socket_path/" in
         *"/../"* | *"/./"*) return 1 ;;
     esac
     return 0
+}
+
+_owo_mux_is_positive_int() {
+    case "${1:-}" in
+        '' | 0* | *[!0123456789]*) return 1 ;;
+    esac
+    return 0
+}
+
+_owo_mux_is_valid_session_id() {
+    local session_id="${1:-}"
+    case "$session_id" in
+        session-*) _owo_mux_is_positive_int "${session_id#session-}" ;;
+        *) _owo_mux_is_positive_int "$session_id" ;;
+    esac
 }
 
 # True when the path is an absolute, non-symlink, user-only (no group/other bits) Unix domain socket
@@ -154,17 +172,42 @@ _owo_mux_ctl_session() {
     mux_bin="$(owo_mux_bin)" || return 0
     socket_path="$(owo_mux_socket_path)" || return 0
     if ! _owo_mux_path_syntax_is_safe "$socket_path"; then
-        echo "owo-mux: unsafe control socket path" >&2
+        printf '%s\n' "owo-mux: unsafe control socket path" >&2
         return 1
     fi
     if [ ! -e "$socket_path" ] && [ ! -L "$socket_path" ]; then
         return 0
     fi
     if ! owo_mux_socket_is_safe "$socket_path"; then
-        echo "owo-mux: refusing unsafe control socket: $socket_path" >&2
+        printf '%s\n' "owo-mux: refusing unsafe control socket: $socket_path" >&2
         return 1
     fi
     "$mux_bin" ctl --socket "$socket_path" session "$@"
+}
+
+_owo_mux_ctl_session_by_id() {
+    local caller="$1"
+    local subcmd="$2"
+    shift 2
+    local session_id=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --id)
+                [ "$#" -ge 2 ] || { printf '%s\n' "$caller: --id requires a value" >&2; return 1; }
+                session_id="$2"
+                shift 2
+                ;;
+            *)
+                printf '%s\n' "$caller: unknown argument: $1" >&2
+                return 1
+                ;;
+        esac
+    done
+    if ! _owo_mux_is_valid_session_id "$session_id"; then
+        printf '%s\n' "$caller: --id must be a positive integer or session-<n>" >&2
+        return 1
+    fi
+    _owo_mux_ctl_session "$subcmd" --id "$session_id"
 }
 
 # Registers or adopts a Docked External App Session and prints its JSON result (`{ "session_id": <u64> }`).
@@ -174,60 +217,56 @@ owo_mux_register_app() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --title)
-                [ "$#" -ge 2 ] || { echo "owo_mux_register_app: --title requires a value" >&2; return 1; }
+                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --title requires a non-empty value" >&2; return 1; }
                 app_title="$2"
                 shift 2
                 ;;
             --bundle-id)
-                [ "$#" -ge 2 ] || { echo "owo_mux_register_app: --bundle-id requires a value" >&2; return 1; }
+                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --bundle-id requires a non-empty value" >&2; return 1; }
                 bundle_id="$2"
                 shift 2
                 ;;
             --app-name)
-                [ "$#" -ge 2 ] || { echo "owo_mux_register_app: --app-name requires a value" >&2; return 1; }
+                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --app-name requires a non-empty value" >&2; return 1; }
                 app_name="$2"
                 shift 2
                 ;;
             --pid)
-                [ "$#" -ge 2 ] || { echo "owo_mux_register_app: --pid requires a value" >&2; return 1; }
+                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --pid requires a non-empty value" >&2; return 1; }
                 app_pid="$2"
                 shift 2
                 ;;
             --folder)
-                [ "$#" -ge 2 ] || { echo "owo_mux_register_app: --folder requires a value" >&2; return 1; }
+                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --folder requires a non-empty value" >&2; return 1; }
                 app_folder="$2"
                 shift 2
                 ;;
             --adopt-session)
-                [ "$#" -ge 2 ] || { echo "owo_mux_register_app: --adopt-session requires a value" >&2; return 1; }
+                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --adopt-session requires a non-empty value" >&2; return 1; }
                 adopt_session="$2"
                 shift 2
                 ;;
             *)
-                echo "owo_mux_register_app: unknown argument: $1" >&2
+                printf '%s\n' "owo_mux_register_app: unknown argument: $1" >&2
                 return 1
                 ;;
         esac
     done
     if [ -z "$app_title" ]; then
-        echo "owo_mux_register_app: --title is required and must be non-empty" >&2
+        printf '%s\n' "owo_mux_register_app: --title is required and must be non-empty" >&2
         return 1
     fi
-    if [ -n "$app_pid" ]; then
-        case "$app_pid" in
-            *[!0-9]* | 0)
-                echo "owo_mux_register_app: --pid must be a positive integer" >&2
-                return 1
-                ;;
-        esac
+    if [ -z "$bundle_id" ] && [ -z "$app_name" ] && [ -z "$app_pid" ]; then
+        printf '%s\n' "owo_mux_register_app: at least one of --bundle-id, --app-name, or --pid is required" >&2
+        return 1
     fi
-    if [ -n "$adopt_session" ]; then
-        case "$adopt_session" in
-            *[!0-9]*)
-                echo "owo_mux_register_app: --adopt-session must be an unsigned integer" >&2
-                return 1
-                ;;
-        esac
+    if [ -n "$app_pid" ] && ! _owo_mux_is_positive_int "$app_pid"; then
+        printf '%s\n' "owo_mux_register_app: --pid must be a positive integer" >&2
+        return 1
+    fi
+    if [ -n "$adopt_session" ] && ! _owo_mux_is_valid_session_id "$adopt_session"; then
+        printf '%s\n' "owo_mux_register_app: --adopt-session must be a positive integer or session-<n>" >&2
+        return 1
     fi
     set -- register-app --title "$app_title"
     if [ -n "$bundle_id" ]; then
@@ -255,37 +294,35 @@ owo_mux_set_status() {
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --id)
-                [ "$#" -ge 2 ] || { echo "owo_mux_set_status: --id requires a value" >&2; return 1; }
+                [ "$#" -ge 2 ] || { printf '%s\n' "owo_mux_set_status: --id requires a value" >&2; return 1; }
                 session_id="$2"
                 shift 2
                 ;;
             --status)
-                [ "$#" -ge 2 ] || { echo "owo_mux_set_status: --status requires a value" >&2; return 1; }
+                [ "$#" -ge 2 ] || { printf '%s\n' "owo_mux_set_status: --status requires a value" >&2; return 1; }
                 app_status="$2"
                 shift 2
                 ;;
             --subtitle)
-                [ "$#" -ge 2 ] || { echo "owo_mux_set_status: --subtitle requires a value" >&2; return 1; }
+                [ "$#" -ge 2 ] || { printf '%s\n' "owo_mux_set_status: --subtitle requires a value" >&2; return 1; }
                 app_subtitle="$2"
                 has_subtitle=1
                 shift 2
                 ;;
             *)
-                echo "owo_mux_set_status: unknown argument: $1" >&2
+                printf '%s\n' "owo_mux_set_status: unknown argument: $1" >&2
                 return 1
                 ;;
         esac
     done
-    case "$session_id" in
-        '' | *[!0-9]*)
-            echo "owo_mux_set_status: --id must be an unsigned integer" >&2
-            return 1
-            ;;
-    esac
+    if ! _owo_mux_is_valid_session_id "$session_id"; then
+        printf '%s\n' "owo_mux_set_status: --id must be a positive integer or session-<n>" >&2
+        return 1
+    fi
     case "$app_status" in
         running | needs_attention | error | stopped) ;;
         *)
-            echo "owo_mux_set_status: invalid --status '$app_status' (expected running, needs_attention, error, or stopped)" >&2
+            printf '%s\n' "owo_mux_set_status: invalid --status '$app_status' (expected running, needs_attention, error, or stopped)" >&2
             return 1
             ;;
     esac
@@ -299,51 +336,11 @@ owo_mux_set_status() {
 # Prints the current Center-Stage rect JSON payload for an External App Session.
 # Usage: owo_mux_stage_rect --id <session_id>
 owo_mux_stage_rect() {
-    local session_id=""
-    while [ "$#" -gt 0 ]; do
-        case "$1" in
-            --id)
-                [ "$#" -ge 2 ] || { echo "owo_mux_stage_rect: --id requires a value" >&2; return 1; }
-                session_id="$2"
-                shift 2
-                ;;
-            *)
-                echo "owo_mux_stage_rect: unknown argument: $1" >&2
-                return 1
-                ;;
-        esac
-    done
-    case "$session_id" in
-        '' | *[!0-9]*)
-            echo "owo_mux_stage_rect: --id must be an unsigned integer" >&2
-            return 1
-            ;;
-    esac
-    _owo_mux_ctl_session stage-rect --id "$session_id"
+    _owo_mux_ctl_session_by_id owo_mux_stage_rect stage-rect "$@"
 }
 
 # Releases a docked External App Session (restoring an adopted PTY tab or closing a standalone app session).
 # Usage: owo_mux_release_app --id <session_id>
 owo_mux_release_app() {
-    local session_id=""
-    while [ "$#" -gt 0 ]; do
-        case "$1" in
-            --id)
-                [ "$#" -ge 2 ] || { echo "owo_mux_release_app: --id requires a value" >&2; return 1; }
-                session_id="$2"
-                shift 2
-                ;;
-            *)
-                echo "owo_mux_release_app: unknown argument: $1" >&2
-                return 1
-                ;;
-        esac
-    done
-    case "$session_id" in
-        '' | *[!0-9]*)
-            echo "owo_mux_release_app: --id must be an unsigned integer" >&2
-            return 1
-            ;;
-    esac
-    _owo_mux_ctl_session release-app --id "$session_id"
+    _owo_mux_ctl_session_by_id owo_mux_release_app release-app "$@"
 }
