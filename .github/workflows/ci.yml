@@ -42,19 +42,22 @@ jobs:
       - name: owo-sync CLI and migration tests
         run: bash scripts/test-sync.sh
 
-      - name: OWO_HOME library tests
-        run: bash tools/lib/test-owo-home.sh
+      - name: OWO_HOME and OwO Mux library tests
+        run: |
+          bash tools/lib/test-owo-home.sh
+          bash tools/lib/test-owo-mux.sh
 
       - name: Aliases bash tests
         run: |
           bash -n tools/aliases/aliases.sh
           bash -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && alias caffeine | grep -q "owo-monitor" && alias monitor | grep -q "owo-monitor" && test -n "$OWO_HOME"'
 
-      - name: OWO_HOME and aliases zsh tests
+      - name: OWO_HOME, OwO Mux, and aliases zsh tests
         run: |
           if command -v zsh >/dev/null 2>&1; then
-            zsh -n tools/lib/owo-home.sh tools/aliases/aliases.sh tools/aliases/aliases.zsh
+            zsh -n tools/lib/owo-home.sh tools/lib/owo-mux.sh tools/aliases/aliases.sh tools/aliases/aliases.zsh
             zsh tools/lib/test-owo-home.sh
+            zsh tools/lib/test-owo-mux.sh
             zsh -c 'source tools/lib/owo-home.sh && test -n "$OWO_HOME"'
             zsh -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && alias caffeine | grep -q "owo-monitor" && alias monitor | grep -q "owo-monitor" && test -n "$OWO_HOME"'
             zsh -c 'source tools/aliases/aliases.zsh && alias artifact >/dev/null && alias caffeine | grep -q "owo-monitor" && test -n "$OWO_HOME"'
