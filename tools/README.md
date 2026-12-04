@@ -2,7 +2,7 @@
 
 Small, common tools every machine gets. Each folder holds one tool and its README.
 
-Look here before you write something new. Once a pattern comes up twice, add it as a tool - in a working clone of this repo, as a PR, since `$OWO_HOME/harness/` is pull-only (RULE-002).
+Look here before you write something new. Once a pattern comes up twice, add it as a tool - in a working clone of this repo, as a PR (the installed plugin / `$OWO_HOME/harness/` checkout stays pull-only; see `docs/DESIGN-PLUGIN.md`).
 
 | Folder | What it is |
 |--------|------------|

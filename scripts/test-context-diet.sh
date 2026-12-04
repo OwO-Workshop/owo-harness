@@ -41,6 +41,10 @@ extensions_md="$repo_root/guides/extensions.md"
 suggested_dir="$repo_root/extensions/suggested"
 logo_svg="$repo_root/assets/logo.svg"
 plugin_json="$repo_root/plugin.json"
+install_md="$repo_root/INSTALL.md"
+tools_readme="$repo_root/tools/README.md"
+macros_readme="$repo_root/tools/macros/README.md"
+artifact_readme="$repo_root/tools/artifact/README.md"
 artifact_skill="$repo_root/skills/artifact/SKILL.md"
 ticket_runbook="$repo_root/skills/ticket-runbook/SKILL.md"
 clean_slate_audit="$repo_root/skills/clean-slate-audit/SKILL.md"
@@ -81,6 +85,15 @@ check "rules/AGENTS.md keeps \$OWO_HOME/ machine-local paths" grep -qF '$OWO_HOM
 check "rules/AGENTS.md notes zero-token hooks for RULE-036, RULE-039, RULE-021, RULE-047" bash -c '
     grep -q "RULE-036" "$1" && grep -q "RULE-039" "$1" && grep -q "RULE-021" "$1" && grep -q "RULE-047" "$1"
 ' _ "$agents_md"
+check "rules/AGENTS.md keeps RULE-036 secret-access scoped script reference" bash -c '
+    grep -qF "\$OWO_HOME/secret-access/" "$1" && grep -qF "__PLUGIN_ROOT__/tools/secret-access/README.md" "$1"
+' _ "$agents_md"
+check "rules/AGENTS.md keeps RULE-039 pull-first command beside \$OWO_HOME/repos/" bash -c '
+    grep -qF "\$OWO_HOME/repos/" "$1" && grep -qF "pull -q --ff-only" "$1"
+' _ "$agents_md"
+check "rules/AGENTS.md clarifies RULE-047 native auto-open vs standalone HTML artifact skill" bash -c '
+    grep -q "native artifact auto-open" "$1" && grep -q "standalone HTML" "$1" && grep -q "artifact skill" "$1"
+' _ "$agents_md"
 check "rules/AGENTS.md highlights the 4 test tiers and agent entry points" bash -c '
     grep -q "4 test tiers" "$1" && grep -q "Unit" "$1" && grep -q "Integration" "$1" && grep -q "Sim" "$1" && grep -q "Agent fuzzing" "$1" && grep -q "agent entry points" "$1"
 ' _ "$agents_md"
@@ -114,6 +127,9 @@ done
 check "guides/audits.md notes RULE-021 is enforced by driver-only SessionStart hook" bash -c '
     [ -f "$1" ] && grep -q "RULE-021" "$1" && grep -qi "SessionStart" "$1" && grep -qi "driver" "$1"
 ' _ "$audits_md"
+check "guides/audits.md documents disable-model-invocation fallback for improve-codebase-architecture" bash -c '
+    [ -f "$1" ] && grep -q "disable-model-invocation: true" "$1" && grep -q "improve-codebase-architecture" "$1" && grep -q "SKILL.md" "$1"
+' _ "$audits_md"
 
 # 5c. guides/programming.md
 for rule_id in RULE-027 RULE-028 RULE-029; do
@@ -122,6 +138,9 @@ done
 
 # 5d. guides/voice.md
 check "guides/voice.md defines RULE-043" has_rule_header "$voice_md" "RULE-043"
+check "guides/voice.md cites rules/AGENTS.md (RULE-001)" bash -c '
+    grep -q "rules/AGENTS.md.*RULE-001" "$1" && ! grep -q "see Rule IDs in" "$1"
+' _ "$voice_md"
 
 # 5e. skills/artifact/SKILL.md
 check_artifact_frontmatter() {
@@ -172,36 +191,22 @@ check "skills/control-panel/SKILL.md drops retired RULE-002 and RULE-051 referen
     ! grep -q "RULE-002" "$1" && ! grep -q "RULE-051" "$1"
 ' _ "$control_panel"
 
-# 8. Privacy leak gate (same pattern as .github/workflows/ci.yml)
-check_privacy_leaks() {
-    local files=(
-        "$agents_md"
-        "$workflow_md"
-        "$audits_md"
-        "$programming_md"
-        "$voice_md"
-        "$design_doc"
-        "$artifact_skill"
-        "$ticket_runbook"
-        "$clean_slate_audit"
-        "$agent_fuzzing"
-        "$control_panel"
-        "$script_dir/test-context-diet.sh"
-    )
-    local existing=()
-    local f
-    for f in "${files[@]}"; do
-        [ -f "$f" ] && existing+=("$f")
-    done
-    local pattern='[c]onstdecimals9|[c]onst-decimals-harness|/[V]olumes/[A-Za-z0-9._-]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|/[U]sers/[A-Za-z0-9._-]+|[L]hava|[B]abylon|[c]lockwork'
-    local matches
-    if matches="$(grep -n -E "$pattern" "${existing[@]}" 2>&1)"; then
-        printf '%s\n' "$matches" >&2
-        return 1
-    fi
-    return 0
-}
-check "privacy leak check passes across all context-diet files" check_privacy_leaks
+# 8. Docs and companion READMEs stay aligned with plugin architecture and retired rule IDs
+check "INSTALL.md drops retired RULE-051, deleted extensions.md refs, and stale harness claim" bash -c '
+    ! grep -q "RULE-051" "$1" &&
+    ! grep -q "extensions\.md" "$1" &&
+    ! grep -q "only file in the repo that names a harness" "$1"
+' _ "$install_md"
+check "tools/README.md drops retired RULE-002 reference" bash -c '! grep -q "RULE-002" "$1"' _ "$tools_readme"
+check "tools/macros/README.md drops retired RULE-002 and RULE-051 references" bash -c '
+    ! grep -q "RULE-002" "$1" && ! grep -q "RULE-051" "$1"
+' _ "$macros_readme"
+check "tools/artifact/README.md points RULE-045 to skills/artifact/SKILL.md" bash -c '
+    grep -q "skills/artifact/SKILL.md" "$1" && ! grep -q "RULE-045 in .*AGENTS\.md" "$1"
+' _ "$artifact_readme"
+check "docs/DESIGN-PLUGIN.md removes deleted guides/extensions.md from tree and fixes secret-guard.sh args" bash -c '
+    ! grep -q "└── extensions.md" "$1" && ! grep -q -- "--format claude" "$1"
+' _ "$design_doc"
 
 echo ""
 if [ "$failure_count" -eq 0 ]; then

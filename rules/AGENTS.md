@@ -8,9 +8,9 @@
 - Voice (writing as user): `__PLUGIN_ROOT__/guides/voice.md`
 - Workflow, merge levels, clean slate, worktrees, `<scratchpad>`: `__PLUGIN_ROOT__/guides/workflow.md`
 - Audits (logs, artifacts, findings): `__PLUGIN_ROOT__/guides/audits.md`
-- Machine-local: `$OWO_HOME/credentials/` (`README.md`, `boxes/connection-guide.md`), `$OWO_HOME/repos/`, `$OWO_HOME/audits/`, `$OWO_HOME/extensions/` (`rules.md`, `secret-deny.txt`, `voice.md`).
+- Machine-local: `$OWO_HOME/credentials/` (`README.md`, `boxes/connection-guide.md`), `$OWO_HOME/secret-access/` (scoped scripts per `__PLUGIN_ROOT__/tools/secret-access/README.md`), `$OWO_HOME/repos/` (pull first: `git -C "$OWO_HOME/repos/<repo>" pull -q --ff-only`), `$OWO_HOME/audits/`, `$OWO_HOME/extensions/` (`rules.md`, `secret-deny.txt`, `voice.md`).
 
-Zero-token hooks enforce `RULE-036` (never read secrets), `RULE-039` (reference repos read-only), `RULE-021` (daily audit, driver-only `SessionStart`), and `RULE-047` (artifact auto-open).
+Zero-token hooks enforce `RULE-036` (never read secrets; reach keys via scoped scripts), `RULE-039` (reference repos read-only), `RULE-021` (daily audit, driver-only `SessionStart`), and `RULE-047` (native artifact auto-open; standalone HTML uses artifact skill).
 
 ## Workflow
 **RULE-003 - Steps in order**: Every code change runs Plan -> Ticket -> Work in order (repo setup: `RULE-004`, `__PLUGIN_ROOT__/guides/workflow.md`).

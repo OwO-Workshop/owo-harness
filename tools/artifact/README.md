@@ -1,6 +1,6 @@
 # artifact
 
-Opens an artifact (RULE-045 in `$OWO_HOME/harness/rules/AGENTS.md`) - a URL or a self-contained HTML file - on the human's computer. One bash script, standard tools, macOS and Linux.
+Opens an artifact (RULE-045 in `skills/artifact/SKILL.md`) - a URL or a self-contained HTML file - on the human's computer. One bash script, standard tools, macOS and Linux.
 
     artifact.sh open "<title>" <url-or-html-file>   store, log and open a new or updated artifact
     artifact.sh [latest]                            reopen the newest
