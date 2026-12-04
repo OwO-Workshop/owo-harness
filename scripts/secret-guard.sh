@@ -85,8 +85,11 @@ def rule_036_reason(detail):
     return f"{detail} ({RULE_036_HINT})"
 
 
-def emit_allow():
-    sys.stdout.write("{}\n")
+def emit_allow(mode):
+    # Antigravity PreToolUse treats "{}" (missing decision) as deny; empty stdout
+    # (exit 0) is neutral pass-through that preserves the Antigravity permission model.
+    if mode != "agy":
+        sys.stdout.write("{}\n")
     sys.exit(0)
 
 
@@ -520,7 +523,7 @@ def main():
             reason = check_secret_path(token, effective_cwd, ctx, is_shell=True)
             if reason:
                 emit_deny(mode, reason)
-        emit_allow()
+        emit_allow(mode)
 
     for candidate_path in extract_path_args(tool_name, tool_args, cwd):
         reason = check_secret_path(candidate_path, cwd, ctx, is_shell=False)
@@ -531,7 +534,7 @@ def main():
             if write_reason:
                 emit_deny(mode, write_reason)
 
-    emit_allow()
+    emit_allow(mode)
 
 
 try:

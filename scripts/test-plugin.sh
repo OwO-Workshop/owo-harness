@@ -488,6 +488,12 @@ assert json.loads(sys.argv[1]) == {}, sys.argv[1]
 PY
 }
 
+is_agy_allow() {
+    # Antigravity PreToolUse treats empty stdout (exit 0) as neutral pass-through;
+    # emitting "{}" without a "decision" field denies the tool call.
+    [ -z "$1" ]
+}
+
 # Malformed JSON -> fail-closed
 check "secret-guard claude fail-closed on malformed JSON" is_claude_deny "$(run_guard claude '{not valid json')" "malformed"
 check "secret-guard agy fail-closed on malformed JSON" is_agy_deny "$(run_guard agy '{not valid json')" "malformed"
@@ -530,10 +536,11 @@ check "secret-guard allows .env.example" is_allow_empty "$(run_guard claude "$(c
 check "secret-guard allows .env.sample" is_allow_empty "$(run_guard claude "$(claude_tool_json Read file_path "$guard_proj/.env.sample")")"
 check "secret-guard allows .env.template" is_allow_empty "$(run_guard claude "$(claude_tool_json Read file_path "$guard_proj/.env.template")")"
 check "secret-guard allows \$OWO_HOME/credentials/README.md" is_allow_empty "$(run_guard claude "$(claude_tool_json Read file_path "$guard_owo/credentials/README.md")")"
-check "secret-guard allows \$OWO_HOME/credentials/boxes/connection-guide.md" is_allow_empty "$(run_guard agy "$(agy_tool_json read_file Path "$guard_owo/credentials/boxes/connection-guide.md")")"
+check "secret-guard allows \$OWO_HOME/credentials/boxes/connection-guide.md (agy)" is_agy_allow "$(run_guard agy "$(agy_tool_json read_file Path "$guard_owo/credentials/boxes/connection-guide.md")")"
 check "secret-guard allows Bash cat .env.example" is_allow_empty "$(run_guard claude "$(claude_tool_json Bash command 'cat .env.example')")"
 check "secret-guard allows Bash cat credentials/README.md" is_allow_empty "$(run_guard claude "$(claude_tool_json Bash command "cat $guard_owo/credentials/README.md")")"
-check "secret-guard allows normal source file read" is_allow_empty "$(run_guard agy "$(agy_tool_json read_file Path "$guard_proj/src/app.py")")"
+check "secret-guard allows normal source file read (agy)" is_agy_allow "$(run_guard agy "$(agy_tool_json read_file Path "$guard_proj/src/app.py")")"
+check "secret-guard allows normal run_command (agy)" is_agy_allow "$(run_guard agy "$(agy_tool_json run_command CommandLine 'git status')")"
 check "secret-guard allows Grep searching for id_rsa text in source dir" is_allow_empty "$(run_guard claude "$(python3 -c 'import json, sys; print(json.dumps({"tool_name": "Grep", "tool_input": {"pattern": "id_rsa", "path": sys.argv[1]}}))' "$guard_proj/src")")"
 check "secret-guard allows normal git status command" is_allow_empty "$(run_guard claude "$(claude_tool_json Bash command 'git status')")"
 
@@ -554,7 +561,7 @@ check "secret-guard blocks edit_file to \$OWO_HOME/repos/** (agy)" is_agy_deny "
 check "secret-guard allows Read from \$OWO_HOME/repos/**" is_allow_empty "$(run_guard claude "$(claude_tool_json Read file_path "$guard_owo/repos/ref-repo/README.md")")"
 check "secret-guard blocks Edit to PLUGIN_ROOT/** (claude)" is_claude_deny "$(run_guard claude "$(claude_tool_json Edit file_path "$guard_plugin/rules/AGENTS.md")")" "RULE-039"
 check "secret-guard blocks write_file to PLUGIN_ROOT/** (agy)" is_agy_deny "$(run_guard agy "$(agy_tool_json write_file Path "$guard_plugin/rules/AGENTS.md")")" "RULE-039"
-check "secret-guard allows read_file from PLUGIN_ROOT/**" is_allow_empty "$(run_guard agy "$(agy_tool_json read_file Path "$guard_plugin/rules/AGENTS.md")")"
+check "secret-guard allows read_file from PLUGIN_ROOT/** (agy)" is_agy_allow "$(run_guard agy "$(agy_tool_json read_file Path "$guard_plugin/rules/AGENTS.md")")"
 
 # Regression tests: APFS case-insensitivity normalization
 check "secret-guard blocks .ENV (uppercase)" is_claude_deny "$(run_guard claude "$(claude_tool_json Read file_path "$guard_proj/.ENV")")" "RULE-036"
