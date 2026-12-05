@@ -50,6 +50,23 @@ owo ui <product>
   2. **Outside `OwO Mux` (browser fallback):** binds ephemeral `127.0.0.1` loopback hardened by `guard.rs` (`Origin`/`Host` loopback allowlist + 32-hex `X-OwO-Token`), opens a browser tab, and auto-exits on close.
 - **Security & CSP:** Every WebView enforces the strict zero-network CSP in `.owo-spec/ui-kit/README.md` (`default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`). Never log or echo the loopback `X-OwO-Token` (`RULE-036`), and treat a denied/closed approval card as final — never retry silently.
 
-## 4. When `owo` Is Not Installed
+## 4. OwO Mux Center-Stage Surfaces, Sidebar States & `[mux.apps.*]` Presets
+
+`OwO Mux` hosts three generic Center-Stage surfaces inside the cockpit:
+
+1. **Terminal / Agent PTY:** native local PTYs and remote `tmux -CC` panes.
+2. **Local WebView / Artifact:** `owo-ui://` and `owo-artifact://` `WKWebView` panes over `0600` `AF_UNIX` (**0 TCP ports**).
+3. **Docked External App Sessions:** local macOS apps pixel-locked to the Center-Stage pane rect via `stage-rect` / `watch-stage` over `0600` `AF_UNIX` `control.sock` — zero Screen Recording TCC, zero synthetic input, and full Non-Native **Borderless Full Screen (`⇧⌘F`)** support. Per `ADR-0002`, external app bridges live in their own repositories and speak strictly over `0600` `AF_UNIX` `control.sock`.
+
+- **4-state sidebar attention vocabulary:**
+  - `running` — green
+  - `needs_attention` — breathing yellow
+  - `error` — breathing red
+  - `stopped` — dimmed
+- **In-place PTY adoption (`OWO_MUX_SESSION_ID`):** Every local `OwO Mux` PTY exports `OWO_MUX_SESSION_ID`. Pass `--adopt-session "$OWO_MUX_SESSION_ID"` to `register-app` to promote the current terminal tab in-place (verified fail-closed via `LOCAL_PEERPID`), and call `release-app` (or let the tracked `pid` exit) to restore the original PTY tab cleanly.
+- **Argv-safe shell helpers (`tools/lib/owo-mux.sh`):** Source `tools/lib/owo-mux.sh` for Bash/Zsh wrappers (`owo_mux_register_app`, `owo_mux_set_status`, `owo_mux_stage_rect`, `owo_mux_release_app`) that fail open cleanly (exit `0`, silent) when `OwO Mux` is absent, stopped, or over SSH, while failing closed on unsafe/tampered sockets.
+- **Declarative `[mux.apps.*]` presets:** Open `owo ui mux` to manage `[mux.apps.*]` presets in `~/.config/owo/mux.toml`, or use read-only `owo_control_list_mux_apps` and Pillar 5 Micro-Approval-gated `owo_control_set_mux_app` / `owo_control_remove_mux_app` without hand-editing `~/.config/owo/mux.toml`.
+
+## 5. When `owo` Is Not Installed
 
 Check `command -v owo`. If absent, do not bypass Pillar 5 gates by hand-editing `~/.config/owo/` — report that `owo` (`OwO-Workshop/owo-control` / `Formula/owo.rb`) is not installed, keep inspection read-only against `.owo-spec/schemas/v1/`, or use the `control-panel` skill for `OwO Harness` machine setup.
