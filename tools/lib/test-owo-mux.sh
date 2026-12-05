@@ -1,8 +1,8 @@
 #!/bin/bash
-set -euo pipefail
 # Unit tests for tools/lib/owo-mux.sh - runs under both bash and zsh:
 #   bash tools/lib/test-owo-mux.sh
 #   zsh tools/lib/test-owo-mux.sh
+set -euo pipefail
 
 script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 lib_path="$script_dir/owo-mux.sh"
@@ -13,6 +13,7 @@ trap 'rm -rf "$scratch_folder"' EXIT
 
 failure_count=0
 
+# Runs a command; prints ok or FAIL with the description and counts failures.
 check() {
     local description="$1"
     shift
@@ -24,6 +25,7 @@ check() {
     fi
 }
 
+# Compares expected and actual strings; prints ok or FAIL and counts failures.
 check_eq() {
     local description="$1"
     local expected="$2"
@@ -47,6 +49,8 @@ else
     shell_bin="${SHELL_BIN:-${BASH:-bash}}"
 fi
 
+# Binds a real AF_UNIX socket at <path> with the given parent dir and socket modes (default 0700/0600).
+# Binds by basename after chdir, so long temp paths stay under the sun_path length limit.
 make_unix_socket() {
     local sock_path="$1"
     local dir_mode="${2:-0700}"
@@ -102,6 +106,7 @@ exit "${FAKE_OWO_MUX_EXIT:-0}"
 EOF
 chmod +x "$stub_mux"
 
+# Sources owo-mux.sh in a clean env (HOME, PATH, stub log, plus extra VAR=value args) and runs <snippet>.
 run_helper() {
     local snippet="$1"
     shift
@@ -113,6 +118,7 @@ run_helper() {
         "$shell_bin" -c "set -eu; source \"$lib_path\"; $snippet"
 }
 
+# Checks the stub owo-mux's last logged argv equals the expected words; counts a failure otherwise.
 assert_last_argv() {
     local description="$1"
     shift
@@ -135,6 +141,7 @@ PY
     fi
 }
 
+# Checks the stub owo-mux was never called since the call log was last cleared.
 assert_no_calls() {
     local description="$1"
     if [ ! -s "$call_log" ]; then
@@ -145,7 +152,6 @@ assert_no_calls() {
     fi
 }
 
-# 1. owo_mux_register_app minimal invocation (--title + target)
 rm -f "$call_log"
 out="$(run_helper 'owo_mux_register_app --title "Build Monitor" --app-name "Build Monitor"' \
     "OWO_MUX_BIN=$stub_mux" \
@@ -155,7 +161,6 @@ check_eq "owo_mux_register_app prints JSON result" '{"session_id":42}' "$out"
 assert_last_argv "owo_mux_register_app passes minimal argv" \
     ctl --socket "$safe_sock" session register-app --title "Build Monitor" --app-name "Build Monitor"
 
-# 2. owo_mux_register_app full flags + --adopt-session (numeric and session-<n>) + metacharacters
 rm -f "$call_log"
 # shellcheck disable=SC2016
 out="$(run_helper 'owo_mux_register_app --title '\''Render "Watcher" $(id) `uname` ; *'\'' --bundle-id "com.example.render-watcher" --app-name "Render '\''Pro'\'' | Watcher" --pid 12345 --folder "Work & Tools" --adopt-session 7' \
@@ -181,7 +186,6 @@ assert_last_argv "owo_mux_register_app accepts session-<n> for --adopt-session" 
     ctl --socket "$safe_sock" session register-app \
     --title "Adopt Prefixed" --pid 9876 --adopt-session session-7
 
-# 3. owo_mux_register_app validation failures
 for bad_case in \
     'owo_mux_register_app' \
     'owo_mux_register_app --title "No Target"' \
@@ -210,7 +214,6 @@ for bad_case in \
     assert_no_calls "register-app does not invoke owo-mux on invalid args ($bad_case)"
 done
 
-# 4. owo_mux_set_status valid states + subtitle metacharacters + empty subtitle
 for valid_status in running needs_attention error stopped; do
     rm -f "$call_log"
     run_helper "owo_mux_set_status --id 42 --status $valid_status" \
@@ -244,7 +247,6 @@ run_helper 'owo_mux_set_status --id session-42 --status running --subtitle "-1 e
 assert_last_argv "owo_mux_set_status accepts session-<n> and leading-dash --subtitle" \
     ctl --socket "$safe_sock" session set-status --id session-42 --status running --subtitle "-1 exit"
 
-# 5. owo_mux_set_status rejects invalid statuses and malformed args (live AND offline)
 for bad_status in idle RUNNING alert "" "running;id"; do
     rm -f "$call_log"
     set +e
@@ -281,7 +283,6 @@ for bad_case in \
     assert_no_calls "owo_mux_set_status skips owo-mux on malformed args ($bad_case)"
 done
 
-# 6. owo_mux_stage_rect
 rm -f "$call_log"
 rect_json='{"x":120,"y":40,"width":1280,"height":800,"selected":true}'
 out="$(run_helper 'owo_mux_stage_rect --id 42' \
@@ -314,7 +315,6 @@ for bad_case in \
     assert_no_calls "owo_mux_stage_rect skips owo-mux on invalid args ($bad_case)"
 done
 
-# 7. owo_mux_release_app
 rm -f "$call_log"
 out="$(run_helper 'owo_mux_release_app --id 42' \
     "OWO_MUX_BIN=$stub_mux" \
@@ -345,7 +345,6 @@ for bad_case in \
     assert_no_calls "owo_mux_release_app skips owo-mux on invalid args ($bad_case)"
 done
 
-# 8. CLI failure propagation (RULE-025)
 rm -f "$call_log"
 set +e
 err="$(run_helper 'owo_mux_release_app --id 99' \
@@ -358,33 +357,28 @@ set -e
 check "helper propagates non-zero exit from owo-mux ctl" [ "$rc" -eq 1 ]
 check_eq "helper preserves stderr from owo-mux ctl" '{"error":"session not found"}' "$err"
 
-# 9. Clean fail-open no-op when owo-mux absent, socket absent, or inside SSH
 for helper_call in \
     'owo_mux_register_app --title "Demo App" --bundle-id "com.example.demo"' \
     'owo_mux_set_status --id 42 --status running --subtitle "ok"' \
     'owo_mux_stage_rect --id 42' \
     'owo_mux_release_app --id 42'; do
 
-    # 9a. Missing owo-mux binary
     rm -f "$call_log"
     out_err="$(run_helper "$helper_call" "OWO_MUX_BIN=" "OWO_MUX_SOCKET=$safe_sock" 2>&1)"
     check "missing owo-mux bin is clean no-op ($helper_call)" [ -z "$out_err" ]
     assert_no_calls "missing owo-mux bin does not invoke stub ($helper_call)"
 
-    # 9b. Absent control.sock (OwO Mux not running)
     rm -f "$call_log"
     out_err="$(run_helper "$helper_call" "OWO_MUX_BIN=$stub_mux" "OWO_MUX_SOCKET=$scratch_folder/not-running/control.sock" 2>&1)"
     check "absent control.sock is clean no-op ($helper_call)" [ -z "$out_err" ]
     assert_no_calls "absent control.sock does not invoke stub ($helper_call)"
 
-    # 9c. Inside SSH session (SSH_CONNECTION)
     rm -f "$call_log"
     out_err="$(run_helper "$helper_call" "OWO_MUX_BIN=$stub_mux" "OWO_MUX_SOCKET=$safe_sock" "SSH_CONNECTION=10.0.0.2 50000 10.0.0.1 22" 2>&1)"
     check "SSH_CONNECTION is clean no-op ($helper_call)" [ -z "$out_err" ]
     assert_no_calls "SSH_CONNECTION does not invoke stub ($helper_call)"
 done
 
-# SSH_CLIENT and SSH_TTY also no-op cleanly
 rm -f "$call_log"
 out_err="$(run_helper 'owo_mux_stage_rect --id 42' "OWO_MUX_BIN=$stub_mux" "OWO_MUX_SOCKET=$safe_sock" "SSH_TTY=/dev/ttys001" 2>&1)"
 check "SSH_TTY is clean no-op" [ -z "$out_err" ]
@@ -395,7 +389,6 @@ out_err="$(run_helper 'owo_mux_stage_rect --id 42' "OWO_MUX_BIN=$stub_mux" "OWO_
 check "SSH_CLIENT is clean no-op" [ -z "$out_err" ]
 assert_no_calls "SSH_CLIENT does not invoke stub"
 
-# 10. Fail-closed on unsafe/tampered sockets (never invoke owo-mux, exit non-zero)
 unsafe_perm_sock="$scratch_folder/unsafe-perm/control.sock"
 make_unix_socket "$unsafe_perm_sock" 0700 0644
 
@@ -423,13 +416,11 @@ open_ancestor_sock="$scratch_folder/open-ancestor/inner/control.sock"
 make_unix_socket "$open_ancestor_sock" 0700 0600
 chmod 0777 "$scratch_folder/open-ancestor"
 
-# Safe socket reached through a non-root symlinked ancestor.
 mkdir -p "$scratch_folder/real-ancestor"
 chmod 0700 "$scratch_folder/real-ancestor"
 make_unix_socket "$scratch_folder/real-ancestor/inner/control.sock" 0700 0600
 ln -s "$scratch_folder/real-ancestor" "$scratch_folder/link-ancestor"
 
-# Safe socket whose path carries a control character.
 tab_char="$(printf '\t')"
 cntrl_sock="$scratch_folder/ctl${tab_char}dir/control.sock"
 make_unix_socket "$cntrl_sock" 0700 0600
@@ -464,7 +455,6 @@ for bad_sock_desc in \
     assert_no_calls "never invokes owo-mux for $desc"
 done
 
-# 10b. A sticky world-writable ancestor (like /tmp) stays trusted
 sticky_ancestor_sock="$scratch_folder/sticky-ancestor/inner/control.sock"
 make_unix_socket "$sticky_ancestor_sock" 0700 0600
 chmod 1777 "$scratch_folder/sticky-ancestor"
@@ -479,7 +469,6 @@ check "sticky world-writable ancestor exits zero" [ "$rc" -eq 0 ]
 assert_last_argv "accepts safe socket under sticky world-writable ancestor" \
     ctl --socket "$sticky_ancestor_sock" session release-app --id 3
 
-# 11. Zsh/Bash PATH integrity when sourcing and calling helpers
 rm -f "$call_log"
 # shellcheck disable=SC2016
 actual_path="$(run_helper 'owo_mux_set_status --id 42 --status running >/dev/null; printf "%s" "$PATH"' \

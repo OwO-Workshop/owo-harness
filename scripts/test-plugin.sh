@@ -863,6 +863,40 @@ for required in (
     assert required in body, f"skills/owo-ui/SKILL.md missing required contract term: {required}"
 PY
 
+# 9. cleanup-comments ratchet: only a new keep raises the ceiling, by one, in the commit that adds it.
+comment_ceiling=4
+check "non-docstring comments in the cleanup-comments scope stay at or under $comment_ceiling" python3 - "$repo_root" "$comment_ceiling" <<'PY'
+import re, sys
+
+root, ceiling = sys.argv[1], int(sys.argv[2])
+scope = ["tools/lib/owo-mux.sh", "tools/lib/test-owo-mux.sh"]
+function_def = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_]*\(\)\s*\{")
+found = []
+for rel in scope:
+    with open(f"{root}/{rel}", encoding="utf-8") as fh:
+        lines = fh.read().splitlines()
+    # The file header (leading comment lines) and a comment block directly above a function are docstrings.
+    docstring = set()
+    index = 0
+    while index < len(lines) and lines[index].lstrip().startswith("#"):
+        docstring.add(index)
+        index += 1
+    for number, line in enumerate(lines):
+        if function_def.match(line):
+            above = number - 1
+            while above >= 0 and lines[above].lstrip().startswith("#"):
+                docstring.add(above)
+                above -= 1
+    for number, line in enumerate(lines):
+        text = line.strip()
+        if not text.startswith("#") or number in docstring:
+            continue
+        if text.startswith("#!") or text.startswith("# shellcheck "):
+            continue
+        found.append(f"{rel}:{number + 1}: {text}")
+assert len(found) <= ceiling, f"{len(found)} non-docstring comments over ceiling {ceiling}:\n" + "\n".join(found)
+PY
+
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
     exit 1

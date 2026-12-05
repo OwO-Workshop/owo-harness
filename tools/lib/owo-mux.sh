@@ -2,17 +2,20 @@
 # Shared fail-closed OwO Mux CLI and control socket helpers (RULE-027).
 # Compatible with macOS Bash 3.2, Linux Bash, and Zsh.
 
+# Prints a path's octal mode bits, without following a final symlink; prints nothing when stat fails.
 # BSD stat needs %Mp for the setuid/setgid/sticky digit; %Lp alone drops it and breaks the sticky-ancestor check.
 _owo_mux_file_mode() {
     stat -c '%a' -- "$1" 2>/dev/null || stat -f '%Mp%Lp' -- "$1" 2>/dev/null || true
 }
 
+# Prints a path's owner UID, without following a final symlink; prints nothing when stat fails.
 _owo_mux_file_uid() {
     stat -c '%u' -- "$1" 2>/dev/null || stat -f '%u' -- "$1" 2>/dev/null || true
 }
 
 # Resolves the owo-mux binary: explicit OWO_MUX_BIN override, PATH lookup, or standard macOS install locations
 # (so macOS hotkey launchers running with minimal /usr/bin:/bin PATH still find owo-mux).
+# Returns 1 when none is found, or when OWO_MUX_BIN is set but is not an executable file.
 owo_mux_bin() {
     if [ "${OWO_MUX_BIN+set}" = "set" ]; then
         if [ -n "$OWO_MUX_BIN" ] && [ -f "$OWO_MUX_BIN" ] && [ -x "$OWO_MUX_BIN" ]; then
@@ -52,6 +55,7 @@ owo_mux_bin() {
 }
 
 # Prints the active OwO Mux Unix control socket path: OWO_MUX_SOCKET override or the macOS default.
+# Returns 1 when neither OWO_MUX_SOCKET nor HOME is set.
 owo_mux_socket_path() {
     if [ -n "${OWO_MUX_SOCKET:-}" ]; then
         printf '%s' "$OWO_MUX_SOCKET"
@@ -71,6 +75,8 @@ owo_mux_socket_path() {
     fi
 }
 
+# True when a socket path is absolute, has no trailing slash, control character, `.` or `..` segment.
+# Pure string check: touches no file, so it runs before any existence test.
 _owo_mux_path_syntax_is_safe() {
     local socket_path="${1:-}"
     case "$socket_path" in
@@ -89,6 +95,7 @@ _owo_mux_path_syntax_is_safe() {
     return 0
 }
 
+# True when the argument is a decimal integer above zero with no leading zero.
 _owo_mux_is_positive_int() {
     case "${1:-}" in
         '' | 0* | *[!0123456789]*) return 1 ;;
@@ -96,6 +103,7 @@ _owo_mux_is_positive_int() {
     return 0
 }
 
+# True when the argument is a session id owo-mux accepts: `<n>` or `session-<n>`, n a positive integer.
 _owo_mux_is_valid_session_id() {
     local session_id="${1:-}"
     case "$session_id" in
@@ -104,8 +112,10 @@ _owo_mux_is_valid_session_id() {
     esac
 }
 
-# True when the path is an absolute, non-symlink, user-only (no group/other bits) Unix domain socket
-# inside a safe, non-symlink directory with no non-root symlink or unsticky writable ancestors.
+# True when the path passes _owo_mux_path_syntax_is_safe and is a non-symlink Unix domain socket the
+# caller owns with no group/other bits, inside a caller-owned, non-symlink directory that is not
+# group/other-writable, under ancestors that are root-owned symlinks, not writable by others, or sticky.
+# Fails closed: any stat it cannot read rejects the path.
 owo_mux_socket_is_safe() {
     local socket_path="${1:-}"
     _owo_mux_path_syntax_is_safe "$socket_path" || return 1
@@ -133,7 +143,7 @@ owo_mux_socket_is_safe() {
         return 1
     fi
 
-    # Walk ancestor directories above parent_dir; reject non-root symlinks and unsticky writable dirs.
+    # Another user who can rename an ancestor (writable, not sticky) or own its symlink can swap in their own socket.
     local ancestor anc_uid anc_mode
     ancestor="$(dirname -- "$parent_dir")"
     while [ "$ancestor" != "/" ] && [ -n "$ancestor" ]; do
@@ -163,8 +173,9 @@ can_use_owo_mux() {
     owo_mux_socket_is_safe "$socket_path"
 }
 
-# Dispatches `owo-mux ctl --socket <path> session ...` with clean fail-open no-op when OwO Mux
-# is absent, not running, or inside SSH, while failing closed on unsafe/tampered sockets.
+# Runs `owo-mux ctl --socket <path> session <args>` and passes through its output and exit status.
+# Returns 0 with no output when inside SSH, owo-mux is not installed, or the socket does not exist.
+# Returns 1 with a stderr line, never calling owo-mux, when the socket path or socket is unsafe.
 _owo_mux_ctl_session() {
     if [ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]; then
         return 0
@@ -186,6 +197,8 @@ _owo_mux_ctl_session() {
     "$mux_bin" ctl --socket "$socket_path" session "$@"
 }
 
+# Parses `--id <session_id>` for helper <caller> and runs session <subcmd> --id <session_id>.
+# Returns 1 with a stderr line naming <caller>, never calling owo-mux, on any other or invalid argument.
 _owo_mux_ctl_session_by_id() {
     local caller="$1"
     local subcmd="$2"
@@ -213,6 +226,7 @@ _owo_mux_ctl_session_by_id() {
 
 # Registers or adopts a Docked External App Session and prints its JSON result (`{ "session_id": <u64> }`).
 # Usage: owo_mux_register_app --title <title> [--bundle-id <id>] [--app-name <name>] [--pid <pid>] [--folder <folder>] [--adopt-session <id>]
+# Needs one of --bundle-id, --app-name, --pid. Returns 1 before calling owo-mux on a missing, empty or invalid value.
 owo_mux_register_app() {
     local app_title="" bundle_id="" app_name="" app_pid="" app_folder="" adopt_session=""
     while [ "$#" -gt 0 ]; do
@@ -290,6 +304,7 @@ owo_mux_register_app() {
 
 # Updates a session's 4-state sidebar status (`running`, `needs_attention`, `error`, `stopped`) and optional subtitle.
 # Usage: owo_mux_set_status --id <session_id> --status <running|needs_attention|error|stopped> [--subtitle <text>]
+# Returns 1 before calling owo-mux on an invalid id or status, even when OwO Mux is absent.
 owo_mux_set_status() {
     local session_id="" app_status="" app_subtitle="" has_subtitle=0
     while [ "$#" -gt 0 ]; do
