@@ -24,6 +24,16 @@ Protect the driver's context at all costs. Keep the driver's (main chat's) conte
 - Main chat stays thin to coordinate, synthesize subagent results, make decisions, and report back (`RULE-041`).
 - Code changes still follow `RULE-003` (Plan -> Ticket -> Work) and `RULE-034` (one agent per worktree).
 
+**RULE-053 - Plan in waves**
+
+Plan and ticket in waves, then work them in parallel. When cutting tickets (`RULE-006`), sort them by what each one depends on:
+
+- **Wave 1**: tickets with no open dependencies. Waves 2, 3, ... each depend only on earlier waves.
+- Tickets in a wave must not touch the same files; if two do, merge them or move one to a later wave.
+- Write the waves into the plan and label each ticket with its wave, so any driver can resume.
+- Dispatch every ticket in the current wave at once: one subagent per ticket (`RULE-007`), each in its own worktree (`RULE-034`). Start the next wave when the current one lands (merged, or blocked and reported).
+- Planning parallelizes too: split independent research or grilling questions into parallel subagents (`RULE-052`).
+
 ## Clean slate
 
 **RULE-018 - Clean slate**
