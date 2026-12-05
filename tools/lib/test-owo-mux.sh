@@ -418,7 +418,27 @@ regular_file_sock="$scratch_folder/regular-file.sock"
 printf 'not a socket\n' > "$regular_file_sock"
 chmod 0600 "$regular_file_sock"
 
+# Safe socket under a group/other-writable, non-sticky ancestor (parent itself is 0700).
+open_ancestor_sock="$scratch_folder/open-ancestor/inner/control.sock"
+make_unix_socket "$open_ancestor_sock" 0700 0600
+chmod 0777 "$scratch_folder/open-ancestor"
+
+# Safe socket reached through a non-root symlinked ancestor.
+mkdir -p "$scratch_folder/real-ancestor"
+chmod 0700 "$scratch_folder/real-ancestor"
+make_unix_socket "$scratch_folder/real-ancestor/inner/control.sock" 0700 0600
+ln -s "$scratch_folder/real-ancestor" "$scratch_folder/link-ancestor"
+
+# Safe socket whose path carries a control character.
+tab_char="$(printf '\t')"
+cntrl_sock="$scratch_folder/ctl${tab_char}dir/control.sock"
+make_unix_socket "$cntrl_sock" 0700 0600
+
 for bad_sock_desc in \
+    "unsticky writable ancestor|$open_ancestor_sock" \
+    "non-root symlinked ancestor|$scratch_folder/link-ancestor/inner/control.sock" \
+    "control character in path|$cntrl_sock" \
+    "trailing slash on safe socket|$safe_sock/" \
     "0644 socket|$unsafe_perm_sock" \
     "0666 socket|$world_perm_sock" \
     "0777 parent dir|$unsafe_dir_sock" \
@@ -443,6 +463,21 @@ for bad_sock_desc in \
     check "reports stderr when rejecting $desc" [ -n "$err" ]
     assert_no_calls "never invokes owo-mux for $desc"
 done
+
+# 10b. A sticky world-writable ancestor (like /tmp) stays trusted
+sticky_ancestor_sock="$scratch_folder/sticky-ancestor/inner/control.sock"
+make_unix_socket "$sticky_ancestor_sock" 0700 0600
+chmod 1777 "$scratch_folder/sticky-ancestor"
+rm -f "$call_log"
+set +e
+run_helper 'owo_mux_release_app --id 3' \
+    "OWO_MUX_BIN=$stub_mux" \
+    "OWO_MUX_SOCKET=$sticky_ancestor_sock" >/dev/null
+rc=$?
+set -e
+check "sticky world-writable ancestor exits zero" [ "$rc" -eq 0 ]
+assert_last_argv "accepts safe socket under sticky world-writable ancestor" \
+    ctl --socket "$sticky_ancestor_sock" session release-app --id 3
 
 # 11. Zsh/Bash PATH integrity when sourcing and calling helpers
 rm -f "$call_log"

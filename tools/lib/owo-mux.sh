@@ -2,8 +2,9 @@
 # Shared fail-closed OwO Mux CLI and control socket helpers (RULE-027).
 # Compatible with macOS Bash 3.2, Linux Bash, and Zsh.
 
+# BSD stat needs %Mp for the setuid/setgid/sticky digit; %Lp alone drops it and breaks the sticky-ancestor check.
 _owo_mux_file_mode() {
-    stat -c '%a' -- "$1" 2>/dev/null || stat -f '%Lp' -- "$1" 2>/dev/null || true
+    stat -c '%a' -- "$1" 2>/dev/null || stat -f '%Mp%Lp' -- "$1" 2>/dev/null || true
 }
 
 _owo_mux_file_uid() {
