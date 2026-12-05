@@ -38,7 +38,7 @@ Plan and ticket in waves, then work them in parallel. When cutting tickets (`RUL
 
 **RULE-018 - Clean slate**
 
-A **clean slate** is a repo with no open PRs and no open issues. Work toward it - open work piles up into messy code. Triage, work or close old tickets before you open new ones. Merge each PR once its reviews and checks pass, as far as the merge level allows (RULE-013).
+A **clean slate** is a repo with no open PRs and no open issues. It is the standing goal of every session: always work toward it - open work piles up into messy code. `drive-to-clean-slate` drives a repo there. Triage, work or close old tickets before you open new ones. Merge each PR once its reviews and checks pass, as far as the merge level allows (RULE-013).
 
 ## Multi-agent worktrees
 
