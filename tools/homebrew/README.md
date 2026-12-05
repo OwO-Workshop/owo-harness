@@ -1,0 +1,30 @@
+# Homebrew companions
+
+Packs the four optional companions as prebuilt Apple Silicon (`aarch64-apple-darwin`) tarballs and renders their Homebrew formulas, so users install them from `OwO-Workshop/homebrew-tap` with no Rust toolchain:
+
+    brew install OwO-Workshop/tap/owo-monitor     # tools/monitor
+    brew install OwO-Workshop/tap/control-panel   # tools/control-panel, page in $(brew --prefix)/share/control-panel/web
+    brew install OwO-Workshop/tap/owo-statusline  # tools/statusline/statusline.py as owo-statusline
+    brew install OwO-Workshop/tap/owo-macros      # tools/macros as new-ticket and new-chat
+
+Each formula is standalone (no other `owo-*` formula, no `rust`), `arm64` and macOS only. They are prebuilt-binary formulas, not Homebrew `bottle do` bottles: real bottles must be built and committed by the tap's own CI, while these build next to the source.
+
+## Files
+
+| File | What it is |
+|------|------------|
+| `package-companions.sh` | `--version X.Y.Z --out DIR [--bin-dir DIR]`: builds `owo-monitor` and `control-panel` (`--release --locked`, `-C target-cpu=apple-m1`) unless `--bin-dir` names ready binaries, then writes `<name>-X.Y.Z-aarch64-apple-darwin.tar.gz`, `SHA256SUMS` and `Formula/<name>.rb` into `DIR` |
+| `formula/*.rb.tmpl` | One formula per companion; `{{VERSION}}` and `{{SHA256}}` are filled in per release |
+| `test.sh` | Packs fake binaries and checks the tarballs and rendered formulas |
+| `.github/workflows/release-companions.yml` | Runs the script on a `companions-v*` tag and publishes the release; a manual run is a dry run that keeps the files as a workflow artifact |
+
+## Release
+
+1. Push a tag: `git tag companions-v0.1.0 && git push origin companions-v0.1.0`. The workflow publishes the tarballs, `SHA256SUMS` and `Formula/*.rb` as that release.
+2. Copy the release's `*.rb` files into the tap's `Formula/` in a PR there; its CI runs `brew style`, `brew audit` and `scripts/audit-tap.sh`.
+
+## Check
+
+    bash tools/homebrew/test.sh
+
+Ends with `all checks passed`.

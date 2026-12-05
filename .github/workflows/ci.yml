@@ -72,6 +72,9 @@ jobs:
       - name: Statusline tests
         run: bash tools/statusline/test.sh
 
+      - name: Homebrew companions packaging tests
+        run: bash tools/homebrew/test.sh
+
       - name: OwO Monitor Rust tests
         run: cargo test --manifest-path tools/monitor/Cargo.toml --locked
 

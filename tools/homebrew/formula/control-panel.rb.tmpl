@@ -1,0 +1,29 @@
+class ControlPanel < Formula
+  desc "Local browser control panel and agent CLI for coding agents"
+  homepage "https://github.com/OwO-Workshop/owo-harness"
+  url "https://github.com/OwO-Workshop/owo-harness/releases/download/companions-v{{VERSION}}/control-panel-{{VERSION}}-aarch64-apple-darwin.tar.gz"
+  sha256 "{{SHA256}}"
+  license "MIT"
+
+  depends_on arch: :arm64
+  depends_on :macos
+
+  def install
+    bin.install "bin/control-panel"
+    pkgshare.install "web"
+  end
+
+  def caveats
+    <<~EOS
+      The page ships at #{opt_pkgshare}/web. Point serve at it unless
+      $OWO_HOME/harness/tools/control-panel/web exists:
+        control-panel serve --web #{opt_pkgshare}/web
+    EOS
+  end
+
+  test do
+    assert_match "arm64", shell_output("file #{bin}/control-panel")
+    assert_path_exists pkgshare/"web/index.html"
+    assert_match '"running":false', shell_output("#{bin}/control-panel status --state #{testpath}/state").delete(" ")
+  end
+end
