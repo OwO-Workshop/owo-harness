@@ -1,0 +1,26 @@
+class OwoMonitor < Formula
+  desc "Native Apple Silicon Rust TUI dashboard for dev machines and coding agents"
+  homepage "https://github.com/OwO-Workshop/owo-harness"
+  url "https://github.com/OwO-Workshop/owo-harness/releases/download/companions-v{{VERSION}}/owo-monitor-{{VERSION}}-aarch64-apple-darwin.tar.gz"
+  sha256 "{{SHA256}}"
+  license "MIT"
+
+  depends_on arch: :arm64
+  depends_on :macos
+
+  def install
+    bin.install "bin/owo-monitor"
+  end
+
+  def caveats
+    <<~EOS
+      statusline.py no longer ships in this formula's libexec. If your status line
+      ran #{opt_libexec}/statusline.py, install OwO-Workshop/tap/owo-statusline and
+      point it at #{HOMEBREW_PREFIX}/bin/owo-statusline instead.
+    EOS
+  end
+
+  test do
+    assert_match "arm64", shell_output("file #{bin}/owo-monitor")
+  end
+end

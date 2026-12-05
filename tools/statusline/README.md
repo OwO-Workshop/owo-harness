@@ -10,6 +10,8 @@ For example:
 
 Ships as one executable Python stdlib-only script, `statusline.py`, alongside automated regression tests in `test.sh`. Run `bash "$OWO_HOME/harness/tools/statusline/test.sh"` to verify it. The harness must run a command for its status line.
 
+No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/tap/owo-statusline` installs it prebuilt (`tools/homebrew/README.md`) as `owo-statusline`.
+
 Step 6 of `$OWO_HOME/harness/INSTALL.md` says how to wire `$OWO_HOME/harness/tools/statusline/statusline.py`.
 
 ## Input

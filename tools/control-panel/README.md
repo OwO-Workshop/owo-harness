@@ -94,6 +94,8 @@ A panel shows its run (an instruction with `run: true`) as going from the `instr
 
     cargo install --path "$OWO_HOME/harness/tools/control-panel"
 
+No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/tap/control-panel` installs it prebuilt (`tools/homebrew/README.md`); `brew uninstall control-panel` removes it. Its page is in `$(brew --prefix)/share/control-panel/web`, so pass that to `serve --web` when there's no harness clone.
+
 ## Uninstall
 
     cargo uninstall control-panel
