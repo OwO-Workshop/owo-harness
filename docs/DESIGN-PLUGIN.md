@@ -81,7 +81,8 @@ OwO-Workshop/owo-harness/
 │   ├── cleanup-comments/SKILL.md
 │   ├── agent-fuzzing/{SKILL.md,DIALS.md}
 │   ├── control-panel/SKILL.md
-│   └── wipe-agent-context/SKILL.md
+│   ├── wipe-agent-context/SKILL.md
+│   └── drive-to-clean-slate/SKILL.md
 └── tools/                              # Existing tools kept untouched (candidate for future OwO Mux integration)
     ├── lib/owo-home.sh
     ├── artifact/

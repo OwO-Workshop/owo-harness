@@ -110,6 +110,9 @@ check "rules/AGENTS.md requires RULE-052 splitting large/multi-part prompts into
 check "rules/AGENTS.md requires RULE-053 planning tickets in parallel waves" bash -c '
     grep -qi "waves" "$1" && grep -qi "parallel" "$1"
 ' _ "$agents_md"
+check "rules/AGENTS.md makes a clean slate (RULE-018) the standing goal" bash -c '
+    grep -qiE "always work toward a clean slate.*RULE-018" "$1"
+' _ "$agents_md"
 check "rules/AGENTS.md drops obsolete guides/extensions.md reference" bash -c '! grep -q "guides/extensions.md" "$1"' _ "$agents_md"
 
 # 4. Moved, hook-enforced, and retired rules are NOT active rule headers in rules/AGENTS.md
@@ -136,6 +139,9 @@ check "guides/workflow.md documents RULE-052 driver context protection" bash -c 
 ' _ "$workflow_md"
 check "guides/workflow.md documents RULE-053 waves" bash -c '
     [ -f "$1" ] && grep -qi "wave 1" "$1" && grep -qi "depend" "$1"
+' _ "$workflow_md"
+check "guides/workflow.md makes clean slate the standing goal and points to drive-to-clean-slate" bash -c '
+    grep -qi "standing goal" "$1" && grep -q "drive-to-clean-slate" "$1"
 ' _ "$workflow_md"
 check "guides/workflow.md defines <scratchpad>" bash -c '[ -f "$1" ] && grep -qF "<scratchpad>" "$1"' _ "$workflow_md"
 

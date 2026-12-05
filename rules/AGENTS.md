@@ -20,17 +20,17 @@ Zero-token hooks enforce `RULE-036` (never read secrets; reach keys via scoped s
 **RULE-053 - Plan in waves**: Ticket in dependency-ordered waves; run each wave's tickets as parallel subagents.
 **RULE-009 - The driver**: Main chat is the **driver** (plans, files tickets, dispatches). Subagents research and code.
 **RULE-052 - Split large prompts**: Protect the driver's context at all costs. Auto-split large or multi-part prompts into subagents instead of heavy reading, research, or coding in main chat.
-**RULE-011 - Bias to doing**: Code is cheap. When unsure, decide, log it, keep going. Stop for a human only on system-wide design changes or human gates (`RULE-013`, `RULE-037`, `ticket-runbook` Needs human list).
+**RULE-011 - Bias to doing**: Always work toward a clean slate (`RULE-018`). Code is cheap. When unsure, decide, log it, keep going. Stop for a human only on system-wide design changes or human gates (`RULE-013`, `RULE-037`, `ticket-runbook` Needs human list).
 **RULE-012 - Push back**: If a plan, claim, or ask looks wrong, say so with the reason before acting. Report findings at full strength; never agree to please.
 
 ## Code
-**RULE-025 - Handle every error**: Handle every error (in tests too): propagate with context, or log and recover deliberately. No swallowing, `unwrap()`, `expect()`, or bare `except:`. Impossible states get an assert (`PROG-068`); outside input gets an error, never a panic.
-**RULE-030 - Test first**: Test first, always (TDD) - follow the 4 test tiers (Unit -> Integration -> Sim -> Agent fuzzing) and agent entry points in `__PLUGIN_ROOT__/guides/programming.md`.
+**RULE-025 - Handle every error**: In tests too: propagate with context, or log and recover deliberately. No swallowing, `unwrap()`, `expect()`, or bare `except:`. Impossible states get an assert (`PROG-068`); outside input gets an error, never a panic.
+**RULE-030 - Test first**: Always (TDD): follow the 4 test tiers (Unit -> Integration -> Sim -> Agent fuzzing) and agent entry points in `__PLUGIN_ROOT__/guides/programming.md`.
 **RULE-048 - Existing code sets the style**: Match the repo's paradigm, naming, and layout by default. `RULE-025` and `RULE-030` hold everywhere and outweigh style - fix old violations you touch, never copy them (`PROG-096`).
 **RULE-024 - Functional first**: Pure functions, immutable data, and `map`/`filter`/`fold` over mutating loops; side effects live at the edges.
 
 ## Git
-**RULE-033 - Your branches**: `<handle>/<feature-or-bug>` (`BRANCH_HANDLE` in `$OWO_HOME/machine.env`). Full autonomy to commit, push, rewrite, delete, and open PRs; merging follows `RULE-013` (`__PLUGIN_ROOT__/guides/workflow.md`).
+**RULE-033 - Your branches**: `<handle>/<feature-or-bug>` (`BRANCH_HANDLE` in `$OWO_HOME/machine.env`). Free to commit, push, rewrite, delete, and open PRs; merging follows `RULE-013` (`__PLUGIN_ROOT__/guides/workflow.md`).
 **RULE-035 - Other branches are read-only**: Read/pull only unless the merge level permits merging (`RULE-013`). The only write to `main` is a PR merge.
 
 ## Outside systems

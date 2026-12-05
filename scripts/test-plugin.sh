@@ -92,6 +92,7 @@ expected_skills = {
     "./skills/control-panel",
     "./skills/wipe-agent-context",
     "./skills/owo-ui",
+    "./skills/drive-to-clean-slate",
 }
 assert set(pj["skills"]) == expected_skills, (pj["skills"], expected_skills)
 
