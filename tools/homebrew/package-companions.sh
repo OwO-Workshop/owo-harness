@@ -19,23 +19,18 @@ out=""
 bin_dir=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --version|--out|--bin-dir)
-            [ "$#" -ge 2 ] || die "$1 needs a value"
-            case "$1" in
-                --version) version="$2" ;;
-                --out) out="$2" ;;
-                --bin-dir) bin_dir="$2" ;;
-            esac
-            shift 2
-            ;;
+        --version) version="${2:?--version needs a value}"; shift 2 ;;
+        --out) out="${2:?--out needs a value}"; shift 2 ;;
+        --bin-dir) bin_dir="${2:?--bin-dir needs a value}"; shift 2 ;;
         *) die "unknown argument: $1" ;;
     esac
 done
 
 printf '%s\n' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || die "--version must be X.Y.Z with no leading v, got '$version'"
 [ -n "$out" ] || die "--out is required"
+command -v ruby >/dev/null || die "ruby is needed to check the rendered formulas"
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ]; then
-    die "--out must be empty or missing: $out"
+    die "--out must be empty or missing (remove it to re-run): $out"
 fi
 mkdir -p "$out/Formula"
 out="$(CDPATH='' cd -- "$out" && pwd)"

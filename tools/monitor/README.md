@@ -45,6 +45,8 @@ Palette aligns with the OwO design tokens (`cyan` headers & clock, `magenta` act
 
 ## Build and install
 
+No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/tap/owo-monitor` installs it prebuilt (`tools/homebrew/README.md`); `brew uninstall owo-monitor` removes it.
+
 Requires Rust (`cargo`, pinned in `rust-toolchain.toml`) and `python3` on `PATH`:
 
 ```bash

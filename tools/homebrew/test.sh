@@ -34,7 +34,8 @@ bash "$package_path" --version 1.2.3 --out "$out" --bin-dir "$fake_bins" > "$scr
 names="owo-monitor control-panel owo-statusline owo-macros"
 
 lists_tarball() {
-    tar -tzf "$1" | grep -qxF "$2"
+    local listing
+    listing="$(tar -tzf "$1")" && printf '%s\n' "$listing" | grep -qxF "$2"
 }
 
 for name in $names; do

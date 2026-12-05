@@ -20,8 +20,9 @@ Each formula is standalone (no other `owo-*` formula, no `rust`), `arm64` and ma
 
 ## Release
 
-1. Push a tag: `git tag companions-v0.1.0 && git push origin companions-v0.1.0`. The workflow publishes the tarballs, `SHA256SUMS` and `Formula/*.rb` as that release.
-2. Copy the release's `*.rb` files into the tap's `Formula/` in a PR there; its CI runs `brew style`, `brew audit` and `scripts/audit-tap.sh`.
+1. Push a tag above the tap's current version (its source-built `owo-monitor` is 0.1.0, so start at 0.2.0): `git tag companions-v0.2.0 && git push origin companions-v0.2.0`. The workflow publishes the tarballs, `SHA256SUMS` and `Formula/*.rb` as that release.
+   A failed publish leaves a partial release: delete it and the tag, then push the tag again.
+2. Copy the release's `*.rb` files into the tap's `Formula/` in a PR there, and update the tap README's product table (`owo-monitor` no longer carries `statusline.py`); its CI runs `brew style`, `brew audit` and `scripts/audit-tap.sh`.
 
 ## Check
 

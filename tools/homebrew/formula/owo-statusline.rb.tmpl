@@ -19,7 +19,7 @@ class OwoStatusline < Formula
     payload = '{"model":{"display_name":"TestModel"},"context_window":{"used_percentage":42}}'
     ENV["NO_COLOR"] = "1"
     ENV["OWO_HOME"] = (testpath/"owo").to_s
-    output = pipe_output("/usr/bin/python3 #{bin}/owo-statusline", payload)
+    output = pipe_output("#{bin}/owo-statusline", payload)
     assert_match "TestModel", output
     assert_match "ctx 42%", output
   end

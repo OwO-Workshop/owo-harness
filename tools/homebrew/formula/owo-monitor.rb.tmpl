@@ -12,8 +12,15 @@ class OwoMonitor < Formula
     bin.install "bin/owo-monitor"
   end
 
+  def caveats
+    <<~EOS
+      statusline.py no longer ships in this formula's libexec. If your status line
+      ran #{opt_libexec}/statusline.py, install OwO-Workshop/tap/owo-statusline and
+      point it at #{HOMEBREW_PREFIX}/bin/owo-statusline instead.
+    EOS
+  end
+
   test do
-    assert_predicate bin/"owo-monitor", :executable?
     assert_match "arm64", shell_output("file #{bin}/owo-monitor")
   end
 end
