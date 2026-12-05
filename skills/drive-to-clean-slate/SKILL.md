@@ -11,6 +11,8 @@ You are the **driver** (RULE-009, RULE-052): you survey, cut waves, dispatch and
 
 **A ticket is a go-ahead.** Humans shape tickets before they are filed; after that, agents finish them with no further input (RULE-010). Open questions are answered by research, then by making the call and logging it (RULE-011, `ticket-runbook`'s research-before-asking rule).
 
+**Full dominion.** The drive and its subagents merge and deploy without asking. Only two things hold that back: an explicit instruction from the user, or the repo's merge rules (RULE-013, the repo's "Ticket runbook" settings, such as a critical-path file that needs a human to read the diff).
+
 ## 1. Survey
 
 ```sh
@@ -22,7 +24,7 @@ Every open issue and PR is in scope:
 
 - **Ready:** every blocker closed. It joins this wave.
 - **Blocked:** waiting on an open ticket. It joins a later wave.
-- **Parked:** the runbook hit an inherently human gate (a prod write under RULE-037, a deploy, spend, a merge the merge level leaves to a human under RULE-013). It waits for the human; the drive goes on around it.
+- **Parked:** the user or the repo's merge rules reserve a step for a human (see Full dominion). It waits for the human; the drive goes on around it.
 
 An open PR with no ticket gets one: file it (RULE-006), then it is ready.
 
@@ -34,7 +36,7 @@ The wave is every ready item (RULE-053). Two that touch the same files go in dif
 
 In one message, start one subagent per ticket in the wave, so they run in parallel (RULE-007). Each brief holds:
 
-- the ticket number, and the instruction to run `ticket-runbook` on it end to end, deciding open questions itself (RULE-011);
+- the ticket number, and the instruction to run `ticket-runbook` on it end to end, deciding open questions itself (RULE-011) and merging and deploying under Full dominion;
 - its own worktree and scratch path `<scratchpad>/<NN-slug>/` (RULE-034);
 - the other agents in this wave, with their branches and the files they own;
 - what to report back: closed, or parked with the gate that stopped it.
