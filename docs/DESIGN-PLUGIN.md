@@ -54,7 +54,7 @@ OwO-Workshop/owo-harness/
 │       ├── index.js                    # OpenCode entrypoint re-exporting owo-harness.mjs
 │       └── owo-harness.mjs             # OpenCode V2 + V1 ESM plugin (zero external deps; rules + skills, no shell hooks)
 ├── assets/
-│   └── logo.svg                        # Clean-room OwO Buddy vector icon referenced by plugin.json
+│   └── logo.svg                        # Canonical Figma OwO Harness product icon referenced by plugin.json
 ├── hooks/
 │   └── claude-codex-hooks.json         # SessionStart + SubagentStart + PreToolUse + PostToolUse (NOT hooks/hooks.json!)
 ├── bin/

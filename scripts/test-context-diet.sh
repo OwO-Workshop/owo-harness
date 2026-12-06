@@ -198,6 +198,9 @@ check "docs/DESIGN-PLUGIN.md documents RULE-051 as retired in favor of disable-m
 check "assets/logo.svg exists and plugin.json declares it" bash -c '
     [ -f "$1" ] && grep -q "\"logo\": \"assets/logo.svg\"" "$2"
 ' _ "$logo_svg" "$plugin_json"
+check "assets/logo.svg matches canonical .owo-spec Figma product icon" bash -c '
+    cmp -s "$1" "$2"
+' _ "$logo_svg" "$repo_root/.owo-spec/assets/product-icons/svg/owo-harness.svg"
 
 # 7. Skill cross-references updated to new guide homes
 check "skills/ticket-runbook/SKILL.md points RULE-013 and <scratchpad> to guides/workflow.md" bash -c '
