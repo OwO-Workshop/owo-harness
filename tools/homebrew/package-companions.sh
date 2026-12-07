@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 # Packs the four optional companions into Apple Silicon release tarballs and renders their
-# Homebrew formulas, so `brew install OwO-Workshop/tap/<name>` needs no Rust toolchain.
+# Homebrew formulas, so `brew install OwO-Workshop/owo/<name>` needs no Rust toolchain.
 # Usage: package-companions.sh --version X.Y.Z --out DIR [--bin-dir DIR]
 # Without --bin-dir it builds owo-monitor and control-panel for aarch64-apple-darwin first.
 
@@ -81,11 +81,18 @@ for name in owo-monitor control-panel owo-statusline owo-harness-macros; do
     tarball="$name-$version-$target.tar.gz"
     COPYFILE_DISABLE=1 tar -czf "$out/$tarball" -C "$stage" "$name-$version"
     sha="$(shasum -a 256 "$out/$tarball" | cut -d' ' -f1)"
-    printf '%s  %s\n' "$sha" "$tarball" >> "$out/SHA256SUMS"
     sed -e "s/{{VERSION}}/$version/g" -e "s/{{SHA256}}/$sha/g" \
         "$script_dir/formula/$name.rb.tmpl" > "$out/Formula/$name.rb"
     ruby -c "$out/Formula/$name.rb" >/dev/null || die "rendered Formula/$name.rb is not valid Ruby"
 done
+(
+    cd "$out"
+    tarballs=()
+    while IFS= read -r f; do
+        [ -n "$f" ] && tarballs+=("$f")
+    done < <(find . -maxdepth 1 -type f -name '*.tar.gz' -print | sed 's|^\./||' | LC_ALL=C sort)
+    shasum -a 256 -- "${tarballs[@]}" > SHA256SUMS.txt
+)
 rm -rf "$stage"
 
 printf 'Packed %s companions into %s\n' "$version" "$out"

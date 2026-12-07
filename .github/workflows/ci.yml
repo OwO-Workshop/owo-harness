@@ -9,6 +9,18 @@ permissions:
   contents: read
 
 jobs:
+  verify-primary-version:
+    name: Verify primary version (plugin.json)
+    uses: OwO-Workshop/.github/.github/workflows/verify-version-sync.yml@main
+    with:
+      plugin_json: plugin.json,.claude-plugin/plugin.json,.codex-plugin/plugin.json
+
+  verify-companions-version:
+    name: Verify companion versions (Cargo.toml)
+    uses: OwO-Workshop/.github/.github/workflows/verify-version-sync.yml@main
+    with:
+      cargo_toml: tools/monitor/Cargo.toml,tools/control-panel/Cargo.toml
+
   check:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
