@@ -1,6 +1,6 @@
 ---
 name: cleanup-comments
-description: "Comment cleanup: sort and act on every code comment and lint suppression in a scope, ratchet both ceilings, then update every docstring. Use at a ticket runbook's comment cleanup step, or when asked to clean up comments or lint suppressions."
+description: "Comment cleanup: prune comments and lint suppressions, ratchet ceilings, refresh docstrings. Use at runbook step 12 or on ask."
 ---
 
 # Cleanup comments

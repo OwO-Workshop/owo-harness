@@ -1,6 +1,6 @@
 ---
 name: artifact
-description: "Artifacts and FigJam-style diagrams: default to putting substantive output in an artifact, automatically open every artifact in the browser as soon as it is ready without being asked via artifact.sh, and style diagrams like a FigJam board. Use by default for plans, reports, reviews, audits, research, diagrams, or anything needing structured user feedback."
+description: "Artifacts & FigJam diagrams: put plans, reports, reviews, audits, research, or diagrams in an artifact and auto-open via artifact.sh."
 ---
 
 # Artifact

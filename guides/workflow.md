@@ -61,3 +61,13 @@ Look for the level in two places: the repo's agent rules file, under Ticket runb
 ## Scratchpad
 
 `<scratchpad>` in a skill is your harness's session scratch folder, or `$TMPDIR/<repo>` where it has none. Delete ticket and audit scratch folders when done (RULE-044).
+
+## Machine-local paths (`$OWO_HOME`)
+
+`$OWO_HOME` defaults to `~/.owo` (fallback `~/context`):
+
+- `$OWO_HOME/credentials/` - service index (`README.md`) and box access (`boxes/connection-guide.md`); never read secret values directly (`RULE-036`, enforced by `scripts/secret-guard.sh`).
+- `$OWO_HOME/secret-access/` - scoped credential wrapper scripts (see `tools/secret-access/README.md`).
+- `$OWO_HOME/repos/` - read-only reference repos (`RULE-039`, enforced by `scripts/secret-guard.sh`); pull first with `git -C "$OWO_HOME/repos/<repo>" pull -q --ff-only`.
+- `$OWO_HOME/audits/` - per-project audit logs (`RULE-020`, see `guides/audits.md`).
+- `$OWO_HOME/extensions/` - machine-local overrides (`rules.md`, `secret-deny.txt`, `voice.md`).

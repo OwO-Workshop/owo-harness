@@ -1,6 +1,6 @@
 ---
 name: drive-to-clean-slate
-description: "Drive to clean slate: work every open ticket and PR in parallel waves, one subagent per ticket running ticket-runbook, until no open issues or PRs remain. Use when there are open tickets to work, when asked to work through the backlog or tickets, or to get a repo to a clean slate."
+description: "Drive to clean slate: run open tickets and PRs in parallel subagent waves to zero. Use to work a backlog or open queue."
 ---
 
 # Drive to clean slate

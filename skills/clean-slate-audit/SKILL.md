@@ -1,6 +1,6 @@
 ---
 name: clean-slate-audit
-description: "Clean slate audit: measure how far a repo is from a clean slate, sort every open issue and PR into a bucket with evidence, and propose the shortest way back. Use for a clean slate audit, daily or manual, or to triage open issues and PRs."
+description: "Clean slate audit: bucket every open issue and PR with evidence and plan the path to zero. Use to audit or triage."
 ---
 
 # Clean slate audit

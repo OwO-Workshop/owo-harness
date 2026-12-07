@@ -1,6 +1,6 @@
 ---
 name: owo
-description: "OwO Helper (/owo): bootstrap all installed OwO MCP services and drive the entire OwO suite interactively — Mux sessions, config/themes, MCP policy, build verification, headless owo ui WebViews, and Pillar 5 Micro-Approval Cards."
+description: "OwO Helper (/owo): drive installed OwO MCP services — Mux, config, themes, MCP policy, builds, owo ui WebViews, Pillar 5 approvals."
 ---
 
 # OwO Helper (`/owo`)
