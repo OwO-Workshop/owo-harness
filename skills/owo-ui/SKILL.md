@@ -22,9 +22,9 @@ Per `.owo-spec/CHARTER.md` Pillar 5 (**100% Agent-User Action Parity**), every p
 
 ## 2. Config & MCP (`owo config` / `owo mcp`)
 
-Non-secret declarative config lives in `~/.config/owo/{owo,mux,speak,hardware,harness,mcp-policy}.toml` (`0700` dir, `0600` files, validated against `.owo-spec/schemas/v1/*.schema.json`; shell consumers read `owo config export-env`).
+Non-secret declarative config lives in `~/.config/owo/{owo,mux,speak,hardware,macros,maker,harness,mcp-policy}.toml` (`0700` dir, `0600` files, validated against `.owo-spec/schemas/v1/*.schema.json`; shell consumers read `owo config export-env`).
 
-Prefer the standalone zero-network `owo mcp` stdio router (all allowed services) or single-service mode `owo mcp --service control|config|mux|speak|hardware|harness` with canonical underscore wire names:
+Prefer the standalone zero-network `owo mcp` stdio router (all allowed services), single-service mode `owo mcp --service control|config|mux|speak|hardware|macros|maker|harness`, or one of the 3 canonical Persona Suite profiles `owo mcp --profile dev|maker|hardware` (`dev`: `owo-control`, `owo-harness`, `owo-mux`, `owo-speak`, `owo-macros`; `maker`: `owo-maker`, `owo-print`, paired alongside official Figma MCP; `hardware`: `owo-hardware-terminal`, `owo-hardware-pad`) with canonical underscore wire names:
 
 | Service | Wire prefix | Default tier & `prompt-user` gate |
 |---|---|---|
@@ -32,6 +32,8 @@ Prefer the standalone zero-network `owo mcp` stdio router (all allowed services)
 | OwO Mux | `owo_mux_*` | `read-only` — `allow_orchestrate` & PTY cross-pane actions -> `prompt-user` |
 | OwO Speak | `owo_speak_*` | `off` — opt-in Touch ID / Micro-Approval Card for `.owoe` vaults & models |
 | OwO Hardware | `owo_hardware_*` | `allow` — `system.factory_wipe`, `espflash`, Vial EEPROM writes -> `prompt-user` |
+| OwO Macros | `owo_macros_*` | `read-only` — `macros.toml` writes (actions, keypad profile, hop hotkey) & macro execution -> `prompt-user` |
+| OwO Maker | `owo_maker_*` | `read-only` — zero cloud uploads (`ADR-0014`); baseline CAD/ECAD & `maker.toml` writes -> `prompt-user` |
 | OwO Harness & Monitor | `owo_harness_*` | `read-only` — Zone A mutations/executors -> `prompt-user` |
 
 Never silently mutate external agent configs (`~/.claude.json`, `~/.codex`, `~/.gemini`, Cursor); use `owo mcp print`, `owo mcp doctor`, or interactive / approval-gated `owo mcp register --apply`.
@@ -44,7 +46,7 @@ Launch any product's on-demand local WebView styled by `.owo-spec/ui-kit/` and `
 owo ui <product>
 ```
 
-- **Canonical product surfaces:** `control` (hub & `owo.toml` / `config` view), `mux`, `speak`, `hardware` (Hardware Studio via `owo-hw-broker`), `harness`, `mcp` (policy viewer), and `install` (3-zone add-on installer).
+- **Canonical product surfaces:** `control` (hub & `owo.toml` / `config` view), `mux`, `speak`, `hardware` (Terminal & Pad configurator via `owo-hw-broker`), `macros` (OwO Macros hotkeys, keypad profiles, actions, permissions), `maker` (OwO Maker local CAD/ECAD/Blender/DFM), `harness`, `mcp` (policy viewer), and `install` (3-zone add-on installer).
 - **Dual zero-lock-in transport:**
   1. **Inside `OwO Mux.app` (primary):** renders in `OwO Mux`'s terminal-space `WKWebView` via `owo-ui://` -> `0600` `AF_UNIX` (`getpeereid()` + `LOCAL_PEERTOKEN`), **0 TCP ports**.
   2. **Outside `OwO Mux` (browser fallback):** binds ephemeral `127.0.0.1` loopback hardened by `guard.rs` (`Origin`/`Host` loopback allowlist + 32-hex `X-OwO-Token`), opens a browser tab, and auto-exits on close.
