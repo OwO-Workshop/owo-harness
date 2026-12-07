@@ -58,7 +58,7 @@ Where a cell differs from the step, the cell replaces that part of the step and 
 | 3 Implement | strongest model, low reasoning effort | strongest model, medium reasoning effort | write the script or SQL, then dry-run it (`BEGIN … ROLLBACK`, `--dry-run`, staging) | one research agent (strongest model, high reasoning effort) gathers evidence, then tests each hypothesis for real: a repro, a query, a replay or a prototype |
 | 4 Reviews | one agent: correctness, smallest fix, blast radius | all four, in parallel | one agent: does it do only what the plan says, and what else does it touch | one independent agent tries to disprove the conclusion and checks every claim against its evidence |
 | 5 Cleanup | the step 4 agent does it | a separate pass | docs and context only | context only: dead-end notes and throwaway scripts go |
-| 6 Test | skip if the diff is unchanged since step 3 | skip if the diff is unchanged since step 3 | the dry-run output matches the plan's expected result | the hypothesis test is re-run from scratch and gives the same result |
+| 6 Test | skip re-run if diff is unchanged since step 3; build Proof Artifact when UI, state-machine, or security | build Proof Artifact; skip re-run if diff is unchanged since step 3 | the dry-run output matches the plan's expected result | the hypothesis test is re-run from scratch and gives the same result |
 | 7 PR | as written | as written | n/a, unless a script or config lives in a repo | n/a. Post a `## Findings` comment on the issue: the answer, the evidence, what is still inferred, and suggested follow-up tickets |
 | 8 Sign-off and merge | as written | as written | a human yes on the exact command and its dry-run output | a human reads the findings and decides which follow-ups get opened |
 | 9 Deploy | as written | as written | run it on step 8's yes: baseline first, inside the window, alone | n/a |
@@ -75,11 +75,11 @@ For any ticket that changes prod, steps 8 to 10 run in full, never n/a.
 
 Read and claim the ticket. Research it: read the code, the data and the live systems, and find the root cause with evidence.
 
-Post the plan comment: the problem, the proven cause, what's still inferred, the smallest fix, the blast radius, the test plan, the deploy and monitoring plan, links to its open-question comments, and the tier with its reason.
+Post the plan comment: the problem, the proven cause, what's still inferred, the smallest fix, the blast radius, the test plan, the deploy and monitoring plan, links to its open-question comments, and the tier with its reason. For tickets changing user-facing flows, state transitions, or security boundaries, include an **Intent & Invariants** section naming the affected `## Invariants` predicates (`guides/programming.md`) and the exact **Proof Artifact** to produce in step 6.
 
 What the next agent needs from your research notes goes in the log.
 
-Done when every plan section is filled, the cause is proven by evidence or marked inferred, and the tier is named.
+Done when every plan section is filled, the cause is proven by evidence or marked inferred, the tier is named, and every user-flow, state-transition, or security ticket records its **Intent & Invariants** check and target Proof Artifact.
 
 ### 2. Workspace - `runbook:02-workspace`
 
@@ -127,20 +127,24 @@ Done when comments, docs and context have each been swept and every lesson is fi
 
 ### 6. Test - `runbook:06-test`
 
-On the final diff, prove both:
+On the final diff, prove:
 
 - **It fixes the issue.** The regression test passes, and fails with the fix reverted, which proves it tests the bug. Where possible, also check against real prod data or a real fixture.
 - **It breaks nothing else.** The repo's documented checks (named in its CI config or agent rules file: the full test suite and the linter) pass for every crate or package touched, and golden rule 3's blast-radius check is written up in the log.
+- **Proof Artifact** (`RULE-042`): on every Standard-tier, UI, state-machine, or security ticket, package and open a domain-matched Proof Artifact with `tools/proof/proof.py` (see `tools/proof/README.md` for invocation and flags):
+  - **UI / user flows:** user-POV state chart (inline SVG/FigJam via `artifact`), screenshot or short recording, and `docs/feature-map.md` check (`guides/programming.md`).
+  - **CLIs / daemons / sims:** `PROG-010` live JSON transcript, `PROG-007` seeded-sim invariant summary, and property-based or formal check output.
+  - **Security / trust boundaries:** `--expect-fail` negative-test transcript proving forbidden paths fail closed.
 
-If either fails, go back to step 3 and log it as `step 6: back to step 3, round <n>`. After the third round, flag **Needs human** with the three failures. When a human swaps the ticket back to `ready-for-agent`, log `step 6: rounds reset` and count rounds from that line. When the tier skips this step, step 3's runs stand in, and step 4's blast-radius review is the log's write-up.
+If any check fails, go back to step 3 and log it as `step 6: back to step 3, round <n>`. After the third round, flag **Needs human** with the three failures. When a human swaps the ticket back to `ready-for-agent`, log `step 6: rounds reset` and count rounds from that line. When the tier skips re-running tests, step 3's runs stand in, and step 4's blast-radius review is the log's write-up.
 
-Done when both hold.
+Done when every check holds and, for Standard-tier, UI, state-machine, or security tickets, the domain-matched Proof Artifact is generated, opened, and recorded in the log.
 
 ### 7. PR - `runbook:07-pr`
 
-Push `<prefix>/<NN-slug>` and open a PR against `main`. Write the body with `pr`: `Refs #<n>`, the issue, the fix, how it was tested, the blast radius, the deploy and monitoring plan, the tier, and any other notes.
+Push `<prefix>/<NN-slug>` and open a PR against `main`. Write the body with `pr`: `Refs #<n>`, the issue, the fix, how it was tested, the blast radius, the deploy and monitoring plan, the tier, and any other notes. On Standard-tier, UI, state-machine, or security PRs, link or summarize step 6's Proof Artifact (intent, invariants verified, and fail-closed proof) as the primary review evidence.
 
-Done when the PR is open and its body says `Refs #<n>`.
+Done when the PR is open, its body says `Refs #<n>`, and every Standard-tier, UI, state-machine, or security PR includes its Proof Artifact summary.
 
 ### 8. Sign-off and merge - `runbook:08-sign-off`
 
@@ -182,11 +186,11 @@ Done when the log links that PR, or says the scope needed no change.
 
 ### 13. Human review - `runbook:13-human-review`
 
-A human reviews everything the ticket left behind: any comment-cleanup PR, the issue's log and plan, and a clean disk.
+Review proof, not code: direct the human reviewer to the **Proof Artifact** first (intent, invariants, and fail-closed proof), relying on step 4 automated reviews and CI for line-by-line code checks. The review also covers any comment-cleanup PR, the issue's log and plan, and a clean disk.
 
-Merge any comment-cleanup PR as far as the merge level allows (RULE-013) once the repo's checks pass. Close the issue with `ticket-close.sh <n>` (at `tools/ticket-close/ticket-close.sh` under the plugin root, or `"$OWO_HOME/harness/tools/ticket-close/ticket-close.sh"` on a manual clone), never by hand: it refuses while a step from 1 to 12 is unticked or ticked with no log comment, and it removes the step label. Finish what it lists, then run it again. Then, unless the project settings say otherwise, flag **Needs human** for the review: `ready-for-human` on the closed issue marks it still owed, and anything the human finds becomes a new ticket.
+Merge any comment-cleanup PR as far as the merge level allows (RULE-013) once the repo's checks pass. Close the issue with `ticket-close.sh <n>` (at `tools/ticket-close/ticket-close.sh` under the plugin root, or `"$OWO_HOME/harness/tools/ticket-close/ticket-close.sh"` on a manual clone), never by hand: it refuses while a step from 1 to 12 is unticked or ticked with no log comment, and it removes the step label. Finish what it lists, then run it again. Then, unless the project settings say otherwise, flag **Needs human** pointing to the Proof Artifact (when produced) for the review: `ready-for-human` on the closed issue marks it still owed, and anything the human finds becomes a new ticket.
 
-Done when any comment-cleanup PR is merged or closed, the issue is closed with no step label, and the human's review is in the log or flagged as owed.
+Done when any comment-cleanup PR is merged or closed, the issue is closed with no step label, and the human's proof-first review is in the log or flagged as owed.
 
 ## Golden rules for code
 
