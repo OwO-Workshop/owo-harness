@@ -301,6 +301,46 @@ check "git-guard blocks chained gh issue close 70 -c done" is_claude_deny "$(run
 check "git-guard fails closed when gh issue view fails on gh issue close" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'gh issue close 404')")" "ticket-close.sh 404"
 
 # ---------------------------------------------------------------------------
+# 8. Step-4 review regression tests (bypasses & false positives)
+# ---------------------------------------------------------------------------
+
+check "git-guard blocks git push 2>&1 origin main (redirection)" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'git push 2>&1 origin main')")" "RULE-035"
+check "git-guard blocks git push --repo origin main" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'git push --repo origin main')")" "RULE-035"
+check "git-guard blocks git push --repo=origin main" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'git push --repo=origin main')")" "RULE-035"
+check "git-guard blocks git push --branches origin" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'git push --branches origin')")" "RULE-035"
+check "git-guard blocks git push origin @ on main" is_claude_deny "$(run_guard claude "$test_owo_no_handle" "$(claude_bash_json "$repo_main" 'git push origin @')")" "RULE-035"
+check "git-guard blocks command after blank line" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" $'echo hi\n\ngit commit -m bad')")" "RULE-035"
+check "git-guard blocks command after adjacent punctuation );" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" '$(git status); git commit -m bad')")" "RULE-035"
+check "git-guard blocks shell control-flow then git commit" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" 'if true; then git commit -m bad; fi')")" "RULE-035"
+check "git-guard blocks GIT_DIR override on main repo" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" "GIT_DIR=$repo_main/.git git commit -m bad")")" "RULE-035"
+check "git-guard blocks env -C main-repo git commit" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" "env -C $repo_main git commit -m bad")")" "RULE-035"
+check "git-guard blocks env -S git commit on main" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" 'env -S "git commit -m bad"')")" "RULE-035"
+check "git-guard does not leak subshell cd into outer git commit on main" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" "(cd $repo_feat && git status); git commit -m bad")")" "RULE-035"
+check "git-guard handles cd -P <main-repo> && git commit" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" "cd -P $repo_main && git commit -m bad")")" "RULE-035"
+check "git-guard blocks chained git checkout main && git commit" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'git checkout main && git commit -m bad')")" "RULE-035"
+check "git-guard allows chained git switch -c jd/70-fix && git commit from main" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" 'git switch -c jd/70-fix && git add . && git commit -m fix')")"
+check "git-guard allows git push origin --tags on main" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" 'git push origin --tags')")"
+check "git-guard allows git push origin --delete v1.0.0 (existing tag)" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'git push origin --delete v1.0.0')")"
+check "git-guard allows git branch --format pattern" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" 'git branch --format "%(refname:short)" "main*"')")"
+check "git-guard allows git branch -dr origin/other" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" 'git branch -dr origin/other')")"
+check "git-guard blocks git worktree add ../bad-branch (implicit branch)" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" 'git worktree add ../bad-branch')")" "RULE-033"
+check "git-guard blocks bundled short flag git checkout -qb bad" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" 'git checkout -qb bad')")" "RULE-033"
+check "git-guard blocks git checkout --orphan=bad" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" 'git checkout --orphan=bad')")" "RULE-033"
+check "git-guard allows heredoc containing git push origin main" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" $'cat <<\x27EOF\x27\ngit push origin main\nEOF')")"
+check "git-guard allows shell comment line with git push origin main" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" $'# note; git push origin main\ngit status')")"
+check "git-guard blocks gh issue close -Rowner/repo 70 (attached -R)" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'gh issue close -Rowner/repo 70')")" "ticket-close.sh 70 --repo owner/repo"
+check "git-guard blocks GH_REPO=owner/repo gh issue close 70" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'GH_REPO=owner/repo gh issue close 70')")" "ticket-close.sh 70 --repo owner/repo"
+
+# Inline comment after quoted BRANCH_HANDLE
+test_owo_comment="$scratch_dir/owo-comment"
+mkdir -p "$test_owo_comment"
+cat > "$test_owo_comment/machine.env" <<'EOF'
+BRANCH_HANDLE="jd" # inline comment
+EOF
+check "git-guard parses quoted BRANCH_HANDLE with inline comment" is_zero_stdout "$(run_guard claude "$test_owo_comment" "$(claude_bash_json "$repo_main" 'git switch -c jd/70-ok')")"
+check "git-guard enforces quoted BRANCH_HANDLE with inline comment" is_claude_deny "$(run_guard claude "$test_owo_comment" "$(claude_bash_json "$repo_main" 'git switch -c bad-branch')")" "RULE-033"
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 

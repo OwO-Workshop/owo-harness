@@ -42,7 +42,8 @@ env_owo_home = sys.argv[2]
 MAX_STDIN_BYTES = 1_048_576
 SHELL_TOOLS = {"Bash", "run_command"}
 PROTECTED_BRANCHES = {"main", "master"}
-CMD_SEPARATORS = {";", "&&", "||", "|", "&", "\n", "(", ")"}
+SEP_CHARS = set(";&|\n()")
+SHELL_PREFIX_KEYWORDS = {"then", "do", "else", "elif", "!", "{", "}"}
 WRAPPER_CMDS = {"command", "exec", "builtin", "time", "nohup", "nice"}
 GIT_GLOBAL_VALUE_FLAGS = {
     "-C",
@@ -55,7 +56,7 @@ GIT_GLOBAL_VALUE_FLAGS = {
     "--exec-path",
 }
 GIT_PUSH_VALUE_FLAGS = {"--repo", "--receive-pack", "--exec", "-o", "--push-option"}
-GIT_BRANCH_READONLY_OR_SKIP_FLAGS = {
+GIT_BRANCH_SKIP_FLAGS = {
     "-l",
     "--list",
     "-a",
@@ -75,24 +76,16 @@ GIT_BRANCH_READONLY_OR_SKIP_FLAGS = {
     "--merged",
     "--no-merged",
     "--points-at",
-}
-GIT_BRANCH_VALUE_FLAGS = {
     "--format",
     "--sort",
     "--abbrev",
     "--color",
     "--column",
-    "--contains",
-    "--no-contains",
-    "--merged",
-    "--no-merged",
-    "--points-at",
-    "-u",
-    "--set-upstream-to",
 }
 ISSUE_URL_RE = re.compile(r"^https?://[^/]+/([^/]+/[^/]+)/issues/(\d+)(?:[/?#].*)?$")
-ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+ENV_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 HANDLE_LINE_RE = re.compile(r"^(?:export\s+)?BRANCH_HANDLE\s*=\s*(.+)$")
+HEREDOC_START_RE = re.compile(r"<<(-?)\s*([\"\x27]?)([A-Za-z_][A-Za-z0-9_]*)\2(?:\s|$)")
 
 
 class GuardError(Exception):
@@ -135,8 +128,11 @@ def load_branch_handle(owo_home):
                 if not match:
                     continue
                 val = match.group(1).strip()
-                if len(val) >= 2 and val[0] == val[-1] and val[0] in ("\"", "\x27"):
-                    val = val[1:-1]
+                q_match = re.match(r"^\"([^\"]*)\"(?:\s+#.*)?$", val) or re.match(
+                    r"^\x27([^\x27]*)\x27(?:\s+#.*)?$", val
+                )
+                if q_match:
+                    val = q_match.group(1)
                 else:
                     val = val.split("#", 1)[0].strip()
                 handle = val if val else None
@@ -159,79 +155,147 @@ def handle_hint(handle):
     return f"{handle}/<slug>" if handle else "<handle>/<slug>"
 
 
-def split_shell_commands(command_text):
-    segments = []
+def strip_heredocs_and_comments(command_text):
+    out_lines = []
+    pending_delims = []
+    for line in command_text.splitlines():
+        if pending_delims:
+            strip_tabs, delim = pending_delims[0]
+            candidate = line.lstrip("\t") if strip_tabs else line
+            if candidate == delim:
+                pending_delims.pop(0)
+            continue
+        if line.lstrip().startswith("#"):
+            continue
+        for m in HEREDOC_START_RE.finditer(line):
+            pending_delims.append((m.group(1) == "-", m.group(3)))
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
+
+def split_shell_items(command_text):
+    cleaned = strip_heredocs_and_comments(command_text)
+    items = []
     current = []
     try:
-        lexer = shlex.shlex(command_text, posix=True, punctuation_chars=";&|\n()")
+        lexer = shlex.shlex(cleaned, posix=True, punctuation_chars=";&|\n()")
         lexer.commenters = ""
         lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
-        for tok in lexer:
-            if tok in CMD_SEPARATORS:
-                if current:
-                    segments.append(current)
-                    current = []
-            else:
-                current.append(tok)
-        if current:
-            segments.append(current)
-        return segments
+        raw_tokens = list(lexer)
     except ValueError:
-        rough_parts = re.split(r"(?:&&|\|\||[|;\n()])", command_text)
-        for part in rough_parts:
+        for part in re.split(r"(?:&&|\|\||[|;\n()])", cleaned):
             part = part.strip()
-            if not part:
+            if not part or part.startswith("#"):
                 continue
             try:
                 toks = shlex.split(part, posix=True)
             except ValueError:
                 toks = part.split()
             if toks:
-                segments.append(toks)
-        return segments
+                items.append(("cmd", toks))
+        return items
+
+    i = 0
+    n = len(raw_tokens)
+    while i < n:
+        tok = raw_tokens[i]
+        if tok == "&" and current and (current[-1].endswith(">") or current[-1].endswith("<")):
+            current.pop()
+            i += 2
+            continue
+        if tok and all(ch in SEP_CHARS for ch in tok):
+            if current:
+                items.append(("cmd", current))
+                current = []
+            for ch in tok:
+                if ch in ("(", ")"):
+                    items.append(("scope", ch))
+            i += 1
+            continue
+        if "`" in tok:
+            stripped = tok.strip("`")
+            if stripped:
+                current.append(stripped)
+            i += 1
+            continue
+        current.append(tok)
+        i += 1
+    if current:
+        items.append(("cmd", current))
+    return items
 
 
 def strip_command_wrappers(tokens):
+    env_vars = {}
+    env_cwd = None
+    work = list(tokens)
     idx = 0
-    n = len(tokens)
-    while idx < n:
-        tok = tokens[idx]
-        if ENV_ASSIGN_RE.match(tok):
+    while idx < len(work):
+        tok = work[idx]
+        if tok in SHELL_PREFIX_KEYWORDS:
+            idx += 1
+            continue
+        assign = ENV_ASSIGN_RE.match(tok)
+        if assign:
+            env_vars[assign.group(1)] = assign.group(2)
             idx += 1
             continue
         base = os.path.basename(tok)
         if base == "env":
             idx += 1
-            while idx < n:
-                t = tokens[idx]
+            while idx < len(work):
+                t = work[idx]
                 if t == "--":
                     idx += 1
                     break
-                if t in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string"):
+                if t in ("-C", "--chdir") and idx + 1 < len(work):
+                    env_cwd = work[idx + 1]
                     idx += 2
                     continue
-                if t.startswith("-") or ENV_ASSIGN_RE.match(t):
+                if t.startswith("-C") and len(t) > 2:
+                    env_cwd = t[2:]
+                    idx += 1
+                    continue
+                if t.startswith("--chdir="):
+                    env_cwd = t.split("=", 1)[1]
+                    idx += 1
+                    continue
+                if t in ("-S", "--split-string") and idx + 1 < len(work):
+                    try:
+                        expanded = shlex.split(work[idx + 1], posix=True)
+                    except ValueError:
+                        expanded = work[idx + 1].split()
+                    work = work[:idx] + expanded + work[idx + 2 :]
+                    continue
+                if t in ("-u", "--unset"):
+                    idx += 2
+                    continue
+                env_m = ENV_ASSIGN_RE.match(t)
+                if env_m:
+                    env_vars[env_m.group(1)] = env_m.group(2)
+                    idx += 1
+                    continue
+                if t.startswith("-"):
                     idx += 1
                     continue
                 break
             continue
         if base in WRAPPER_CMDS:
             idx += 1
-            while idx < n and tokens[idx].startswith("-"):
-                if tokens[idx] == "--":
+            while idx < len(work) and work[idx].startswith("-"):
+                if work[idx] == "--":
                     idx += 1
                     break
                 idx += 1
             continue
         break
-    return tokens[idx:]
+    return work[idx:], env_vars, env_cwd
 
 
-def parse_git_invocation(args, cwd):
+def parse_git_invocation(args, cwd, default_git_dir=None):
     git_cwd = cwd
-    git_dir = None
-    work_tree = None
+    git_dir = default_git_dir
     idx = 0
     n = len(args)
     while idx < n:
@@ -247,8 +311,6 @@ def parse_git_invocation(args, cwd):
                 git_cwd = os.path.normpath(os.path.join(git_cwd, os.path.expanduser(val)))
             elif tok == "--git-dir" and val:
                 git_dir = val
-            elif tok == "--work-tree" and val:
-                work_tree = val
             idx += 2
             continue
         if tok.startswith("-C") and len(tok) > 2:
@@ -259,14 +321,10 @@ def parse_git_invocation(args, cwd):
             git_dir = tok.split("=", 1)[1]
             idx += 1
             continue
-        if tok.startswith("--work-tree="):
-            work_tree = tok.split("=", 1)[1]
-            idx += 1
-            continue
         idx += 1
     if idx >= n:
-        return None, [], git_cwd, git_dir, work_tree
-    return args[idx], args[idx + 1 :], git_cwd, git_dir, work_tree
+        return None, [], git_cwd, git_dir
+    return args[idx], args[idx + 1 :], git_cwd, git_dir
 
 
 def run_git_query(git_args, git_cwd, git_dir):
@@ -288,7 +346,10 @@ def run_git_query(git_args, git_cwd, git_dir):
         return None
 
 
-def git_current_branch(git_cwd, git_dir):
+def resolve_branch(git_cwd, git_dir, pending_branches):
+    key = (git_cwd, git_dir)
+    if key in pending_branches:
+        return pending_branches[key]
     res = run_git_query(["symbolic-ref", "--quiet", "--short", "HEAD"], git_cwd, git_dir)
     if res is not None and res.returncode == 0:
         return res.stdout.strip()
@@ -300,8 +361,19 @@ def is_local_tag(ref_name, git_cwd, git_dir):
     return res is not None and res.returncode == 0
 
 
-def check_git_commit(git_cwd, git_dir, handle):
-    branch = git_current_branch(git_cwd, git_dir)
+def check_branch_name(name, handle):
+    if not handle or not name:
+        return None
+    if not is_valid_handle_branch(name, handle):
+        return (
+            f"Blocked branch \x27{name}\x27 outside \x27{handle}/<slug>\x27 (RULE-033). "
+            f"Create a branch under your handle instead: git switch -c {handle}/<slug>"
+        )
+    return None
+
+
+def check_git_commit(git_cwd, git_dir, handle, pending_branches):
+    branch = resolve_branch(git_cwd, git_dir, pending_branches)
     if branch in PROTECTED_BRANCHES:
         hint = handle_hint(handle)
         return (
@@ -311,9 +383,11 @@ def check_git_commit(git_cwd, git_dir, handle):
     return None
 
 
-def check_git_push(sub_args, git_cwd, git_dir, handle):
+def check_git_push(sub_args, git_cwd, git_dir, handle, pending_branches):
     hint = handle_hint(handle)
     is_delete = False
+    is_tags = False
+    has_repo_flag = False
     positionals = []
     idx = 0
     n = len(sub_args)
@@ -322,13 +396,25 @@ def check_git_push(sub_args, git_cwd, git_dir, handle):
         if tok == "--":
             positionals.extend(sub_args[idx + 1 :])
             break
-        if tok in ("--mirror", "--all"):
+        if tok in ("--mirror", "--all", "--branches"):
             return (
                 f"Blocked \x27git push {tok}\x27 (RULE-035). "
                 f"Push a single feature branch and open a PR instead: git push -u origin {hint} && gh pr create"
             )
         if tok in ("-d", "--delete"):
             is_delete = True
+            idx += 1
+            continue
+        if tok == "--tags":
+            is_tags = True
+            idx += 1
+            continue
+        if tok == "--repo":
+            has_repo_flag = True
+            idx += 2
+            continue
+        if tok.startswith("--repo="):
+            has_repo_flag = True
             idx += 1
             continue
         if tok in GIT_PUSH_VALUE_FLAGS:
@@ -340,9 +426,11 @@ def check_git_push(sub_args, git_cwd, git_dir, handle):
         positionals.append(tok)
         idx += 1
 
-    refspecs = positionals[1:] if len(positionals) >= 2 else []
+    refspecs = positionals if has_repo_flag else (positionals[1:] if len(positionals) >= 2 else [])
     if not refspecs:
-        branch = git_current_branch(git_cwd, git_dir)
+        if is_tags:
+            return None
+        branch = resolve_branch(git_cwd, git_dir, pending_branches)
         if branch in PROTECTED_BRANCHES:
             return (
                 f"Blocked direct git push to \x27{branch}\x27 (RULE-035). "
@@ -358,19 +446,13 @@ def check_git_push(sub_args, git_cwd, git_dir, handle):
     for spec in refspecs:
         raw = spec.lstrip("+")
         has_colon = ":" in raw
-        if has_colon:
-            _, dst = raw.split(":", 1)
-            target = dst
-        else:
-            target = raw
-        if not target:
-            continue
-        if target.startswith("refs/tags/"):
+        target = raw.split(":", 1)[1] if has_colon else raw
+        if not target or target.startswith("refs/tags/"):
             continue
         if target.startswith("refs/heads/"):
             target = target[len("refs/heads/"):]
-        if target == "HEAD":
-            target = git_current_branch(git_cwd, git_dir) or ""
+        if target in ("HEAD", "@"):
+            target = resolve_branch(git_cwd, git_dir, pending_branches) or ""
         if target in PROTECTED_BRANCHES:
             action = "delete" if (is_delete or (has_colon and raw.startswith(":"))) else "push to"
             return (
@@ -378,7 +460,7 @@ def check_git_push(sub_args, git_cwd, git_dir, handle):
                 f"Push a feature branch and open a PR instead: git push -u origin {hint} && gh pr create"
             )
         if handle and target and not is_valid_handle_branch(target, handle):
-            if not is_delete and not has_colon and is_local_tag(target, git_cwd, git_dir):
+            if not has_colon and is_local_tag(target, git_cwd, git_dir):
                 continue
             return (
                 f"Blocked git push to branch \x27{target}\x27 outside \x27{handle}/<slug>\x27 (RULE-033). "
@@ -387,55 +469,57 @@ def check_git_push(sub_args, git_cwd, git_dir, handle):
     return None
 
 
-def check_branch_name(name, handle):
-    if not handle or not name:
-        return None
-    if not is_valid_handle_branch(name, handle):
-        return (
-            f"Blocked branch \x27{name}\x27 outside \x27{handle}/<slug>\x27 (RULE-033). "
-            f"Create a branch under your handle instead: git switch -c {handle}/<slug>"
-        )
-    return None
-
-
-def check_git_checkout(sub_args, handle):
-    if not handle:
-        return None
+def extract_flag_branch(sub_args, short_chars, long_flags):
     idx = 0
     n = len(sub_args)
     while idx < n:
         tok = sub_args[idx]
         if tok == "--":
             break
-        if tok in ("-b", "-B", "--orphan"):
-            if idx + 1 < n:
-                return check_branch_name(sub_args[idx + 1], handle)
-            return None
-        if (tok.startswith("-b") or tok.startswith("-B")) and len(tok) > 2:
-            return check_branch_name(tok[2:], handle)
+        if tok in long_flags:
+            return sub_args[idx + 1] if idx + 1 < n else None
+        for lf in long_flags:
+            if tok.startswith(lf + "="):
+                return tok[len(lf) + 1 :]
+        if tok.startswith("-") and not tok.startswith("--") and len(tok) >= 2:
+            for pos, ch in enumerate(tok[1:], start=1):
+                if ch in short_chars:
+                    rest = tok[pos + 1 :]
+                    if rest:
+                        return rest
+                    return sub_args[idx + 1] if idx + 1 < n else None
         idx += 1
     return None
 
 
-def check_git_switch(sub_args, handle):
-    if not handle:
-        return None
+def first_positional(sub_args):
     idx = 0
     n = len(sub_args)
     while idx < n:
         tok = sub_args[idx]
         if tok == "--":
-            break
-        if tok in ("-c", "-C", "--create", "--force-create", "--orphan"):
-            if idx + 1 < n:
-                return check_branch_name(sub_args[idx + 1], handle)
             return None
-        for prefix in ("--create=", "--force-create=", "--orphan="):
-            if tok.startswith(prefix):
-                return check_branch_name(tok[len(prefix):], handle)
-        if (tok.startswith("-c") or tok.startswith("-C")) and len(tok) > 2:
-            return check_branch_name(tok[2:], handle)
-        idx += 1
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        return tok
+    return None
+
+
+def check_git_checkout_or_switch(subcmd, sub_args, git_cwd, git_dir, handle, pending_branches):
+    if subcmd == "checkout":
+        created = extract_flag_branch(sub_args, "bB", ("--orphan",))
+    else:
+        created = extract_flag_branch(sub_args, "cC", ("--create", "--force-create", "--orphan"))
+    if created is not None:
+        reason = check_branch_name(created, handle)
+        if reason:
+            return reason
+        pending_branches[(git_cwd, git_dir)] = created
+        return None
+    switched = first_positional(sub_args)
+    if switched:
+        pending_branches[(git_cwd, git_dir)] = switched
     return None
 
 
@@ -451,27 +535,14 @@ def check_git_branch(sub_args, handle):
         if tok == "--":
             positionals.extend(sub_args[idx + 1 :])
             break
-        if tok in GIT_BRANCH_READONLY_OR_SKIP_FLAGS:
-            return None
-        if any(
-            tok.startswith(p)
-            for p in (
-                "--set-upstream-to=",
-                "--contains=",
-                "--no-contains=",
-                "--merged=",
-                "--no-merged=",
-                "--points-at=",
-            )
-        ):
+        if tok.split("=", 1)[0] in GIT_BRANCH_SKIP_FLAGS:
             return None
         if tok in ("-m", "-M", "--move", "-c", "-C", "--copy"):
             is_rename_or_copy = True
             idx += 1
             continue
-        if tok in GIT_BRANCH_VALUE_FLAGS:
-            idx += 2
-            continue
+        if tok.startswith("-") and not tok.startswith("--") and any(c in tok[1:] for c in "lardDuv"):
+            return None
         if tok.startswith("-"):
             idx += 1
             continue
@@ -487,26 +558,24 @@ def check_git_branch(sub_args, handle):
 def check_git_worktree(sub_args, handle):
     if not handle or not sub_args or sub_args[0] != "add":
         return None
-    idx = 1
-    n = len(sub_args)
-    while idx < n:
-        tok = sub_args[idx]
-        if tok == "--":
-            break
-        if tok in ("-b", "-B"):
-            if idx + 1 < n:
-                return check_branch_name(sub_args[idx + 1], handle)
-            return None
-        if (tok.startswith("-b") or tok.startswith("-B")) and len(tok) > 2:
-            return check_branch_name(tok[2:], handle)
-        idx += 1
+    add_args = sub_args[1:]
+    created = extract_flag_branch(add_args, "bB", ())
+    if created is not None:
+        return check_branch_name(created, handle)
+    if any(t in ("-d", "--detach") for t in add_args):
+        return None
+    positionals = [t for t in add_args if not t.startswith("-")]
+    if len(positionals) == 1:
+        implicit = os.path.basename(os.path.normpath(positionals[0]))
+        if implicit and implicit not in (".", ".."):
+            return check_branch_name(implicit, handle)
     return None
 
 
-def check_gh_issue_close(args, cwd):
+def check_gh_issue_close(args, cwd, default_repo=None):
     if len(args) < 2 or args[0] != "issue" or args[1] != "close":
         return None
-    repo = None
+    repo = default_repo
     issue_arg = None
     idx = 2
     n = len(args)
@@ -516,6 +585,10 @@ def check_gh_issue_close(args, cwd):
             if idx + 1 < n:
                 repo = args[idx + 1]
             idx += 2
+            continue
+        if tok.startswith("-R") and len(tok) > 2:
+            repo = tok[2:]
+            idx += 1
             continue
         if tok.startswith("--repo="):
             repo = tok.split("=", 1)[1]
@@ -573,7 +646,7 @@ def check_gh_issue_close(args, cwd):
         )
 
     if res.returncode != 0:
-        err_msg = (res.stderr or res.stdout or f"exit {res.returncode}").strip().splitlines()[0]
+        err_msg = (res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}").splitlines()[0]
         return (
             f"Blocked bare \x27gh issue close {issue_num}\x27: unable to verify runbook:* labels ({err_msg}). "
             f"Close runbook tickets with: {close_cmd}"
@@ -593,57 +666,85 @@ def check_gh_issue_close(args, cwd):
     return None
 
 
-def inspect_command(command_text, effective_cwd, handle):
-    current_cwd = effective_cwd
-    for raw_tokens in split_shell_commands(command_text):
-        tokens = strip_command_wrappers(raw_tokens)
+def inspect_command(command_text, effective_cwd, owo_home):
+    cwd_stack = [effective_cwd]
+    pending_branches = {}
+    handle_loaded = False
+    handle = None
+
+    def get_handle():
+        nonlocal handle_loaded, handle
+        if not handle_loaded:
+            handle = load_branch_handle(owo_home)
+            handle_loaded = True
+        return handle
+
+    for kind, item in split_shell_items(command_text):
+        if kind == "scope":
+            if item == "(":
+                cwd_stack.append(cwd_stack[-1])
+            elif item == ")" and len(cwd_stack) > 1:
+                cwd_stack.pop()
+            continue
+
+        tokens, env_vars, env_cwd = strip_command_wrappers(item)
         if not tokens:
             continue
         cmd_base = os.path.basename(tokens[0])
+        current_cwd = cwd_stack[-1]
+        if env_cwd:
+            target = os.path.expanduser(env_cwd)
+            current_cwd = (
+                os.path.normpath(target)
+                if os.path.isabs(target)
+                else os.path.normpath(os.path.join(current_cwd, target))
+            )
+
         if cmd_base == "cd":
-            if len(tokens) == 1:
-                current_cwd = os.path.expanduser("~")
-            elif tokens[1] != "-":
-                target = os.path.expanduser(tokens[1])
-                current_cwd = (
+            cd_args = []
+            skip_flags = True
+            for t in tokens[1:]:
+                if skip_flags and t == "--":
+                    skip_flags = False
+                    continue
+                if skip_flags and t.startswith("-") and t != "-":
+                    continue
+                skip_flags = False
+                cd_args.append(t)
+            if not cd_args:
+                cwd_stack[-1] = os.path.expanduser("~")
+            elif cd_args[0] != "-":
+                target = os.path.expanduser(cd_args[0])
+                cwd_stack[-1] = (
                     os.path.normpath(target)
                     if os.path.isabs(target)
                     else os.path.normpath(os.path.join(current_cwd, target))
                 )
             continue
 
+        reason = None
         if cmd_base == "git":
-            subcmd, sub_args, git_cwd, git_dir, _ = parse_git_invocation(tokens[1:], current_cwd)
+            h = get_handle()
+            subcmd, sub_args, git_cwd, git_dir = parse_git_invocation(
+                tokens[1:], current_cwd, default_git_dir=env_vars.get("GIT_DIR")
+            )
             if subcmd == "commit":
-                reason = check_git_commit(git_cwd, git_dir, handle)
-                if reason:
-                    return reason
+                reason = check_git_commit(git_cwd, git_dir, h, pending_branches)
             elif subcmd == "push":
-                reason = check_git_push(sub_args, git_cwd, git_dir, handle)
-                if reason:
-                    return reason
-            elif subcmd == "checkout":
-                reason = check_git_checkout(sub_args, handle)
-                if reason:
-                    return reason
-            elif subcmd == "switch":
-                reason = check_git_switch(sub_args, handle)
-                if reason:
-                    return reason
+                reason = check_git_push(sub_args, git_cwd, git_dir, h, pending_branches)
+            elif subcmd in ("checkout", "switch"):
+                reason = check_git_checkout_or_switch(
+                    subcmd, sub_args, git_cwd, git_dir, h, pending_branches
+                )
             elif subcmd == "branch":
-                reason = check_git_branch(sub_args, handle)
-                if reason:
-                    return reason
+                reason = check_git_branch(sub_args, h)
             elif subcmd == "worktree":
-                reason = check_git_worktree(sub_args, handle)
-                if reason:
-                    return reason
-            continue
+                reason = check_git_worktree(sub_args, h)
+        elif cmd_base == "gh":
+            reason = check_gh_issue_close(tokens[1:], current_cwd, default_repo=env_vars.get("GH_REPO"))
 
-        if cmd_base == "gh":
-            reason = check_gh_issue_close(tokens[1:], current_cwd)
-            if reason:
-                return reason
+        if reason:
+            return reason
 
     return None
 
@@ -720,8 +821,7 @@ def main():
         emit_allow()
 
     owo_home = env_owo_home.rstrip("/") or ("/" if env_owo_home == "/" else "")
-    handle = load_branch_handle(owo_home)
-    reason = inspect_command(command_text, effective_cwd, handle)
+    reason = inspect_command(command_text, effective_cwd, owo_home)
     if reason:
         emit_deny(mode, reason)
 
