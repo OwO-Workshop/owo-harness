@@ -11,7 +11,7 @@ You are the **driver** (RULE-009, RULE-052): you survey, cut waves, dispatch and
 
 **A ticket is a go-ahead.** Humans shape tickets before they are filed; after that, agents finish them with no further input (RULE-010). Open questions are answered by research, then by making the call and logging it (RULE-011, `ticket-runbook`'s research-before-asking rule).
 
-**Full dominion.** The drive and its subagents merge and deploy without asking. Only two things hold that back: an explicit instruction from the user, or the repo's merge rules (RULE-013, the repo's "Ticket runbook" settings, such as a critical-path file that needs a human to read the diff).
+**Full dominion.** The drive and its subagents merge and deploy without asking. Only two things hold that back: an explicit instruction from the user, or the repo's merge rules (RULE-013, the repo's "Ticket runbook" settings, such as a critical-path file under Restrictive or Branch dominion that needs a human to read the diff).
 
 ## 1. Survey
 
