@@ -23,8 +23,8 @@ pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 /// Default read/write timeout applied to accepted Service RPC v1 server connections.
 const SERVER_IO_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Serializes temporary `umask(0o177)` around `UnixListener::bind` so concurrent binds
-/// cannot race on the process-wide umask.
+/// Serializes temporary `umask(0o077)` around `UnixListener::bind` so concurrent binds
+/// cannot race on the process-wide umask (preserving owner `+x` for concurrent `mkdir`).
 static UMASK_LOCK: Mutex<()> = Mutex::new(());
 
 /// Error category returned while reading a bounded NDJSON frame.
@@ -408,7 +408,8 @@ pub fn ensure_secure_socket_dir(dir: &Path) -> Result<(), String> {
 }
 
 /// Binds a `0600` `AF_UNIX` listener at `socket_path` inside a `0700` non-symlink directory.
-/// Sets `umask(0o177)` around `bind` so the socket is never momentarily group/world-accessible.
+/// Sets `umask(0o077)` around `bind` so the socket is never momentarily group/world-accessible
+/// without stripping owner execute bits from concurrent `mkdir` calls.
 pub fn bind_secure_unix_socket(socket_path: &Path) -> Result<UnixListener, String> {
     let parent = socket_path
         .parent()
@@ -429,7 +430,7 @@ pub fn bind_secure_unix_socket(socket_path: &Path) -> Result<UnixListener, Strin
     let listener = {
         let _guard = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: `umask` is a POSIX process call serialized by `UMASK_LOCK` and restored immediately.
-        let prev = unsafe { libc::umask(0o177) };
+        let prev = unsafe { libc::umask(0o077) };
         let res = UnixListener::bind(socket_path);
         // SAFETY: Restores the exact previous umask value.
         unsafe {
