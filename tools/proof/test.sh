@@ -48,6 +48,7 @@ printf '{"api_key":"super-secret-1","authToken":"tok-2","password":"pw-3","Autho
 printf '{"access_token":"cmd-tok","ok":true}\n' > "$scratch/cmd-out.json"
 printf '{"secret":"ndjson-sec-1"}\n{"safe":"ndjson-ok"}\n' > "$scratch/ndjson.log"
 printf '{invalid json "secret": "leak"}\n' > "$scratch/bad.json"
+printf '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>\n' > "$scratch/bad.svg"
 printf 'plain log line with <b>html</b>\n' > "$scratch/notes.txt"
 printf '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8" fill="#4f46e5"/></svg>\n' > "$scratch/diagram.svg"
 # 1x1 transparent PNG
@@ -170,6 +171,7 @@ expect_bad_args "malformed --expect-fail missing =" --title "Bad" --expect-fail 
 expect_bad_args "malformed --attach missing =" --title "Bad" --attach "no-equals" --no-open
 expect_bad_args "missing --attach file" --title "Bad" --attach "missing=$scratch/does-not-exist.txt" --no-open
 expect_bad_args "malformed .json attachment fails closed" --title "Bad" --attach "broken=$scratch/bad.json" --no-open
+expect_bad_args "SVG attachment with <script> fails closed" --title "Bad" --attach "xss=$scratch/bad.svg" --no-open
 
 # 7. macOS /usr/bin/python3 (3.9+) compatibility check when present
 if [ -x /usr/bin/python3 ]; then

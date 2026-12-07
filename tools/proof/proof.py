@@ -21,7 +21,6 @@ DEFAULT_TIMEOUT_SECS = 60
 
 # shortcut: redacts JSON key values matching secret keywords only, upgrade to line-level regex scrubber if non-JSON transcripts carry secrets
 _SECRET_KEY_RE = re.compile(r"(?:key|token|password|authorization|secret)", re.IGNORECASE)
-_SVG_SCRIPT_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
 
 _IMAGE_MIME = {
     ".png": "image/png",
@@ -200,7 +199,9 @@ def load_attachment(label, path):
         start = raw.lower().find("<svg")
         if start == -1:
             raise ValueError("SVG attachment missing <svg> element: {}".format(path))
-        cleaned = _SVG_SCRIPT_RE.sub("", raw[start:]).strip()
+        cleaned = raw[start:].strip()
+        if "<script" in cleaned.lower():
+            raise ValueError("SVG attachment must not contain <script>: {}".format(path))
         return {"label": label, "path": path, "kind": "svg", "svg": cleaned}
     if ext == ".json":
         try:
