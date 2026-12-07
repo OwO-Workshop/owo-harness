@@ -52,11 +52,12 @@ check() {
 }
 
 # env -i keeps this machine's own SSH and editor variables out, so each run sees only the session we give it
+clean_sys_path="/usr/bin:/bin"
 run_local() {
-    env -i HOME="$fake_home" PATH="$fake_bin:$PATH" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" "$@" 2>&1
+    env -i HOME="$fake_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" "$@" 2>&1
 }
 run_remote() {
-    env -i HOME="$fake_home" PATH="$fake_bin:$PATH" SSH_CONNECTION='10.0.0.2 50000 10.0.0.1 22' ARTIFACT_SSH_HOST=devbox ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" "$@" 2>&1
+    env -i HOME="$fake_home" PATH="$fake_bin:$clean_sys_path" SSH_CONNECTION='10.0.0.2 50000 10.0.0.1 22' ARTIFACT_SSH_HOST=devbox ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" "$@" 2>&1
 }
 contains() { printf '%s' "$1" | grep -qF -- "$2"; }
 nothing_opened() { [ ! -s "$opened_record" ]; }
@@ -264,7 +265,7 @@ chmod +x "$mux_bin/owo-mux" "$mux_bin/open" "$mux_bin/xdg-open"
 run_mux_local() {
     env -i \
         HOME="$mux_home" \
-        PATH="$mux_bin:$fake_bin:$PATH" \
+        PATH="$mux_bin:$fake_bin:$clean_sys_path" \
         DISPLAY=:0 \
         FAKE_OWO_MUX_LOG="$mux_ctl_log" \
         FAKE_BROWSER_LOG="$browser_log" \
@@ -367,8 +368,6 @@ check "SSH_TTY with leaked TERM_PROGRAM=OwOMux never invokes owo-mux" [ ! -s "$m
 check "SSH_TTY falls back cleanly to artifact pull block" [ "$output" = "$(printf '📄 Artifact - SSH TTY Leak\n   artifact pull devbox')" ]
 
 # harness.toml & owo config export-env integration (schemas/v1/harness.schema.json)
-# Use a minimal PATH without any host-installed `owo` so absent-owo vs stub-owo cases are hermetic.
-clean_sys_path="/usr/bin:/bin"
 cfg_home="$scratch_folder/cfg-home"
 mkdir -p "$cfg_home/.config/owo"
 chmod 0700 "$cfg_home/.config/owo"
@@ -563,6 +562,85 @@ chmod 0600 "$cfg_toml"
 rm -f "$opened_record"
 env -i HOME="$cfg_home" PATH="$owo_bin:$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" FAKE_OWO_FAIL=1 bash "$script_path" open "Fallback Ok" "$scratch_folder/page.html" > /dev/null 2>&1
 check "failing owo config export-env falls back cleanly to harness.toml" cmp -s "$scratch_folder/page.html" "$cfg_home/fallback-hist/fallback-ok.html"
+
+# Review regression tests: [[array_of_tables]] isolation, auto_execute_in_zone_b, dedup overflow, OWO_ARTIFACT_OPENER env, strict_csp edge cases, pull staging
+cat > "$cfg_toml" <<'EOF'
+schema_version = 1
+[artifact]
+strict_csp = true
+[[other]]
+strict_csp = false
+dedup_window_secs = 0
+EOF
+chmod 0600 "$cfg_toml"
+set +e
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Array Table" "$ext_html" > /dev/null 2>&1
+at_rc=$?
+set -e
+check "[[other]] array-of-tables does not leak into [artifact]" [ "$at_rc" -ne 0 ]
+
+cat > "$cfg_toml" <<'EOF'
+schema_version = 1
+[workspace]
+auto_execute_in_zone_b = true
+[artifact]
+strict_csp = false
+EOF
+chmod 0600 "$cfg_toml"
+set +e
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Zone B" "$ext_html" > /dev/null 2>&1
+zb_rc=$?
+set -e
+check "workspace.auto_execute_in_zone_b=true fails closed" [ "$zb_rc" -ne 0 ]
+
+cat > "$cfg_toml" <<'EOF'
+schema_version = 1
+[artifact]
+dedup_window_secs = 18446744073709551616
+EOF
+chmod 0600 "$cfg_toml"
+rm -f "$opened_record"
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Dedup Overflow" "$scratch_folder/page.html" > /dev/null 2>&1
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Dedup Overflow" "$scratch_folder/page.html" > /dev/null 2>&1
+check "64-bit overflowing dedup_window_secs falls back to default 30s" [ "$(wc -l < "$opened_record" | tr -d ' ')" -eq 1 ]
+
+# OWO_ARTIFACT_OPENER runtime env overrides owo config export-env
+rm -f "$mux_ctl_log" "$browser_log"
+env -i HOME="$mux_home" PATH="$owo_bin:$mux_bin:$fake_bin:$clean_sys_path" DISPLAY=:0 TERM_PROGRAM=OwOMux OWO_ARTIFACT_OPENER=browser FAKE_OWO_EXPORT="OWO_ARTIFACT_OPENER=owo-mux" FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "Env Opener" "$scratch_folder/page.html" > /dev/null 2>&1
+check "OWO_ARTIFACT_OPENER=browser runtime env overrides export-env" [ ! -s "$mux_ctl_log" ]
+check "OWO_ARTIFACT_OPENER=browser launches OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/env-opener.html" ]
+
+# strict_csp catches multi-line <link> and srcset, allows data-src= and query-param src=
+multiline_link_html="$scratch_folder/multiline-link.html"
+printf '<html><head><link\n rel="stylesheet"\n href="https://cdn.example.com/a.css"></head></html>\n' > "$multiline_link_html"
+set +e
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Multiline Link" "$multiline_link_html" > /dev/null 2>&1
+ml_rc=$?
+set -e
+check "strict_csp rejects multi-line <link> external href" [ "$ml_rc" -ne 0 ]
+
+srcset_html="$scratch_folder/srcset.html"
+printf '<html><body><img srcset="local.png 1x, https://cdn.example.com/hi.png 2x"></body></html>\n' > "$srcset_html"
+set +e
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Srcset Ext" "$srcset_html" > /dev/null 2>&1
+ss_rc=$?
+set -e
+check "strict_csp rejects external img srcset" [ "$ss_rc" -ne 0 ]
+
+safe_attrs_html="$scratch_folder/safe-attrs.html"
+printf '<html><body><div data-src="https://example.com/x"></div><a href="https://example.com/?src=https://a">ok</a></body></html>\n' > "$safe_attrs_html"
+rm -f "$opened_record"
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Safe Attrs" "$safe_attrs_html" > /dev/null 2>&1
+check "strict_csp allows data-src and query-param src in <a>" [ "$(cat "$opened_record" 2>/dev/null || true)" = "$cfg_home/.owo/artifacts/safe-attrs.html" ]
+
+# pull staging: rejecting a remote HTML via strict_csp must not clobber an existing stored copy
+cp "$ext_html" "$scratch_folder/remotes/devbox/.owo/artifacts/latest.html"
+set +e
+run_local pull devbox > /dev/null 2>&1
+pull_csp_rc=$?
+set -e
+check "pull rejects remote HTML violating strict_csp" [ "$pull_csp_rc" -ne 0 ]
+check "pull failure preserves previously stored devbox-latest.html" grep -qF "from devbox" "$artifact_folder/devbox-latest.html"
 
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"

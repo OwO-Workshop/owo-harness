@@ -4,9 +4,14 @@ A full-screen terminal dashboard (`owo-monitor`) for Apple Silicon macOS dev mac
 
 It holds the Mac awake while it runs (`caffeinate -dimsu -w <pid>`), skipping the redundant `caffeinate` child when running locally inside OwO Mux (`TERM_PROGRAM="OwOMux"`) with `owo-mux ctl keep-alive status` active (configurable via `monitor.skip_keep_awake_in_mux` in `~/.config/owo/harness.toml`, default `true`). Built natively in Rust (`aarch64-apple-darwin` on Apple M-series Macs) with exact pinned dependencies and a committed `Cargo.lock`; also compiles and passes `cargo test` on Linux (where `nettop` and `caffeinate` gracefully no-op).
 
-## Machine settings
+## Configuration (`~/.config/owo/harness.toml` & `machine.env`)
 
-OwO Monitor reads machine-specific settings once at startup from `$OWO_HOME/machine.env` (`$OWO_HOME` follows the 4-step precedence: explicit `$OWO_HOME` -> `~/.owo` -> `~/context` -> `~/.owo`). Only quoted `KEY="value"` and `KEY='value'` lines are parsed; comments and bash arrays are skipped, and missing files or keys fall back to defaults.
+OwO Monitor reads declarative settings from `~/.config/owo/harness.toml` (`schemas/v1/harness.schema.json`, `schema_version = 1`, failing closed on symlinked, group-/world-writable, or oversized files) and machine-specific settings from `$OWO_HOME/machine.env`:
+
+- **`[workspace]`**: `owo_home` (overridden by `$OWO_HOME` env, before `~/.owo` -> `~/context` fallback), `projects_dir` (overridden by `OWO_PROJECTS_DIR`, overrides `machine.env` `PROJECT_ROOT`).
+- **`[monitor]`**: `refresh_interval_ms` (`250..=10000`, default `1000`), `disk_scan_interval_mins` (`5..=240`, default `30`), `session_scan_interval_secs` (`5..=300`, default `15`), `keep_awake` (default `true`), `skip_keep_awake_in_mux` (default `true`), `no_color` (default `false`), `usage_tsv_path` (default `${OWO_HOME}/cache/usage.txt`), `project_markers` (up to 16 entries, default `[".git", "AGENTS.md", "context", "docs"]`).
+
+From `$OWO_HOME/machine.env`, only quoted `KEY="value"` and `KEY='value'` lines are parsed; comments and bash arrays are skipped, and missing files or keys fall back to defaults.
 
 | Key | What it holds | Default |
 |---|---|---|

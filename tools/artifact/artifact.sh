@@ -12,6 +12,7 @@ while [ -L "$_owo_script" ]; do
 done
 _owo_lib_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")/.." && pwd)/lib"
 _owo_env_home="${OWO_HOME:-}"
+_owo_env_opener="${OWO_ARTIFACT_OPENER:-}"
 _owo_env_history_dir="${OWO_ARTIFACT_HISTORY_DIR:-}"
 _owo_env_dedup="${OWO_ARTIFACT_DEDUP_WINDOW_SECS:-}"
 _owo_env_strict_csp="${OWO_ARTIFACT_STRICT_CSP:-}"
@@ -41,13 +42,17 @@ _artifact_path_is_valid() {
     return 0
 }
 
-# Expands ${OWO_HOME}, $OWO_HOME, and leading ~ / ~/ against HOME, stripping trailing slashes.
+# Expands ${OWO_HOME}, word-bounded $OWO_HOME, and leading ~ / ~/ against HOME, stripping trailing slashes.
 _artifact_expand_path() {
     local raw="$1"
     local expanded="$raw"
     if [ -n "${OWO_HOME:-}" ]; then
         expanded="${expanded//\$\{OWO_HOME\}/$OWO_HOME}"
-        expanded="${expanded//\$OWO_HOME/$OWO_HOME}"
+        if [ "$expanded" = '$OWO_HOME' ]; then
+            expanded="$OWO_HOME"
+        else
+            expanded="${expanded//\$OWO_HOME\//$OWO_HOME/}"
+        fi
     fi
     if [ -n "${HOME:-}" ]; then
         local home_prefix="${HOME%/}"
@@ -74,6 +79,9 @@ _artifact_is_valid_dedup() {
     case "$val" in
         '' | *[!0-9]*) return 1 ;;
     esac
+    val="${val#"${val%%[!0]*}"}"
+    [ -n "$val" ] || val=0
+    [ "${#val}" -le 3 ] || return 1
     [ "$((10#$val))" -ge 0 ] && [ "$((10#$val))" -le 300 ]
 }
 
@@ -166,7 +174,11 @@ _artifact_parse_harness_toml() {
     {
         line = strip_comment($0)
         if (line == "") next
-        if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]" && substr(line, 1, 2) != "[[") {
+        if (substr(line, 1, 2) == "[[" && substr(line, length(line) - 1, 2) == "]]") {
+            section = "[["
+            next
+        }
+        if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]") {
             section = trim(substr(line, 2, length(line) - 2))
             next
         }
@@ -189,6 +201,8 @@ _artifact_parse_harness_toml() {
         } else if (sec == "workspace" && field == "owo_home") {
             q = unquote(val)
             if (q != "") vals["OWO_HOME"] = substr(q, 2)
+        } else if (sec == "workspace" && field == "auto_execute_in_zone_b") {
+            if (val != "false") schema_bad = 1
         } else if (sec == "artifact" && field == "opener") {
             q = unquote(val)
             if (q != "") vals["OPENER"] = substr(q, 2)
@@ -263,7 +277,9 @@ EOF
 
     # Resolve [artifact].opener (default|owo-mux|browser). Explicit ARTIFACT_OPENER env overrides in open_target.
     ARTIFACT_CONFIG_OPENER="default"
-    if _artifact_is_valid_opener "$exp_opener"; then
+    if _artifact_is_valid_opener "$_owo_env_opener"; then
+        ARTIFACT_CONFIG_OPENER="$_owo_env_opener"
+    elif _artifact_is_valid_opener "$exp_opener"; then
         ARTIFACT_CONFIG_OPENER="$exp_opener"
     elif _artifact_is_valid_opener "$toml_opener"; then
         ARTIFACT_CONFIG_OPENER="$toml_opener"
@@ -301,7 +317,7 @@ EOF
 }
 
 _artifact_load_config
-unset _owo_env_home _owo_env_history_dir _owo_env_dedup _owo_env_strict_csp
+unset _owo_env_home _owo_env_opener _owo_env_history_dir _owo_env_dedup _owo_env_strict_csp
 
 # One line per open or pull: ISO date, title, target - the list of what exists, newest last
 ARTIFACT_LOG="$ARTIFACT_FOLDER/log.tsv"
@@ -510,13 +526,12 @@ open_target() {
 }
 
 # Rejects local HTML files that initiate external network resource fetches when strict_csp is true.
-# Regular <a href="https://..."> navigation links are allowed.
+# Regular <a href="https://..."> navigation links and data-src attributes are allowed.
 check_strict_csp() {
     local html_file="$1"
     [ "$ARTIFACT_STRICT_CSP" = "true" ] || return 0
-    if grep -iEq \
-        '(src[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|<link[^>]*href[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|@import[[:space:]]+(url\()?["'\'']?(https?:)?//|url\([[:space:]]*["'\'']?(https?:)?//)' \
-        -- "$html_file"; then
+    if tr '\r\n' '  ' < "$html_file" | grep -iEq \
+        '(<[a-z][^>]*[[:space:]]src(set)?[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|<[a-z][^>]*[[:space:]]srcset[[:space:]]*=[[:space:]]*["'\''][^"'\'']*(https?:)?//|<link[^>]*[[:space:]]href[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|@import[[:space:]]+(url\()?["'\'']?(https?:)?//|url\([[:space:]]*["'\'']?(https?:)?//)'; then
         fail "artifact violates strict_csp: external network resource fetch detected in $html_file - inline assets or set artifact.strict_csp = false"
     fi
 }
@@ -586,13 +601,18 @@ pull_latest() {
     local host="$1"
     local title="$host latest"
     mkdir -p "$ARTIFACT_FOLDER" || fail "could not make $ARTIFACT_FOLDER - check your home folder is writable"
-    local local_copy
-    local_copy="$ARTIFACT_FOLDER/$(safe_name "$title").html"
+    local stage_base="$ARTIFACT_FOLDER"
+    case "$stage_base" in
+        -*) stage_base="./$stage_base" ;;
+    esac
+    _PULL_STAGE_DIR="$(mktemp -d "$stage_base/.pull.XXXXXX")" || fail "could not stage pull in $ARTIFACT_FOLDER - check permissions"
+    trap 'if [ -n "${_PULL_STAGE_DIR:-}" ]; then rm -rf -- "$_PULL_STAGE_DIR"; fi' EXIT
+    local staged_copy="$_PULL_STAGE_DIR/$(safe_name "$title").html"
     local first_error=""
-    if ! first_error="$(scp -q "$host:.owo/artifacts/latest.html" "$local_copy" 2>&1)"; then
+    if ! first_error="$(scp -q "$host:.owo/artifacts/latest.html" "$staged_copy" 2>&1)"; then
         case "$first_error" in
             *"No such file or directory"* | *"not found"* | *"does not exist"*)
-                scp -q "$host:context/artifacts/latest.html" "$local_copy" ||
+                scp -q "$host:context/artifacts/latest.html" "$staged_copy" ||
                     fail "could not fetch latest.html from $host - check ssh $host works, and that an HTML artifact was opened there"
                 ;;
             *)
@@ -601,7 +621,7 @@ pull_latest() {
                 ;;
         esac
     fi
-    register_and_open "$title" "$local_copy"
+    register_and_open "$title" "$staged_copy"
 }
 
 main() {

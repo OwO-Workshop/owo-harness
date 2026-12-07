@@ -345,11 +345,14 @@ for path in glob.glob(pattern, recursive=True):
 
 /// Runs the OwO Monitor TUI until the user presses `q` or `Esc`.
 fn main() -> std::io::Result<()> {
-    let home = env::var_os("HOME")
+    let env_home = env::var_os("HOME")
         .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"));
-    let harness = load_harness_config(&home);
+        .map(PathBuf::from);
+    let harness = env_home
+        .as_deref()
+        .map(load_harness_config)
+        .unwrap_or_default();
+    let home = env_home.unwrap_or_else(|| PathBuf::from("/"));
     init_keep_awake(
         harness.monitor.keep_awake,
         harness.monitor.skip_keep_awake_in_mux,
@@ -521,6 +524,29 @@ fn expand_config_path(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
     Some(normalize_path(&resolved))
 }
 
+/// Substitutes `${OWO_HOME}` and word-bounded `$OWO_HOME` (followed by `/` or end-of-string).
+fn expand_owo_home_var(raw: &str, owo_home_str: &str) -> String {
+    let step1 = raw.replace("${OWO_HOME}", owo_home_str);
+    let mut out = String::with_capacity(step1.len());
+    let mut rest = step1.as_str();
+    while let Some(idx) = rest.find("$OWO_HOME") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + "$OWO_HOME".len()..];
+        let is_boundary = after
+            .as_bytes()
+            .first()
+            .is_none_or(|&b| !(b.is_ascii_alphanumeric() || b == b'_'));
+        if is_boundary {
+            out.push_str(owo_home_str);
+        } else {
+            out.push_str("$OWO_HOME");
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Resolves the agent usage TSV path from `[monitor].usage_tsv_path`, expanding `${OWO_HOME}` and `~`.
 fn resolve_usage_tsv_path(
     configured: Option<&str>,
@@ -530,10 +556,15 @@ fn resolve_usage_tsv_path(
     let Some(raw) = configured.map(str::trim).filter(|value| !value.is_empty()) else {
         return usage_path(owo_home);
     };
-    let expanded_var = if raw.contains("${OWO_HOME}") || raw.contains("$OWO_HOME") {
+    let needs_owo_home = raw.contains("${OWO_HOME}")
+        || raw.match_indices("$OWO_HOME").any(|(idx, _)| {
+            raw.as_bytes()
+                .get(idx + "$OWO_HOME".len())
+                .is_none_or(|&b| !(b.is_ascii_alphanumeric() || b == b'_'))
+        });
+    let expanded_var = if needs_owo_home {
         let owo_home_str = owo_home?.to_string_lossy();
-        raw.replace("${OWO_HOME}", &owo_home_str)
-            .replace("$OWO_HOME", &owo_home_str)
+        expand_owo_home_var(raw, &owo_home_str)
     } else {
         raw.to_string()
     };
@@ -635,19 +666,7 @@ fn resolve_projects_dir(
         .or_else(|| config_root.map(str::trim).filter(|value| !value.is_empty()))
         .unwrap_or(DEFAULT_PROJECT_ROOT);
 
-    let resolved = if raw == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = raw.strip_prefix("~/") {
-        home.join(rest)
-    } else {
-        let candidate = Path::new(raw);
-        if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            home.join(candidate)
-        }
-    };
-    normalize_path(&resolved)
+    expand_config_path(raw, Some(home)).unwrap_or_else(|| normalize_path(&home.join(DEFAULT_PROJECT_ROOT)))
 }
 
 /// Formats `root` for the `DISK BY PROJECT` panel title, shortening `$HOME/` prefixes to `~/`.
@@ -730,6 +749,16 @@ fn load_harness_config(home: &Path) -> HarnessConfig {
     let Ok(file) = fs::File::open(&path) else {
         return HarnessConfig::default();
     };
+    let Ok(opened_meta) = file.metadata() else {
+        return HarnessConfig::default();
+    };
+    if !opened_meta.file_type().is_file()
+        || opened_meta.len() > MAX_HARNESS_TOML_BYTES
+        || is_group_or_world_writable(&opened_meta)
+        || !same_unix_file_and_owner(&dir_meta, &file_meta, &opened_meta)
+    {
+        return HarnessConfig::default();
+    }
     let mut raw = Vec::new();
     if file
         .take(MAX_HARNESS_TOML_BYTES + 1)
@@ -745,6 +774,28 @@ fn load_harness_config(home: &Path) -> HarnessConfig {
     parse_harness_toml(&contents)
 }
 
+/// Returns `true` on Unix when the opened fd matches the `lstat` inode/device and shares the directory owner.
+#[cfg(unix)]
+fn same_unix_file_and_owner(
+    dir_meta: &fs::Metadata,
+    lstat_meta: &fs::Metadata,
+    opened_meta: &fs::Metadata,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    lstat_meta.dev() == opened_meta.dev()
+        && lstat_meta.ino() == opened_meta.ino()
+        && dir_meta.uid() == opened_meta.uid()
+}
+
+#[cfg(not(unix))]
+fn same_unix_file_and_owner(
+    _dir_meta: &fs::Metadata,
+    _lstat_meta: &fs::Metadata,
+    _opened_meta: &fs::Metadata,
+) -> bool {
+    true
+}
+
 /// Returns `true` on Unix when group-write or other-write bits (`0o022`) are set.
 #[cfg(unix)]
 fn is_group_or_world_writable(meta: &fs::Metadata) -> bool {
@@ -757,31 +808,57 @@ fn is_group_or_world_writable(_meta: &fs::Metadata) -> bool {
     false
 }
 
+/// Tracks whether the current TOML character sits inside a single- or double-quoted string.
+#[derive(Default)]
+struct TomlQuoteState {
+    in_double: bool,
+    in_single: bool,
+    escaped: bool,
+}
+
+impl TomlQuoteState {
+    /// Advances state for `ch` and returns `true` only when `ch` is an unquoted character.
+    fn step_unquoted(&mut self, ch: char) -> bool {
+        if self.in_double {
+            if self.escaped {
+                self.escaped = false;
+            } else if ch == '\\' {
+                self.escaped = true;
+            } else if ch == '"' {
+                self.in_double = false;
+            }
+            return false;
+        }
+        if self.in_single {
+            if ch == '\'' {
+                self.in_single = false;
+            }
+            return false;
+        }
+        match ch {
+            '"' => {
+                self.in_double = true;
+                false
+            }
+            '\'' => {
+                self.in_single = true;
+                false
+            }
+            _ => true,
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.in_double || self.in_single
+    }
+}
+
 /// Strips TOML `#` comments outside quoted strings and trims surrounding whitespace.
 fn strip_toml_comment(raw: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
+    let mut state = TomlQuoteState::default();
     for (idx, ch) in raw.char_indices() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => in_double = true,
-                '\'' => in_single = true,
-                '#' => return raw[..idx].trim(),
-                _ => {}
-            }
+        if state.step_unquoted(ch) && ch == '#' {
+            return raw[..idx].trim();
         }
     }
     raw.trim()
@@ -789,30 +866,14 @@ fn strip_toml_comment(raw: &str) -> &str {
 
 /// Returns the net `[` minus `]` nesting delta outside quoted strings.
 fn bracket_balance(text: &str) -> isize {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
+    let mut state = TomlQuoteState::default();
     let mut depth: isize = 0;
     for ch in text.chars() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => in_double = true,
-                '\'' => in_single = true,
-                '[' => depth += 1,
-                ']' => depth -= 1,
-                _ => {}
+        if state.step_unquoted(ch) {
+            if ch == '[' {
+                depth += 1;
+            } else if ch == ']' {
+                depth -= 1;
             }
         }
     }
@@ -854,13 +915,16 @@ fn parse_toml_string(raw: &str) -> Option<String> {
     None
 }
 
-/// Validates a non-empty bounded path string with no control characters.
+/// Validates a non-empty bounded path string with no control characters or `..` traversal components.
 fn parse_toml_path(raw: &str) -> Option<String> {
     let value = parse_toml_string(raw)?;
     let trimmed = value.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_CONFIG_PATH_LEN
         || trimmed.bytes().any(|b| b < 0x20 || b == 0x7F)
+        || Path::new(trimmed)
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
     {
         return None;
     }
@@ -902,9 +966,7 @@ fn parse_toml_project_markers(raw: &str) -> Option<Vec<String>> {
         return Some(Vec::new());
     }
     let mut items = Vec::new();
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
+    let mut state = TomlQuoteState::default();
     let mut start = 0;
     let mut push_segment = |segment: &str| -> Option<()> {
         let seg = segment.trim();
@@ -929,31 +991,12 @@ fn parse_toml_project_markers(raw: &str) -> Option<Vec<String>> {
         Some(())
     };
     for (idx, ch) in inner.char_indices() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => in_double = true,
-                '\'' => in_single = true,
-                ',' => {
-                    push_segment(&inner[start..idx])?;
-                    start = idx + 1;
-                }
-                _ => {}
-            }
+        if state.step_unquoted(ch) && ch == ',' {
+            push_segment(&inner[start..idx])?;
+            start = idx + 1;
         }
     }
-    if in_double || in_single {
+    if state.is_open() {
         return None;
     }
     let tail = inner[start..].trim();
@@ -970,14 +1013,18 @@ fn parse_harness_toml(contents: &str) -> HarnessConfig {
     let mut config = HarnessConfig::default();
     let mut schema_version: Option<u64> = None;
     let mut section = String::new();
-    let mut lines = contents.lines().peekable();
+    let mut lines = contents.lines();
 
     while let Some(raw_line) = lines.next() {
         let line = strip_toml_comment(raw_line);
         if line.is_empty() {
             continue;
         }
-        if line.starts_with('[') && line.ends_with(']') && !line.starts_with("[[") {
+        if line.starts_with("[[") && line.ends_with("]]") {
+            section = "[[".to_string();
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
             section = line[1..line.len() - 1].trim().to_string();
             continue;
         }
@@ -1026,6 +1073,11 @@ fn parse_harness_toml(contents: &str) -> HarnessConfig {
             ("workspace", "projects_dir") => {
                 if let Some(path) = parse_toml_path(&value) {
                     config.workspace.projects_dir = Some(path);
+                }
+            }
+            ("workspace", "auto_execute_in_zone_b") => {
+                if parse_toml_bool(&value) != Some(false) {
+                    return HarnessConfig::default();
                 }
             }
             ("monitor", "refresh_interval_ms") => {
@@ -2755,6 +2807,22 @@ project_markers = ["../escape", "ok"]
         // Empty array is schema-valid (maxItems = 16, no minItems).
         let empty_markers = "schema_version = 1\n[monitor]\nproject_markers = []\n";
         assert!(parse_harness_toml(empty_markers).monitor.project_markers.is_empty());
+
+        // Path traversal '..' components are rejected per policies/security.md §5.
+        let traversal = "schema_version = 1\n[workspace]\nowo_home = \"../escape\"\nprojects_dir = \"~/a/../b\"\n[monitor]\nusage_tsv_path = \"${OWO_HOME}/../secret\"\n";
+        assert_eq!(parse_harness_toml(traversal), HarnessConfig::default());
+
+        // Array-of-tables [[other]] resets section so its keys cannot leak into [monitor].
+        let array_table = "schema_version = 1\n[monitor]\nrefresh_interval_ms = 500\n[[other]]\nkeep_awake = false\nrefresh_interval_ms = 250\n";
+        let at_cfg = parse_harness_toml(array_table);
+        assert_eq!(at_cfg.monitor.refresh_interval_ms, 500);
+        assert!(at_cfg.monitor.keep_awake);
+
+        // Trust-boundary invariant: workspace.auto_execute_in_zone_b != false fails closed.
+        let bad_zone = "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = true\n[monitor]\nrefresh_interval_ms = 500\n";
+        assert_eq!(parse_harness_toml(bad_zone), HarnessConfig::default());
+        let ok_zone = "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = false\n[monitor]\nrefresh_interval_ms = 500\n";
+        assert_eq!(parse_harness_toml(ok_zone).monitor.refresh_interval_ms, 500);
     }
 
     #[test]
@@ -2782,6 +2850,10 @@ project_markers = ["../escape", "ok"]
         assert_eq!(
             resolve_usage_tsv_path(Some("${OWO_HOME}/alt/usage.tsv"), Some(&owo), home),
             Some(owo.join("alt/usage.tsv"))
+        );
+        assert_eq!(
+            resolve_usage_tsv_path(Some("$OWO_HOME_EXTRA/usage.tsv"), Some(&owo), home),
+            Some(home.join("$OWO_HOME_EXTRA/usage.tsv"))
         );
         assert_eq!(
             resolve_usage_tsv_path(Some("~/metrics/usage.txt"), Some(&owo), home),

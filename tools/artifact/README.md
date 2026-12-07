@@ -47,10 +47,18 @@ What a script can't do: open anything on the human's laptop from a remote sessio
 
 ## Settings
 
+`artifact.sh` reads declarative settings from `owo config export-env` (when `owo` is installed, parsed safely as allowlisted `KEY=VALUE` lines without `eval`) and `~/.config/owo/harness.toml` (`schemas/v1/harness.schema.json`, `schema_version = 1`, failing closed on symlinked or group-/world-writable files). Precedence: explicit runtime env > `owo config export-env` > `harness.toml` > defaults.
+
+- **`[artifact]` keys in `harness.toml`**: `opener` (`default` | `owo-mux` | `browser`), `history_dir` (default `${OWO_HOME}/artifacts`), `dedup_window_secs` (`0..=300`, default `30`), `strict_csp` (`true` | `false`, default `true` — rejects external network resource fetches in local HTML while allowing `<a href>` links).
+
 | Variable | Default | What it does |
 |---|---|---|
 | `ARTIFACT_SSH_HOST` | the short hostname | the host name `artifact pull` prints on a remote session |
-| `ARTIFACT_OPENER` | `open` or `xdg-open` | the command a local session opens with - takes precedence over OwO Mux and serves as the test's seam |
+| `ARTIFACT_OPENER` | `open` or `xdg-open` | explicit command a local session opens with - takes precedence over OwO Mux and `[artifact].opener`, and serves as the test's seam |
+| `OWO_ARTIFACT_OPENER` | `default` | runtime override for `[artifact].opener` (`default`, `owo-mux`, or `browser`) |
+| `OWO_ARTIFACT_HISTORY_DIR` | `$OWO_HOME/artifacts` | runtime override for `[artifact].history_dir` |
+| `OWO_ARTIFACT_DEDUP_WINDOW_SECS` | `30` | runtime override for `[artifact].dedup_window_secs` (`0..=300`) |
+| `OWO_ARTIFACT_STRICT_CSP` | `true` | runtime override for `[artifact].strict_csp` (`true` or `false`) |
 | `OWO_MUX_SOCKET` | `~/Library/Application Support/owo-mux/control.sock` | explicit OwO Mux Unix control socket path for local HTML artifacts (validated as a user-only, non-symlink socket with no group/other permissions before calling `owo-mux ctl`) |
 | `OWO_MUX_BIN` | `owo-mux` on `PATH` (or standard macOS install paths) | explicit `owo-mux` executable path (set empty to disable OwO Mux lookup) |
 | `TERM_PROGRAM` | terminal-provided | when set to `OwOMux` in a local session, routes HTML artifacts through OwO Mux's default `control.sock` while still printing the canonical `📄 Artifact - <title>` block |
