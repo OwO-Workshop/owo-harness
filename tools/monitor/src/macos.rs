@@ -438,14 +438,15 @@ impl IoReportSampler {
 
         // SAFETY: All group/subgroup CFStrings are valid non-null owned handles; null subgroup
         // requests all subgroups in the group. Returned dictionaries follow the Copy rule.
-        let energy_raw = unsafe { IOReportCopyChannelsInGroup(g_energy.0, ptr::null(), 0, 0, 0) };
-        let energy = (!energy_raw.is_null()).then_some(OwnedCf(energy_raw));
-        // SAFETY: Same contract as `energy_raw`.
-        let cpu_raw = unsafe { IOReportCopyChannelsInGroup(g_cpu.0, sg_cpu.0, 0, 0, 0) };
-        let cpu = (!cpu_raw.is_null()).then_some(OwnedCf(cpu_raw));
-        // SAFETY: Same contract as `energy_raw`.
-        let gpu_raw = unsafe { IOReportCopyChannelsInGroup(g_gpu.0, sg_gpu.0, 0, 0, 0) };
-        let gpu = (!gpu_raw.is_null()).then_some(OwnedCf(gpu_raw));
+        let copy_group = |group: CFStringRef, subgroup: CFStringRef| -> Option<OwnedCf> {
+            // SAFETY: `group` is a valid non-null CFStringRef; `subgroup` is either null or valid.
+            let raw = unsafe { IOReportCopyChannelsInGroup(group, subgroup, 0, 0, 0) };
+            let owned = (!raw.is_null()).then_some(OwnedCf(raw))?;
+            cf_dict_has_channels(owned.0, channels_key.0).then_some(owned)
+        };
+        let energy = copy_group(g_energy.0, ptr::null());
+        let cpu = copy_group(g_cpu.0, sg_cpu.0);
+        let gpu = copy_group(g_gpu.0, sg_gpu.0);
 
         let base = energy.as_ref().or(cpu.as_ref()).or(gpu.as_ref())?;
         // SAFETY: `base.0` is a valid non-null `CFDictionaryRef`; null allocator selects default.
@@ -577,6 +578,20 @@ impl IoReportSampler {
 
         Some(acc.finish(mach_vm_stats().map(|vm| vm.compressed_bytes)))
     }
+}
+
+/// Returns `true` when `dict` contains a non-empty `CFArray` under `channels_key`.
+fn cf_dict_has_channels(dict: CFDictionaryRef, channels_key: CFStringRef) -> bool {
+    if dict.is_null() || channels_key.is_null() {
+        return false;
+    }
+    // SAFETY: Both `dict` and `channels_key` are valid non-null CF references.
+    let arr = unsafe { CFDictionaryGetValue(dict, channels_key) };
+    if arr.is_null() {
+        return false;
+    }
+    // SAFETY: `arr` is non-null; verify `CFArray` type before calling `CFArrayGetCount`.
+    unsafe { CFGetTypeID(arr) == CFArrayGetTypeID() && CFArrayGetCount(arr) > 0 }
 }
 
 /// Returns `true` for `IOReport` P-state names representing idle/powered-down residency.
@@ -1060,13 +1075,17 @@ mod tests {
     }
 
     #[test]
-    fn ioreport_and_native_net_smoke_do_not_panic() {
+    fn ioreport_smoke_does_not_panic() {
         if let Some(mut sampler) = IoReportSampler::new() {
             // First sample establishes baseline; second produces a delta (may be empty in VMs).
             assert!(sampler.sample().is_none());
             std::thread::sleep(std::time::Duration::from_millis(50));
             let _ = sampler.sample();
         }
+    }
+
+    #[test]
+    fn native_net_smoke_does_not_panic() {
         let net = native_net_sample();
         // Verify all returned PIDs are non-zero; on live macOS with active sockets, `net` is populated.
         assert!(net.keys().all(|&pid| pid > 0));
