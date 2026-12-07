@@ -52,7 +52,7 @@ OwO-Workshop/owo-harness/
 ├── .opencode/
 │   └── plugins/
 │       ├── index.js                    # OpenCode entrypoint re-exporting owo-harness.mjs
-│       └── owo-harness.mjs             # OpenCode V2 + V1 ESM plugin (zero external deps; rules + skills, no shell hooks)
+│       └── owo-harness.mjs             # OpenCode V2 + V1 ESM plugin (zero external deps; rules + skills + deterministic PreToolUse hooks)
 ├── assets/
 │   └── logo.svg                        # Canonical Figma OwO Harness product icon referenced by plugin.json
 ├── hooks/
@@ -118,7 +118,7 @@ OwO-Workshop/owo-harness/
   ```
 - **`.claude-plugin/plugin.json`:** Declares `"dependencies": ["mattpocock-skills", "ponytail"]` (bare names resolve inside the `owo-harness` marketplace with zero `allowCrossMarketplaceDependenciesOn` friction; omit semver constraints because neither upstream uses `<plugin>--v<ver>` tag format) and `"hooks": ["./hooks/claude-codex-hooks.json"]`.
 - **Antigravity `ponytail` Compatibility Shim:** When `bin/owo-sync` stages `ponytail` into `~/.gemini/config/plugins/ponytail/`, if `rules/AGENTS.md` does not yet exist upstream and root `AGENTS.md` exists, `owo-sync` copies `AGENTS.md` -> `rules/AGENTS.md` inside the staged copy (skipping automatically if upstream ever adds `rules/AGENTS.md` so rules never duplicate).
-- **OpenCode Adapter (`.opencode/plugins/`):** Loads `rules/AGENTS.md` (with `__PLUGIN_ROOT__` expanded) and `skills/` natively without shell hooks, appending a concise fallback reminder for `RULE-036` / `RULE-039` since shell `PreToolUse` hooks do not run in OpenCode.
+- **OpenCode Adapter (`.opencode/plugins/`):** Loads `rules/AGENTS.md` (with `__PLUGIN_ROOT__` expanded) and `skills/` natively and provides deterministic `PreToolUse` hook parity via `ctx.tool.hook('execute.before', ...)` (V2) and `'tool.execute.before'` (V1), translating OpenCode tool calls on a shallow copy into the `claude` JSON schema and delegating fail-closed to `scripts/secret-guard.sh claude` and (for shell calls) `scripts/git-guard.sh claude` with zero prose fallback.
 
 ---
 

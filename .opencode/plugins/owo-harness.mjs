@@ -1,6 +1,7 @@
 // OwO Harness OpenCode plugin (zero external dependencies).
 // Serves both OpenCode V2 (`id` + `setup`) and V1 (`server()`).
 
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,11 +10,25 @@ const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = path.resolve(currentDir, '../..');
 const rulesFilePath = path.join(pluginRoot, 'rules', 'AGENTS.md');
 const skillsDirectoryPath = path.join(pluginRoot, 'skills');
+const secretGuardPath = path.join(pluginRoot, 'scripts', 'secret-guard.sh');
+const gitGuardPath = path.join(pluginRoot, 'scripts', 'git-guard.sh');
+const GUARD_TIMEOUT_MS = 5000;
 
-const OPENCODE_GUARD_NOTE = [
-  'RULE-036 (OpenCode self-enforced — no PreToolUse hook): never read secrets (~/.ssh, ~/.aws, ~/.gnupg, .env*, *.pem/*.p12/*.p8/*.key, credentials.json, $OWO_HOME/credentials except README/connection-guide); use scoped scripts (tools/secret-access/README.md).',
-  'RULE-039 (OpenCode self-enforced — no PreToolUse hook): never edit or write inside $OWO_HOME/repos/** or this plugin root.',
-].join('\n');
+const OPENCODE_TOOL_MAP = Object.freeze({
+  bash: 'Bash',
+  shell: 'Bash',
+  read: 'Read',
+  write: 'Write',
+  edit: 'Edit',
+  multiedit: 'MultiEdit',
+  notebookedit: 'NotebookEdit',
+  grep: 'Grep',
+  glob: 'Glob',
+  list: 'Glob',
+  ls: 'Glob',
+  patch: 'apply_patch',
+  apply_patch: 'apply_patch',
+});
 
 function loadExpandedRules(rootPath, rulesPath) {
   let rawRules;
@@ -26,7 +41,199 @@ function loadExpandedRules(rootPath, rulesPath) {
     );
   }
   const expanded = rawRules.replaceAll('__PLUGIN_ROOT__', rootPath).trimEnd();
-  return `${expanded}\n\n${OPENCODE_GUARD_NOTE}\n`;
+  return `${expanded}\n`;
+}
+
+function buildGuardPayload(first, second, defaultCwd) {
+  const rawTool = first?.tool ?? first?.name ?? '';
+  const hasOutputArgs =
+    second !== undefined &&
+    second !== null &&
+    Object.prototype.hasOwnProperty.call(second, 'args');
+  const rawArgs = hasOutputArgs ? second.args : (first?.args ?? first?.input);
+
+  const toolName =
+    typeof rawTool === 'string'
+      ? (OPENCODE_TOOL_MAP[rawTool.trim().toLowerCase()] ?? rawTool)
+      : rawTool;
+
+  let cwd =
+    (typeof first?.cwd === 'string' && first.cwd) ||
+    (typeof first?.directory === 'string' && first.directory) ||
+    (typeof defaultCwd === 'string' && defaultCwd) ||
+    process.cwd();
+
+  let toolInput;
+  if (rawArgs === undefined || rawArgs === null) {
+    toolInput = {};
+  } else if (typeof rawArgs === 'string') {
+    toolInput = { input: rawArgs };
+  } else if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    toolInput = { ...rawArgs };
+    if (rawArgs.filePath !== undefined) {
+      toolInput.file_path = rawArgs.filePath;
+    }
+    if (rawArgs.include !== undefined) {
+      toolInput.glob = rawArgs.include;
+    }
+    if (typeof rawArgs.workdir === 'string' && rawArgs.workdir) {
+      cwd = rawArgs.workdir;
+      toolInput.Cwd = rawArgs.workdir;
+    }
+    if (rawArgs.patchText !== undefined) {
+      toolInput.input = rawArgs.patchText;
+    }
+  } else {
+    toolInput = rawArgs;
+  }
+
+  return { cwd, tool_name: toolName, tool_input: toolInput };
+}
+
+function parseGuardResponse(scriptName, stdout, allowEmptyStdout) {
+  const trimmed = stdout.trim();
+  if (trimmed === '{}' || (allowEmptyStdout && trimmed === '')) {
+    return;
+  }
+  if (trimmed === '') {
+    throw new Error(`owo-harness: ${scriptName} returned empty stdout (fail-closed)`);
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (error) {
+    throw new Error(
+      `owo-harness: ${scriptName} returned malformed JSON: ${error.message} (fail-closed)`,
+      { cause: error },
+    );
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`owo-harness: ${scriptName} returned non-object JSON (fail-closed)`);
+  }
+
+  const hookOut = parsed.hookSpecificOutput;
+  const decision =
+    (hookOut && typeof hookOut === 'object' ? hookOut.permissionDecision : undefined) ??
+    parsed.permissionDecision ??
+    parsed.decision;
+
+  if (decision === 'deny') {
+    const reason =
+      (hookOut && typeof hookOut === 'object' ? hookOut.permissionDecisionReason : undefined) ??
+      parsed.permissionDecisionReason ??
+      parsed.reason ??
+      `${scriptName} denied tool call`;
+    throw new Error(String(reason));
+  }
+
+  throw new Error(`owo-harness: ${scriptName} returned unexpected response (fail-closed)`);
+}
+
+function terminateChild(child) {
+  if (child.pid) {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+      return;
+    } catch (error) {
+      if (!error || error.code !== 'ESRCH') {
+        child.kill('SIGKILL');
+      }
+      return;
+    }
+  }
+  child.kill('SIGKILL');
+}
+
+function runGuardScript(scriptPath, payloadJson, { allowEmptyStdout }) {
+  const scriptName = path.basename(scriptPath);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timedOut = false;
+
+    const child = spawn('bash', [scriptPath, 'claude'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      detached: true,
+    });
+
+    const stdoutChunks = [];
+    const stderrChunks = [];
+
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      terminateChild(child);
+      finish(
+        new Error(
+          `owo-harness: ${scriptName} timed out after ${GUARD_TIMEOUT_MS}ms (fail-closed)`,
+        ),
+      );
+    }, GUARD_TIMEOUT_MS);
+
+    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
+    child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
+    child.stdin.on('error', (error) => {
+      if (error && error.code === 'EPIPE') return;
+      finish(
+        new Error(
+          `owo-harness: ${scriptName} stdin error: ${error.message} (fail-closed)`,
+          { cause: error },
+        ),
+      );
+    });
+
+    child.on('error', (error) => {
+      finish(
+        new Error(
+          `owo-harness: failed to spawn ${scriptName}: ${error.message} (fail-closed)`,
+          { cause: error },
+        ),
+      );
+    });
+
+    child.on('close', (code, signal) => {
+      if (timedOut) return;
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf8').trim();
+      if (code !== 0) {
+        const detail = stderr ? `: ${stderr}` : signal ? ` (signal ${signal})` : '';
+        finish(
+          new Error(
+            `owo-harness: ${scriptName} exited with code ${code ?? 'null'}${detail} (fail-closed)`,
+          ),
+        );
+        return;
+      }
+      try {
+        parseGuardResponse(scriptName, stdout, allowEmptyStdout);
+        finish();
+      } catch (error) {
+        finish(error);
+      }
+    });
+
+    child.stdin.end(payloadJson);
+  });
+}
+
+async function enforceToolGuards(first, second, defaultCwd) {
+  const payload = buildGuardPayload(first, second, defaultCwd);
+  const payloadJson = JSON.stringify(payload);
+  await runGuardScript(secretGuardPath, payloadJson, { allowEmptyStdout: false });
+  if (payload.tool_name === 'Bash') {
+    await runGuardScript(gitGuardPath, payloadJson, { allowEmptyStdout: true });
+  }
 }
 
 function stripWrappingQuotes(value) {
@@ -132,10 +339,16 @@ export default {
 
     await ctx.session.hook('context', appendHarnessRules);
     await ctx.session.hook('compaction', appendHarnessRules);
+
+    const defaultCwd = ctx?.directory || ctx?.worktree || '';
+    await ctx.tool.hook('execute.before', async (input, output) => {
+      await enforceToolGuards(input, output, defaultCwd);
+    });
   },
 
-  async server() {
+  async server(input) {
     const rulesText = loadExpandedRules(pluginRoot, rulesFilePath);
+    const defaultCwd = input?.directory || input?.worktree || '';
 
     return {
       config: async (config) => {
@@ -155,6 +368,10 @@ export default {
           output.system = [];
         }
         output.system.push(rulesText);
+      },
+
+      'tool.execute.before': async (toolInput, toolOutput) => {
+        await enforceToolGuards(toolInput, toolOutput, defaultCwd);
       },
     };
   },
