@@ -373,7 +373,7 @@ owo_bin() {
     fi
     local resolved
     resolved="$(command -v owo 2>/dev/null || true)"
-    if [ -n "$resolved" ]; then
+    if [ -n "$resolved" ] && [ -f "$resolved" ] && [ -x "$resolved" ]; then
         printf '%s' "$resolved"
         return 0
     fi
@@ -397,14 +397,6 @@ owo_bin() {
         fi
     done
     return 1
-}
-
-# True when the argument is a canonical headless owo ui surface name.
-_owo_ui_is_valid_surface() {
-    case "${1:-}" in
-        config | mux | speak | hardware | macros | maker | harness | install | approve | print) return 0 ;;
-        *) return 1 ;;
-    esac
 }
 
 # True when the argument is a valid owo ui deep-link subpath: '/'-separated non-empty segments of
@@ -456,12 +448,16 @@ owo_ui_open() {
                 shift 2
                 ;;
             -*)
-                printf '%s\n' "owo_ui_open: unknown argument: $1" >&2
+                printf '%s\n' "owo_ui_open: unknown option" >&2
+                return 1
+                ;;
+            "")
+                printf '%s\n' "owo_ui_open: <surface>[/<path>] must not be empty" >&2
                 return 1
                 ;;
             *)
                 if [ -n "$target" ]; then
-                    printf '%s\n' "owo_ui_open: unexpected extra argument: $1" >&2
+                    printf '%s\n' "owo_ui_open: unexpected extra argument" >&2
                     return 1
                 fi
                 target="$1"
@@ -485,12 +481,15 @@ owo_ui_open() {
             subpath=""
             ;;
     esac
-    if ! _owo_ui_is_valid_surface "$surface"; then
-        printf '%s\n' "owo_ui_open: unknown ui surface '$surface' (expected config, mux, speak, hardware, macros, maker, harness, install, approve, or print)" >&2
-        return 1
-    fi
+    case "$surface" in
+        config | mux | speak | hardware | macros | maker | harness | install | approve | print) ;;
+        *)
+            printf '%s\n' "owo_ui_open: unknown ui surface (expected config, mux, speak, hardware, macros, maker, harness, install, approve, or print)" >&2
+            return 1
+            ;;
+    esac
     if [ "$has_subpath" -eq 1 ] && ! _owo_ui_is_valid_subpath "$subpath"; then
-        printf '%s\n' "owo_ui_open: invalid ui subpath '$subpath' (expected '/'-separated segments of [A-Za-z0-9_-], max 128 bytes)" >&2
+        printf '%s\n' "owo_ui_open: invalid ui subpath (expected '/'-separated segments of [A-Za-z0-9_-], max 128 bytes)" >&2
         return 1
     fi
     local cli_bin

@@ -483,6 +483,12 @@ chmod +x "$stub_owo"
 out="$(run_helper 'owo_bin' "OWO_BIN=$stub_owo")"
 check_eq "owo_bin honors explicit OWO_BIN" "$stub_owo" "$out"
 
+out="$(run_helper 'owo_bin' "PATH=$fake_bin:/usr/bin:/bin")"
+check_eq "owo_bin resolves owo from PATH" "$stub_owo" "$out"
+
+out="$(run_helper 'owo() { echo fake; }; owo_bin' "PATH=$fake_bin:/usr/bin:/bin" "HOME=$scratch_folder/empty-home" || true)"
+check "owo_bin ignores shell function named owo" [ "$out" != "owo" ]
+
 set +e
 run_helper 'owo_bin' "OWO_BIN=" >/dev/null 2>&1
 rc=$?
@@ -507,6 +513,13 @@ check_eq "owo_ui_open prints browser --json payload" "$browser_json" "$out"
 assert_last_argv "owo_ui_open normalizes target before flags" \
     ui hardware/setup --browser --detach --no-open --json --idle-timeout-secs 15
 
+max_subpath="$(python3 -c 'print("a" * 128)')"
+rm -f "$call_log"
+# shellcheck disable=SC2016
+run_helper 'owo_ui_open "print/$max_subpath" --detach' "OWO_BIN=$stub_owo" "max_subpath=$max_subpath" >/dev/null
+assert_last_argv "owo_ui_open accepts 128-byte subpath boundary" \
+    ui "print/$max_subpath" --detach
+
 for valid_surface in config mux speak hardware macros maker harness install approve print; do
     rm -f "$call_log"
     run_helper "owo_ui_open '$valid_surface' --detach" "OWO_BIN=$stub_owo" >/dev/null
@@ -515,8 +528,10 @@ for valid_surface in config mux speak hardware macros maker harness install appr
 done
 
 long_subpath="$(python3 -c 'print("a" * 129)')"
+# shellcheck disable=SC2016
 for bad_ui_case in \
     'owo_ui_open' \
+    'owo_ui_open "" print' \
     'owo_ui_open bogus' \
     'owo_ui_open control' \
     'owo_ui_open print/' \
@@ -525,6 +540,7 @@ for bad_ui_case in \
     'owo_ui_open print/-bad' \
     'owo_ui_open print/a/-b' \
     'owo_ui_open print/a.b' \
+    'owo_ui_open "print/a${tab_char}b"' \
     'owo_ui_open "print/$long_subpath"' \
     'owo_ui_open print --idle-timeout-secs 0' \
     'owo_ui_open print --idle-timeout-secs abc' \
@@ -533,13 +549,21 @@ for bad_ui_case in \
     'owo_ui_open print mux'; do
     rm -f "$call_log"
     set +e
-    err="$(run_helper "$bad_ui_case" "OWO_BIN=$stub_owo" "long_subpath=$long_subpath" 2>&1 >/dev/null)"
+    err="$(run_helper "$bad_ui_case" "OWO_BIN=$stub_owo" "long_subpath=$long_subpath" "tab_char=$tab_char" 2>&1 >/dev/null)"
     rc=$?
     set -e
     check "owo_ui_open rejects invalid args ($bad_ui_case)" [ "$rc" -ne 0 ]
     check "owo_ui_open prints stderr for ($bad_ui_case)" [ -n "$err" ]
     assert_no_calls "owo_ui_open skips owo on invalid args ($bad_ui_case)"
 done
+
+rm -f "$call_log"
+set +e
+err="$(run_helper 'owo_ui_open print --detach' "OWO_BIN=$stub_owo" "FAKE_OWO_MUX_EXIT=7" "FAKE_OWO_MUX_STDERR=boom" 2>&1 >/dev/null)"
+rc=$?
+set -e
+check_eq "owo_ui_open propagates non-zero owo exit code" "7" "$rc"
+check_eq "owo_ui_open propagates owo stderr" "boom" "$err"
 
 rm -f "$call_log"
 set +e
