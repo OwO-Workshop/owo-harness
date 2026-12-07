@@ -105,7 +105,9 @@ Run independent agent reviews of the diff and save each to `<scratchpad>/<NN-slu
 - **Smallest fix:** `ponytail-review`.
 - **Blast radius:** what else does the fix touch, and does it hold against real data and live state where the project has them?
 
-Done when every finding is fixed, or answered with a one-line reason in the log.
+For each catch logged here, add a structured line on its own line: `ratchet-candidate: <mistake class> -> <proposed lint/hook/API check>` (or `ratchet: none (<reason>)` when no recurring mistake class applies).
+
+Done when every finding is fixed or answered with a one-line reason in the log, and every catch carries a `ratchet-candidate:` or `ratchet: none` line.
 
 ### 5. Cleanup - `runbook:05-cleanup`
 
@@ -117,13 +119,14 @@ Sweep what this ticket made stale:
 
 The sweep stays inside the ticket (golden rule 1): anything stale beyond its reach goes in the log as a finding.
 
-**Write back.** For each thing the ticket taught you that the repo didn't say, ask in order:
+**Write back.** For each lesson this ticket surfaced, ratchet it in `PROG-100` (`guides/programming.md`) inverse-pyramid order, stopping at the highest rung that eliminates the failure class (implement inside the ticket's reach; otherwise log a `ratchet-candidate: <mistake class> -> <proposed lint/hook/API check>` finding per golden rule 1):
 
-1. **Can a change remove it?** A clearer error, a check that fails loudly, a fix. Make it if the ticket covers it; otherwise log it as a finding (golden rule 1).
-2. **Does a home already hold this kind of thing?** A comment at the code, the unit's README, an ADR, the glossary. Put it there.
-3. **Only then is it a leftover:** one line in the log.
+1. **API, type, or boundary:** make the invalid state unrepresentable.
+2. **Lint or hook:** add a deterministic check with a positive remediation hint naming the safe abstraction.
+3. **Regression or property test:** add a test that fails on the mistake and passes on the fix.
+4. **Prose (judgment only):** only when rungs 1-3 cannot express the rule, document it with a checkable criterion in the existing home (code comment, unit README, ADR, glossary), or log one line if no home holds it.
 
-Done when comments, docs and context have each been swept and every lesson is fixed, homed or logged, with a log line saying what went or "nothing stale".
+Done when comments, docs, and context are swept and every lesson is ratcheted at its highest applicable `PROG-100` rung or logged as a `ratchet-candidate:` line, with a log line naming what went or "nothing stale".
 
 ### 6. Test - `runbook:06-test`
 
@@ -136,7 +139,7 @@ On the final diff, prove:
   - **CLIs / daemons / sims:** `PROG-010` live JSON transcript, `PROG-007` seeded-sim invariant summary, and property-based or formal check output.
   - **Security / trust boundaries:** `--expect-fail` negative-test transcript proving forbidden paths fail closed.
 
-If any check fails, go back to step 3 and log it as `step 6: back to step 3, round <n>`. After the third round, flag **Needs human** with the three failures. When a human swaps the ticket back to `ready-for-agent`, log `step 6: rounds reset` and count rounds from that line. When the tier skips re-running tests, step 3's runs stand in, and step 4's blast-radius review is the log's write-up.
+If any check fails, go back to step 3 and log it as `step 6: back to step 3, round <n>` followed by `ratchet-candidate: <mistake class> -> <proposed lint/hook/API check>` (or `ratchet: none (<reason>)`) on its own line. After the third round, flag **Needs human** with the three failures. When a human swaps the ticket back to `ready-for-agent`, log `step 6: rounds reset` and count rounds from that line. When the tier skips re-running tests, step 3's runs stand in, and step 4's blast-radius review is the log's write-up.
 
 Done when every check holds and, for Standard-tier, UI, state-machine, or security tickets, the domain-matched Proof Artifact is generated, opened, and recorded in the log.
 
@@ -188,7 +191,7 @@ Done when the log links that PR, or says the scope needed no change.
 
 Review proof, not code: direct the human reviewer to the **Proof Artifact** first (intent, invariants, and fail-closed proof), relying on step 4 automated reviews and CI for line-by-line code checks. The review also covers any comment-cleanup PR, the issue's log and plan, and a clean disk.
 
-Merge any comment-cleanup PR as far as the merge level allows (RULE-013) once the repo's checks pass. Close the issue with `ticket-close.sh <n>` (at `tools/ticket-close/ticket-close.sh` under the plugin root, or `"$OWO_HOME/harness/tools/ticket-close/ticket-close.sh"` on a manual clone), never by hand: it refuses while a step from 1 to 12 is unticked or ticked with no log comment, and it removes the step label. Finish what it lists, then run it again. Then, unless the project settings say otherwise, flag **Needs human** pointing to the Proof Artifact (when produced) for the review: `ready-for-human` on the closed issue marks it still owed, and anything the human finds becomes a new ticket.
+Merge any comment-cleanup PR as far as the merge level allows (RULE-013) once the repo's checks pass. Close the issue with `ticket-close.sh <n>` (at `tools/ticket-close/ticket-close.sh` under the plugin root, or `"$OWO_HOME/harness/tools/ticket-close/ticket-close.sh"` on a manual clone), never by hand: it refuses while a step from 1 to 12 is unticked or ticked with no log comment, harvests `ratchet-candidate:` and Step-6 bounce lines into `## Ratchet queue` in `$OWO_HOME/audits/<project>.md`, and removes the step label. Finish what it lists, then run it again. Then, unless the project settings say otherwise, flag **Needs human** pointing to the Proof Artifact (when produced) for the review: `ready-for-human` on the closed issue marks it still owed. When the human catches a mistake, open a new ticket and ratchet the failure class along `PROG-100` (`guides/programming.md`) with a `ratchet-candidate:` line.
 
 Done when any comment-cleanup PR is merged or closed, the issue is closed with no step label, and the human's proof-first review is in the log or flagged as owed.
 

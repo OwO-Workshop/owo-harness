@@ -34,3 +34,9 @@ Each project has one audit artifact (RULE-045 in `skills/artifact/SKILL.md`), an
 **RULE-023 - Findings are suggestions**
 
 Findings are suggestions. I pick which become tickets. The code stays as it is until a ticket changes it. Suggest only what breaks something, is wrong, or doesn't match its own docs; a finding that hurts nothing is dropped, with one line why.
+
+## Ratchet queue
+
+`tools/ticket-close/ticket-close.sh` appends unique `ratchet-candidate:` and `step 6: back to step 3` lines from closed issues under `## Ratchet queue` in `$OWO_HOME/audits/<project>.md` at zero LLM token cost (omitting date prefixes so `RULE-021` daily checks never false-match).
+
+During `clean-slate-audit` (or the daily audit rotation), read `## Ratchet queue`, group repeated mistake classes, and surface the top 1-3 deterministic guardrail suggestions ordered by `PROG-100` (`guides/programming.md`). Treat them as suggestions under `RULE-023`: drop one-offs with a one-line reason, and open guardrail tickets only on human go-ahead.
