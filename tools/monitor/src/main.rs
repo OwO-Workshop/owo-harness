@@ -1,6 +1,12 @@
 //! `owo-monitor`: terminal dashboard for Apple Silicon macOS dev machines and live agent sessions.
-//! Displays CPU, memory, memory by process, storage, disk by project, per-process network (`nettop`),
-//! live agent sessions, and cached plan usage (`$OWO_HOME/cache/usage.txt`) while holding the Mac awake.
+//! Displays CPU (with native `IOReport` P/E-cluster + GPU/ANE telemetry on Apple Silicon),
+//! memory (with Mach `host_statistics64` compressed memory), memory by process, storage,
+//! disk by project, per-process network, live agent sessions (pure-Rust JSONL scanner),
+//! and cached plan usage (`$OWO_HOME/cache/usage.txt`) while holding the Mac awake via IOKit.
+
+#[cfg(target_os = "macos")]
+mod macos;
+mod sessions;
 
 use std::collections::HashMap;
 use std::env;
@@ -19,6 +25,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Gauge, Paragraph, Row, Table};
 use sysinfo::{Disks, Pid, ProcessesToUpdate, System};
+
+use sessions::{JsonValue, Sessions, obj_get, parse_json, scan_sessions};
 
 /// Default harness home directory name under `$HOME` when `OWO_HOME` is unset.
 const DEFAULT_OWO_DIR_NAME: &str = ".owo";
@@ -101,20 +109,23 @@ type NetRates = HashMap<u32, (f64, f64)>;
 /// Project disk usage list: `(relative_label, bytes)`, sorted largest first.
 type DirUsage = Vec<(String, u64)>;
 
-/// Active agent sessions list, sorted freshest first.
-type Sessions = Vec<Session>;
-
-/// One active coding-agent session parsed from its JSONL transcript.
-#[derive(Debug, PartialEq, Eq)]
-struct Session {
-    /// Seconds since the transcript file was last modified.
-    age: i64,
-    /// Input tokens (including cached input tokens) at the newest turn.
-    tokens: u64,
-    /// Working directory recorded in the transcript.
-    cwd: String,
-    /// First non-wrapper user prompt, collapsed to one line and capped at 150 chars.
-    label: String,
+/// Apple Silicon telemetry snapshot sampled from `IOReport` and Mach `host_statistics64`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SiliconMetrics {
+    /// Efficiency cluster active residency percentage (`0.0..=100.0`).
+    pub(crate) e_cluster_pct: Option<f32>,
+    /// Performance cluster active residency percentage (`0.0..=100.0`).
+    pub(crate) p_cluster_pct: Option<f32>,
+    /// GPU active residency percentage (`0.0..=100.0`).
+    pub(crate) gpu_pct: Option<f32>,
+    /// CPU package power draw in Watts.
+    pub(crate) cpu_watts: Option<f32>,
+    /// GPU power draw in Watts.
+    pub(crate) gpu_watts: Option<f32>,
+    /// Apple Neural Engine power draw in Watts.
+    pub(crate) ane_watts: Option<f32>,
+    /// Compressed memory footprint in bytes from Mach `host_statistics64`.
+    pub(crate) compressed_mem_bytes: Option<u64>,
 }
 
 /// Machine-specific settings read once at startup from `$OWO_HOME/machine.env`.
@@ -148,7 +159,7 @@ struct MonitorConfig {
     session_scan_interval_secs: u64,
     /// Whether `owo-monitor` holds a keep-awake assertion while running (default `true`).
     keep_awake: bool,
-    /// Whether to skip `caffeinate` when running inside OwO Mux with keep-alive active (default `true`).
+    /// Whether to skip the native keep-awake assertion when running inside OwO Mux with keep-alive active (default `true`).
     skip_keep_awake_in_mux: bool,
     /// Whether ANSI colours are disabled by config (default `false`; `NO_COLOR` env also enables).
     no_color: bool,
@@ -218,130 +229,23 @@ struct Usage {
 /// Keep-awake ownership established once at startup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KeepAwakeState {
-    /// `owo-monitor` spawned its own `caffeinate -dimsu -w <pid>` child.
-    Caffeinate,
-    /// Skipped `caffeinate` because OwO Mux already holds an active keep-alive assertion.
+    /// `owo-monitor` holds a native IOKit `PreventUserIdleSystemSleep` assertion.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    NativeAssertion,
+    /// Skipped keep-awake assertion because OwO Mux already holds an active keep-alive assertion.
     DelegatedToMux,
-    /// Keep-awake is inactive (e.g. `caffeinate` unavailable on this platform).
+    /// Keep-awake is inactive (disabled in config or unavailable on this platform).
     Inactive,
+}
+
+/// RAII handle keeping any native IOKit sleep assertion alive for the lifetime of `main`.
+struct KeepAwakeHandle {
+    #[cfg(target_os = "macos")]
+    _guard: Option<macos::KeepAwakeGuard>,
 }
 
 /// Set once at startup: records how macOS keep-awake is held for this session.
 static AWAKE: OnceLock<KeepAwakeState> = OnceLock::new();
-
-/// Embedded Python reader for active JSONL session transcripts.
-/// Receives `SESSION_LOGS_GLOB` via `sys.argv[1]` (never string-interpolated) so the crate needs no JSON dep.
-const SESSION_SCAN: &str = r"
-import glob, json, math, os, stat, sys, time
-
-if len(sys.argv) < 2 or not sys.argv[1]:
-    sys.exit(0)
-
-def nonneg_int(val):
-    if val is None or isinstance(val, bool):
-        return 0
-    if isinstance(val, float) and not math.isfinite(val):
-        return 0
-    try:
-        n = int(val)
-    except (TypeError, ValueError, OverflowError):
-        return 0
-    return n if n > 0 else 0
-
-pattern = os.path.expanduser(sys.argv[1])
-if not os.path.isabs(pattern):
-    pattern = os.path.join(os.path.expanduser('~'), pattern)
-
-open_flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)
-now = time.time()
-for path in glob.glob(pattern, recursive=True):
-    try:
-        fd = os.open(path, open_flags)
-    except OSError:
-        continue
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            os.close(fd)
-            continue
-        age = now - st.st_mtime
-        size = st.st_size
-        if age > 1800:
-            os.close(fd)
-            continue
-        with os.fdopen(fd, 'rb') as fh:
-            label = ''
-            fallback_cwd = ''
-            for _ in range(40):
-                raw_line = fh.readline()
-                if not raw_line:
-                    break
-                try:
-                    record = json.loads(raw_line.decode('utf-8', errors='replace'))
-                except ValueError:
-                    continue
-                if not isinstance(record, dict):
-                    continue
-                if not fallback_cwd and isinstance(record.get('cwd'), str) and record['cwd']:
-                    fallback_cwd = record['cwd']
-                if label or record.get('type') != 'user':
-                    continue
-                msg = record.get('message')
-                if not isinstance(msg, dict):
-                    continue
-                content = msg.get('content')
-                if isinstance(content, str):
-                    text = content
-                elif isinstance(content, list):
-                    text = ' '.join(
-                        item.get('text', '')
-                        for item in content
-                        if isinstance(item, dict) and isinstance(item.get('text'), str)
-                    )
-                else:
-                    text = ''
-                text = ' '.join(text.split())
-                if text and not text.startswith('<'):
-                    label = text[:150]
-            fh.seek(max(0, size - 65536))
-            chunk_lines = fh.read().decode('utf-8', errors='replace').splitlines()
-            if size > 65536 and chunk_lines:
-                chunk_lines = chunk_lines[1:]
-            ctx = 0
-            cwd = fallback_cwd
-            found_usage = False
-            for line in reversed(chunk_lines):
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(record, dict):
-                    continue
-                msg = record.get('message')
-                if not isinstance(msg, dict):
-                    continue
-                usage = msg.get('usage')
-                if not isinstance(usage, dict):
-                    continue
-                iterations = usage.get('iterations')
-                if isinstance(iterations, list) and iterations and isinstance(iterations[-1], dict):
-                    usage = iterations[-1]
-                ctx = sum(
-                    nonneg_int(usage.get(k))
-                    for k in ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
-                )
-                if isinstance(record.get('cwd'), str) and record['cwd']:
-                    cwd = record['cwd']
-                found_usage = True
-                break
-            if not found_usage and not label:
-                continue
-            clean_cwd = ' '.join(cwd.split())
-            clean_label = ' '.join(label.split())
-            print('\t'.join(str(x) for x in (int(max(0, age)), ctx, clean_cwd, clean_label)))
-    except OSError:
-        continue
-";
 
 /// Runs the OwO Monitor TUI until the user presses `q` or `Esc`.
 fn main() -> std::io::Result<()> {
@@ -353,7 +257,7 @@ fn main() -> std::io::Result<()> {
         .map(load_harness_config)
         .unwrap_or_default();
     let home = env_home.unwrap_or_else(|| PathBuf::from("/"));
-    init_keep_awake(
+    let _keep_awake_handle = init_keep_awake(
         harness.monitor.keep_awake,
         harness.monitor.skip_keep_awake_in_mux,
     );
@@ -407,7 +311,17 @@ fn main() -> std::io::Result<()> {
     if let Some(glob_pattern) = machine.session_logs_glob {
         let sessions = sessions.clone();
         let session_scan_secs = harness.monitor.session_scan_interval_secs;
-        std::thread::spawn(move || session_loop(&sessions, &glob_pattern, session_scan_secs));
+        let session_home = home.clone();
+        std::thread::spawn(move || {
+            session_loop(&sessions, &glob_pattern, &session_home, session_scan_secs)
+        });
+    }
+
+    let silicon: Arc<Mutex<SiliconMetrics>> = Arc::default();
+    #[cfg(target_os = "macos")]
+    {
+        let silicon = silicon.clone();
+        std::thread::spawn(move || silicon_loop(&silicon));
     }
 
     let mut sys = System::new_all();
@@ -427,6 +341,7 @@ fn main() -> std::io::Result<()> {
         let rates = lock_recover(&net).clone();
         let dir_usage = lock_recover(&dirs).clone();
         let active_sessions = lock_recover(&sessions);
+        let silicon_metrics = lock_recover(&silicon).clone();
         let tick = (start.elapsed().as_millis() / FRAME_MS) as usize;
         terminal.draw(|frame| {
             draw(
@@ -437,6 +352,7 @@ fn main() -> std::io::Result<()> {
                 &rates,
                 &dir_usage,
                 &active_sessions,
+                &silicon_metrics,
                 tick,
             );
         })?;
@@ -683,30 +599,37 @@ fn display_root_label(root: &Path, home: &Path) -> String {
 }
 
 /// Establishes keep-awake for this session, delegating to OwO Mux when already active.
-fn init_keep_awake(keep_awake: bool, skip_in_mux: bool) {
+fn init_keep_awake(keep_awake: bool, skip_in_mux: bool) -> KeepAwakeHandle {
     if !keep_awake {
         let _ = AWAKE.set(KeepAwakeState::Inactive);
-        return;
+        return KeepAwakeHandle {
+            #[cfg(target_os = "macos")]
+            _guard: None,
+        };
     }
     let term_program = env::var("TERM_PROGRAM").ok();
     let is_ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
         .iter()
         .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
-    if should_skip_caffeinate(
+    if should_skip_keep_awake(
         term_program.as_deref(),
         skip_in_mux,
         is_ssh,
         probe_mux_keep_alive_active,
     ) {
         let _ = AWAKE.set(KeepAwakeState::DelegatedToMux);
+        KeepAwakeHandle {
+            #[cfg(target_os = "macos")]
+            _guard: None,
+        }
     } else {
-        caffeinate();
+        acquire_native_keep_awake()
     }
 }
 
-/// Returns `true` when `owo-monitor` should skip spawning `caffeinate` because it is running
-/// locally inside OwO Mux with `monitor.skip_keep_awake_in_mux` enabled and Mux keep-alive active.
-fn should_skip_caffeinate<F>(
+/// Returns `true` when `owo-monitor` should skip acquiring its own keep-awake assertion because it is
+/// running locally inside OwO Mux with `monitor.skip_keep_awake_in_mux` enabled and Mux keep-alive active.
+fn should_skip_keep_awake<F>(
     term_program: Option<&str>,
     skip_in_mux: bool,
     is_ssh: bool,
@@ -1158,216 +1081,59 @@ fn probe_mux_keep_alive_active() -> bool {
 
 /// Returns `true` iff `json` is a JSON object whose top-level `"enabled"` field is boolean `true`.
 fn parse_mux_keep_alive_enabled(json: &str) -> bool {
-    let bytes = json.as_bytes();
-    let mut i = 0;
-    skip_json_ws(bytes, &mut i);
-    if bytes.get(i) != Some(&b'{') {
-        return false;
-    }
-    i += 1;
-    loop {
-        skip_json_ws(bytes, &mut i);
-        match bytes.get(i) {
-            Some(&b'}') | None => return false,
-            Some(&b'"') => {}
-            _ => return false,
-        }
-        let Some(key) = read_json_string(bytes, &mut i) else {
-            return false;
-        };
-        skip_json_ws(bytes, &mut i);
-        if bytes.get(i) != Some(&b':') {
-            return false;
-        }
-        i += 1;
-        skip_json_ws(bytes, &mut i);
-        if key == "enabled" {
-            return bytes.get(i..i + 4) == Some(b"true")
-                && matches!(
-                    bytes.get(i + 4),
-                    Some(b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}')
-                );
-        }
-        if !skip_json_value(bytes, &mut i, 0) {
-            return false;
-        }
-        skip_json_ws(bytes, &mut i);
-        match bytes.get(i) {
-            Some(&b',') => i += 1,
-            Some(&b'}') | None => return false,
-            _ => return false,
-        }
-    }
-}
-
-/// Advances `i` past ASCII JSON whitespace bytes.
-fn skip_json_ws(bytes: &[u8], i: &mut usize) {
-    while matches!(bytes.get(*i), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-        *i += 1;
-    }
-}
-
-/// Reads a JSON string starting at `bytes[*i] == b'"'`, returning the decoded UTF-8 text on success.
-fn read_json_string(bytes: &[u8], i: &mut usize) -> Option<String> {
-    if bytes.get(*i) != Some(&b'"') {
-        return None;
-    }
-    *i += 1;
-    let mut out = Vec::new();
-    while let Some(&b) = bytes.get(*i) {
-        *i += 1;
-        match b {
-            b'"' => return String::from_utf8(out).ok(),
-            b'\\' => {
-                let &esc = bytes.get(*i)?;
-                *i += 1;
-                match esc {
-                    b'"' | b'\\' | b'/' => out.push(esc),
-                    b'b' => out.push(0x08),
-                    b'f' => out.push(0x0C),
-                    b'n' => out.push(b'\n'),
-                    b'r' => out.push(b'\r'),
-                    b't' => out.push(b'\t'),
-                    b'u' => {
-                        let hex = bytes.get(*i..*i + 4)?;
-                        if !hex.iter().all(u8::is_ascii_hexdigit) {
-                            return None;
-                        }
-                        *i += 4;
-                        out.push(b'?');
-                    }
-                    _ => return None,
-                }
-            }
-            _ => out.push(b),
-        }
-    }
-    None
-}
-
-/// Skips one JSON value (object, array, string, or primitive), bounding nesting depth at 64.
-fn skip_json_value(bytes: &[u8], i: &mut usize, depth: usize) -> bool {
-    if depth > 64 {
-        return false;
-    }
-    skip_json_ws(bytes, i);
-    match bytes.get(*i) {
-        Some(&b'"') => read_json_string(bytes, i).is_some(),
-        Some(&b'{') => {
-            *i += 1;
-            skip_json_ws(bytes, i);
-            if bytes.get(*i) == Some(&b'}') {
-                *i += 1;
-                return true;
-            }
-            loop {
-                skip_json_ws(bytes, i);
-                if read_json_string(bytes, i).is_none() {
-                    return false;
-                }
-                skip_json_ws(bytes, i);
-                if bytes.get(*i) != Some(&b':') {
-                    return false;
-                }
-                *i += 1;
-                if !skip_json_value(bytes, i, depth + 1) {
-                    return false;
-                }
-                skip_json_ws(bytes, i);
-                match bytes.get(*i) {
-                    Some(&b',') => *i += 1,
-                    Some(&b'}') => {
-                        *i += 1;
-                        return true;
-                    }
-                    _ => return false,
-                }
-            }
-        }
-        Some(&b'[') => {
-            *i += 1;
-            skip_json_ws(bytes, i);
-            if bytes.get(*i) == Some(&b']') {
-                *i += 1;
-                return true;
-            }
-            loop {
-                if !skip_json_value(bytes, i, depth + 1) {
-                    return false;
-                }
-                skip_json_ws(bytes, i);
-                match bytes.get(*i) {
-                    Some(&b',') => *i += 1,
-                    Some(&b']') => {
-                        *i += 1;
-                        return true;
-                    }
-                    _ => return false,
-                }
-            }
-        }
-        Some(_) => {
-            let start = *i;
-            while let Some(&b) = bytes.get(*i) {
-                if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b']') {
-                    break;
-                }
-                *i += 1;
-            }
-            *i > start
-        }
-        None => false,
-    }
+    matches!(
+        parse_json(json),
+        Some(JsonValue::Object(ref fields)) if matches!(obj_get(fields, "enabled"), Some(JsonValue::Bool(true)))
+    )
 }
 
 /// Formats the keep-awake footer segment for `state`.
 fn format_awake_footer(state: KeepAwakeState, elapsed_secs: u64) -> String {
     match state {
-        KeepAwakeState::Caffeinate => format!(" · ☕ awake {}", dur(elapsed_secs)),
+        KeepAwakeState::NativeAssertion => format!(" · ☕ awake {}", dur(elapsed_secs)),
         KeepAwakeState::DelegatedToMux => " · ☕ awake (mux)".to_string(),
         KeepAwakeState::Inactive => String::new(),
     }
 }
 
-/// Holds the Mac (and display) awake while `owo-monitor` runs; `-w <pid>` exits automatically with us.
-fn caffeinate() {
-    let state = if Command::new("caffeinate")
-        .args(["-dimsu", "-w", &std::process::id().to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
+/// Acquires an unprivileged IOKit `PreventUserIdleSystemSleep` assertion on macOS; no-ops elsewhere.
+fn acquire_native_keep_awake() -> KeepAwakeHandle {
+    #[cfg(target_os = "macos")]
     {
-        KeepAwakeState::Caffeinate
-    } else {
-        KeepAwakeState::Inactive
-    };
-    let _ = AWAKE.set(state);
+        let guard = macos::KeepAwakeGuard::acquire();
+        let state = if guard.is_some() {
+            KeepAwakeState::NativeAssertion
+        } else {
+            KeepAwakeState::Inactive
+        };
+        let _ = AWAKE.set(state);
+        KeepAwakeHandle { _guard: guard }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = AWAKE.set(KeepAwakeState::Inactive);
+        KeepAwakeHandle {}
+    }
 }
 
-/// Polls `nettop` every 2 seconds and publishes per-PID byte-rate deltas into `shared`.
+/// Schedules the current background worker thread on `QOS_CLASS_UTILITY` (Apple Silicon E-cores).
+fn set_worker_qos_utility() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = macos::set_thread_qos_utility();
+    }
+}
+
+/// Polls native per-PID network byte counters every 2 seconds and publishes byte-rate deltas.
 fn net_loop(shared: &Mutex<NetRates>) {
+    set_worker_qos_utility();
     let mut prev: HashMap<u32, (u64, u64)> = HashMap::new();
     let mut last = Instant::now();
     loop {
-        let sample = nettop_sample();
+        let sample = sample_net_bytes();
         let dt = last.elapsed().as_secs_f64().max(0.001);
         if !prev.is_empty() && !sample.is_empty() {
-            let rates = sample
-                .iter()
-                .filter_map(|(pid, (bi, bo))| {
-                    let (pi, po) = prev.get(pid)?;
-                    Some((
-                        *pid,
-                        (
-                            // saturating_sub - counter resets on PID reuse clamp to zero instead of underflowing
-                            bi.saturating_sub(*pi) as f64 / dt,
-                            bo.saturating_sub(*po) as f64 / dt,
-                        ),
-                    ))
-                })
-                .collect();
-            *lock_recover(shared) = rates;
+            *lock_recover(shared) = compute_net_rates(&prev, &sample, dt);
         }
         if !sample.is_empty() {
             prev = sample;
@@ -1377,63 +1143,73 @@ fn net_loop(shared: &Mutex<NetRates>) {
     }
 }
 
-/// Runs one non-interactive `nettop` snapshot and parses per-PID cumulative byte counters.
-fn nettop_sample() -> HashMap<u32, (u64, u64)> {
-    let out = Command::new("nettop")
-        .args(["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"])
-        .output();
-    match out {
-        Ok(o) => parse_nettop(&String::from_utf8_lossy(&o.stdout)),
-        Err(_) => HashMap::new(),
+/// Samples cumulative per-PID `(bytes_in, bytes_out)` natively on macOS; returns empty elsewhere.
+fn sample_net_bytes() -> HashMap<u32, (u64, u64)> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::native_net_sample()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        HashMap::new()
     }
 }
 
-/// Parses `nettop` CSV lines (`ProcessName.<pid>,<bytes_in>,<bytes_out>,`), skipping headers and junk.
-fn parse_nettop(s: &str) -> HashMap<u32, (u64, u64)> {
-    s.lines()
-        .filter_map(|line| {
-            let mut fields = line.split(',');
-            let pid = fields.next()?.rsplit('.').next()?.parse().ok()?;
-            let bytes_in = fields.next()?.trim().parse().ok()?;
-            let bytes_out = fields.next()?.trim().parse().ok()?;
-            Some((pid, (bytes_in, bytes_out)))
+/// Computes per-PID `(bytes_in/s, bytes_out/s)` deltas between two cumulative counter snapshots.
+fn compute_net_rates(
+    prev: &HashMap<u32, (u64, u64)>,
+    curr: &HashMap<u32, (u64, u64)>,
+    dt_secs: f64,
+) -> NetRates {
+    let dt = if dt_secs.is_finite() {
+        dt_secs.max(0.001)
+    } else {
+        1.0
+    };
+    curr.iter()
+        .filter_map(|(pid, (bi, bo))| {
+            let (pi, po) = prev.get(pid)?;
+            Some((
+                *pid,
+                (
+                    // saturating_sub - counter resets on PID reuse clamp to zero instead of underflowing
+                    bi.saturating_sub(*pi) as f64 / dt,
+                    bo.saturating_sub(*po) as f64 / dt,
+                ),
+            ))
         })
         .collect()
 }
 
-/// Polls active session transcripts every `interval_secs` via `python3 -c`, passing `glob_pattern` in argv.
-fn session_loop(shared: &Mutex<Sessions>, glob_pattern: &str, interval_secs: u64) {
+/// Polls active session transcripts every `interval_secs` using the pure-Rust JSONL scanner.
+fn session_loop(shared: &Mutex<Sessions>, glob_pattern: &str, home: &Path, interval_secs: u64) {
+    set_worker_qos_utility();
     loop {
-        if let Ok(output) = Command::new("python3")
-            .args(["-c", SESSION_SCAN, glob_pattern])
-            .output()
-            && output.status.success()
-        {
-            *lock_recover(shared) = parse_sessions(&String::from_utf8_lossy(&output.stdout));
-        }
+        *lock_recover(shared) = scan_sessions(glob_pattern, home);
         std::thread::sleep(Duration::from_secs(interval_secs));
     }
 }
 
-/// Parses tab-separated session rows (`<age>\t<tokens>\t<cwd>\t<label>`) and sorts freshest first.
-fn parse_sessions(out: &str) -> Sessions {
-    let mut sessions: Sessions = out
-        .lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split('\t').collect();
-            if fields.len() < 4 {
-                return None;
-            }
-            Some(Session {
-                age: fields[0].parse().ok()?,
-                tokens: fields[1].parse().ok()?,
-                cwd: fields[2].to_string(),
-                label: fields[3].to_string(),
-            })
-        })
-        .collect();
-    sessions.sort_by_key(|session| session.age);
-    sessions
+/// Polls native Apple Silicon `IOReport` + Mach VM telemetry every 2 seconds on Efficiency cores.
+#[cfg(target_os = "macos")]
+fn silicon_loop(shared: &Mutex<SiliconMetrics>) {
+    set_worker_qos_utility();
+    let mut sampler = macos::IoReportSampler::new();
+    if let Some(s) = sampler.as_mut() {
+        // Establish initial `IOReport` baseline before first delta.
+        let _ = s.sample();
+    }
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        let metrics = match sampler.as_mut().and_then(macos::IoReportSampler::sample) {
+            Some(m) => m,
+            None => SiliconMetrics {
+                compressed_mem_bytes: macos::mach_vm_stats().map(|vm| vm.compressed_bytes),
+                ..SiliconMetrics::default()
+            },
+        };
+        *lock_recover(shared) = metrics;
+    }
 }
 
 // ponytail: re-walk + `du -sk` every 30 min, no incremental watching. A cold scan of
@@ -1441,6 +1217,7 @@ fn parse_sessions(out: &str) -> Sessions {
 // swapping in fsevents or skipping build dirs.
 /// Rescans projects under `root` every `interval_secs` and publishes sorted byte totals into `shared`.
 fn du_loop(shared: &Mutex<DirUsage>, root: &Path, markers: &[String], interval_secs: u64) {
+    set_worker_qos_utility();
     let root_str = root.to_string_lossy().into_owned();
     loop {
         let mut projects = Vec::new();
@@ -1517,6 +1294,7 @@ fn draw(
     rates: &NetRates,
     dirs: &DirUsage,
     sessions: &Sessions,
+    silicon: &SiliconMetrics,
     tick: usize,
 ) {
     let [body, bottom, footer] = Layout::vertical([
@@ -1527,8 +1305,10 @@ fn draw(
     .areas(frame.area());
     let [left, right] = Layout::horizontal([Constraint::Percentage(50); 2]).areas(body);
     let cores = sys.cpus().len() as u16;
+    let silicon_summary = format_silicon_summary(silicon);
+    let extra_cpu_rows = u16::from(silicon_summary.is_some());
     let [cpu, mem, memtop] = Layout::vertical([
-        Constraint::Length(cores + 4),
+        Constraint::Length(cores + 4 + extra_cpu_rows),
         Constraint::Length(5),
         Constraint::Min(4),
     ])
@@ -1539,8 +1319,8 @@ fn draw(
     let [hint, clock] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(21)]).areas(footer);
 
-    draw_cpu(frame, cpu, sys, config.no_color);
-    draw_mem(frame, mem, sys, config.no_color);
+    draw_cpu(frame, cpu, sys, silicon_summary.as_deref(), config.no_color);
+    draw_mem(frame, mem, sys, silicon.compressed_mem_bytes, config.no_color);
     draw_memtop(frame, memtop, sys, config.no_color);
     draw_storage(frame, storage, disks, config.no_color);
     draw_hogs(frame, hogs, dirs, &config.projects_display, config.no_color);
@@ -1562,9 +1342,14 @@ fn draw(
     } else {
         format!("{}ms", config.refresh_interval_ms)
     };
+    let net_label = if cfg!(target_os = "macos") {
+        "network 2s (native)"
+    } else {
+        "network 2s"
+    };
     frame.render_widget(
         Line::from(format!(
-            " q/esc quit · cpu+mem {refresh_label} · network 2s (nettop) · du {}m{awake} ",
+            " q/esc quit · cpu+mem {refresh_label} · {net_label} · du {}m{awake} ",
             config.disk_scan_interval_mins
         ))
         .style(fg_style(Color::DarkGray, config.no_color)),
@@ -1668,16 +1453,66 @@ fn usage_gauge<'a>(
     }
 }
 
-/// Renders global CPU usage gauge and per-core utilization bars.
-fn draw_cpu(frame: &mut Frame, area: Rect, sys: &System, no_color: bool) {
+/// Formats a compact one-line Apple Silicon P/E-cluster + GPU/ANE residency/watts summary.
+fn format_silicon_summary(metrics: &SiliconMetrics) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(e) = metrics.e_cluster_pct {
+        parts.push(format!("E {e:.0}%"));
+    }
+    if let Some(p) = metrics.p_cluster_pct {
+        parts.push(format!("P {p:.0}%"));
+    }
+    if let Some(g) = metrics.gpu_pct {
+        parts.push(format!("GPU {g:.0}%"));
+    }
+    let mut watts = Vec::new();
+    if let Some(cw) = metrics.cpu_watts {
+        watts.push(format!("CPU {cw:.1}W"));
+    }
+    if let Some(gw) = metrics.gpu_watts {
+        watts.push(format!("GPU {gw:.1}W"));
+    }
+    if let Some(aw) = metrics.ane_watts {
+        watts.push(format!("ANE {aw:.1}W"));
+    }
+    if !watts.is_empty() {
+        parts.push(watts.join(" "));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Renders global CPU usage gauge, optional Apple Silicon cluster/power summary, and per-core bars.
+fn draw_cpu(
+    frame: &mut Frame,
+    area: Rect,
+    sys: &System,
+    silicon_summary: Option<&str>,
+    no_color: bool,
+) {
     let block = Block::default().borders(Borders::ALL).title(" CPU ");
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let [total, per_core] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
 
     let global = sys.global_cpu_usage();
-    frame.render_widget(gauge(global, &format!("{global:5.1}% total"), no_color), total);
+    let per_core = if let Some(summary) = silicon_summary {
+        let [total, silicon_row, cores_area] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .areas(inner);
+        frame.render_widget(gauge(global, &format!("{global:5.1}% total"), no_color), total);
+        frame.render_widget(
+            Paragraph::new(Span::styled(summary, fg_style(Color::Cyan, no_color))),
+            silicon_row,
+        );
+        cores_area
+    } else {
+        let [total, cores_area] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+        frame.render_widget(gauge(global, &format!("{global:5.1}% total"), no_color), total);
+        cores_area
+    };
 
     let lines: Vec<Line> = sys
         .cpus()
@@ -1695,9 +1530,19 @@ fn draw_cpu(frame: &mut Frame, area: Rect, sys: &System, no_color: bool) {
     frame.render_widget(Paragraph::new(lines), per_core);
 }
 
-/// Renders RAM and swap gauges.
-fn draw_mem(frame: &mut Frame, area: Rect, sys: &System, no_color: bool) {
-    let block = Block::default().borders(Borders::ALL).title(" MEMORY ");
+/// Renders RAM and swap gauges, showing Mach compressed memory in the title when available.
+fn draw_mem(
+    frame: &mut Frame,
+    area: Rect,
+    sys: &System,
+    compressed_mem_bytes: Option<u64>,
+    no_color: bool,
+) {
+    let title = match compressed_mem_bytes.filter(|&b| b > 0) {
+        Some(comp) => format!(" MEMORY  (comp {}) ", bytes(comp)),
+        None => " MEMORY ".to_string(),
+    };
+    let block = Block::default().borders(Borders::ALL).title(title);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let [ram, swap] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(inner);
@@ -1742,6 +1587,13 @@ fn draw_memtop(frame: &mut Frame, area: Rect, sys: &System, no_color: bool) {
     frame.render_widget(block, area);
 
     let mut by_name: HashMap<String, u64> = HashMap::new();
+    #[cfg(target_os = "macos")]
+    for (pid, proc_info) in sys.processes() {
+        let rss = macos::mach_proc_task_info(pid.as_u32())
+            .map_or_else(|| proc_info.memory(), |ti| ti.resident_bytes);
+        *by_name.entry(name_of(proc_info)).or_default() += rss;
+    }
+    #[cfg(not(target_os = "macos"))]
     for proc_info in sys.processes().values() {
         *by_name.entry(name_of(proc_info)).or_default() += proc_info.memory();
     }
@@ -2283,11 +2135,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_nettop_and_formats() {
-        let s = ",bytes_in,bytes_out,\nWeb Browser Helper.1804,34156099,1198683,\nbogus line\n";
-        let m = parse_nettop(s);
-        assert_eq!(m.len(), 1);
-        assert_eq!(m.get(&1804), Some(&(34_156_099, 1_198_683)));
+    fn computes_net_rates_and_formats() {
+        let prev = HashMap::from([(1804, (1000, 500)), (2000, (5000, 1000))]);
+        let curr = HashMap::from([(1804, (5000, 1500)), (2000, (100, 100)), (3000, (999, 999))]);
+        let rates = compute_net_rates(&prev, &curr, 2.0);
+        assert_eq!(rates.len(), 2);
+        assert_eq!(rates.get(&1804), Some(&(2000.0, 500.0)));
+        assert_eq!(rates.get(&2000), Some(&(0.0, 0.0)));
         assert_eq!(bytes(512), "512B");
         assert_eq!(bytes(2048), "2.0K");
         assert_eq!(rate(0.4), "-");
@@ -2520,17 +2374,6 @@ UNQUOTED_VALUE=ignored
             ["9s", "10m", "1h23m", "2d2h"]
         );
         assert_eq!([ktok(999), ktok(149_032)], ["999", "149k"]);
-
-        let sessions = parse_sessions("90\t149032\t/home/user/projects/alpha\tadd a clock\nshort\n");
-        assert_eq!(
-            sessions,
-            vec![Session {
-                age: 90,
-                tokens: 149_032,
-                cwd: "/home/user/projects/alpha".to_string(),
-                label: "add a clock".to_string(),
-            }]
-        );
         Ok(())
     }
 
@@ -2555,45 +2398,21 @@ UNQUOTED_VALUE=ignored
     }
 
     #[test]
-    fn session_scan_reads_jsonl_and_skips_wrappers_malformed_empty_and_symlinks() -> TestResult {
-        let root = TempDirGuard::new("sessions")?;
-        let transcript = root.path().join("session-1.jsonl");
-        let lines = [
-            r#"{"type":"user","cwd":"/home/user/projects/alpha","message":"non-dict-should-not-crash"}"#,
-            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>"}}"#,
-            r#"{"type":"user","message":{"content":[{"type":"text","text":"build   owo-monitor"}]}}"#,
-            r#"{"type":"assistant","message":"non-dict-assistant"}"#,
-            r#"{"type":"assistant","message":{"usage":{"input_tokens":1000,"cache_creation_input_tokens":"bad","cache_read_input_tokens":2500}}}"#,
-        ];
-        fs::write(&transcript, format!("{}\n", lines.join("\n")))?;
-
-        let metadata_only = root.path().join("session-empty.jsonl");
-        fs::write(&metadata_only, r#"{"type":"system","cwd":"/home/user"}"#)?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            symlink(&transcript, root.path().join("session-link.jsonl"))?;
-        }
-
-        let pattern = root.path().join("*.jsonl");
-        let output = Command::new("python3")
-            .args(["-c", SESSION_SCAN, &pattern.to_string_lossy()])
-            .output()?;
-        assert!(output.status.success());
-
-        let parsed = parse_sessions(&String::from_utf8_lossy(&output.stdout));
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].tokens, 3500);
-        assert_eq!(parsed[0].cwd, "/home/user/projects/alpha");
-        assert_eq!(parsed[0].label, "build owo-monitor");
-
-        let empty = Command::new("python3")
-            .args(["-c", SESSION_SCAN, ""])
-            .output()?;
-        assert!(empty.status.success());
-        assert!(empty.stdout.is_empty());
-        Ok(())
+    fn formats_silicon_summary_when_present() {
+        assert_eq!(format_silicon_summary(&SiliconMetrics::default()), None);
+        let metrics = SiliconMetrics {
+            e_cluster_pct: Some(25.4),
+            p_cluster_pct: Some(61.8),
+            gpu_pct: Some(4.2),
+            cpu_watts: Some(3.45),
+            gpu_watts: Some(0.21),
+            ane_watts: Some(0.0),
+            compressed_mem_bytes: Some(2 * 1024 * 1024 * 1024),
+        };
+        assert_eq!(
+            format_silicon_summary(&metrics).as_deref(),
+            Some("E 25% · P 62% · GPU 4% · CPU 3.5W GPU 0.2W ANE 0.0W")
+        );
     }
 
     #[cfg(unix)]
@@ -2646,27 +2465,27 @@ UNQUOTED_VALUE=ignored
 
     #[test]
     #[allow(clippy::panic)]
-    fn decides_when_to_skip_caffeinate_in_owo_mux() {
+    fn decides_when_to_skip_keep_awake_in_owo_mux() {
         let mut probed = false;
-        assert!(should_skip_caffeinate(Some("OwOMux"), true, false, || {
+        assert!(should_skip_keep_awake(Some("OwOMux"), true, false, || {
             probed = true;
             true
         }));
         assert!(probed);
 
-        assert!(!should_skip_caffeinate(Some("OwOMux"), true, false, || false));
+        assert!(!should_skip_keep_awake(Some("OwOMux"), true, false, || false));
 
         // Outside OwO Mux, over SSH, or when disabled in config, never even spawn owo-mux.
-        assert!(!should_skip_caffeinate(Some("Apple_Terminal"), true, false, || {
+        assert!(!should_skip_keep_awake(Some("Apple_Terminal"), true, false, || {
             panic!("probe must not run outside OwOMux");
         }));
-        assert!(!should_skip_caffeinate(None, true, false, || {
+        assert!(!should_skip_keep_awake(None, true, false, || {
             panic!("probe must not run when TERM_PROGRAM is unset");
         }));
-        assert!(!should_skip_caffeinate(Some("OwOMux"), false, false, || {
+        assert!(!should_skip_keep_awake(Some("OwOMux"), false, false, || {
             panic!("probe must not run when skip_keep_awake_in_mux is false");
         }));
-        assert!(!should_skip_caffeinate(Some("OwOMux"), true, true, || {
+        assert!(!should_skip_keep_awake(Some("OwOMux"), true, true, || {
             panic!("probe must not run over SSH");
         }));
     }
@@ -2934,7 +2753,7 @@ project_markers = ["../escape", "ok"]
     #[test]
     fn formats_awake_footer_for_each_state() {
         assert_eq!(
-            format_awake_footer(KeepAwakeState::Caffeinate, 90),
+            format_awake_footer(KeepAwakeState::NativeAssertion, 90),
             " · ☕ awake 1m"
         );
         assert_eq!(
