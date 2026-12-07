@@ -185,6 +185,29 @@ Raw APIs whose safe use depends on caller discipline (system clocks, raw HTTP/DB
 
 Confinement holds when the *confined wrapper* exists, all product callers use it, and CI goes **red** on any raw call naming the *confined wrapper* to use instead.
 
+**PROG-103 - Opt-in formal check on critical paths**
+
+Opt-in formal verification applies only when a module already satisfies `PROG-099` (pure critical-path module) and lists its `## Invariants` in its unit README (`PROG-036`). All other modules stop at Tier 1/3 PBT (`PROG-005`, `PROG-007`) and `PROG-007` sims.
+
+Add a formal check when a `PROG-099` module hits one of three stack-agnostic triggers (`RULE-001`):
+
+1. **Money / fixed-width arithmetic bounds (`PROG-057`, `PROG-072`):** conservation, rounding, or overflow bounds where a single extreme input breaks an invariant -> *bounded model checker* (Rust default: `#[cfg(kani)]`).
+2. **Hard-limit / security-boundary invariants (`PROG-064`, `PROG-099`):** authorization gates or cap enforcement that must hold over all reachable inputs -> *bounded model checker* (Rust default: `#[cfg(kani)]`).
+3. **Multi-step / concurrent state-machine protocols:** retry, idempotency, or interleaving schedules vulnerable to adversarial ordering -> *state-space model checker* (Rust default: pinned dev-only `stateright` per `PROG-026`/`PROG-029`/`PROG-030`).
+
+Compile formal harnesses only under `--cfg kani` (or dev-only test targets) so shipped builds exclude them (`PROG-045`); on Rust 1.80+ crates, declare `[lints.rust] unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }` in `Cargo.toml`. Gate formal tools as dev-only dependencies with exact version pins (`PROG-026`, `PROG-029`, `PROG-030`), and run them in a dedicated CI/release job so `PROG-005` unit tests stay *tight*.
+
+```rust
+#[cfg(kani)]
+#[kani::proof]
+fn debit_never_overdraws() {
+    let (balance, amount): (u64, u64) = (kani::any(), kani::any());
+    if let Ok(next) = checked_debit(balance, amount) { assert!(next <= balance && next.checked_add(amount) == Some(balance)); }
+}
+```
+
+Every formal check records a **Proof Artifact** (`RULE-042`) containing: (1) the exact command run, (2) the pinned tool version plus unwind or state-space bound (`PROG-030`), and (3) verbatim pass output mapped 1:1 to each predicate in `## Invariants` (`PROG-036`).
+
 **PROG-039 - Sim ships with its seam**
 
 The sim lands in the same PR as its seam. Take the smallest seam that works: a value (`now_ms: u64`), then a closure, then a trait. A value's sim is just the value a test passes in.
