@@ -56,7 +56,7 @@ Each repo has a merge level: how far you merge your own PRs once their reviews a
 - **Branch dominion** - merge and rebase on any branch except `main` (or `master`). A PR into `main` merges when a human presses merge, or when I tell you in this session to merge it.
 - **Free rein** - merge into any branch, `main` included.
 
-Look for the level in two places: the repo's agent rules file, under Ticket runbook (`- Merge level: Branch dominion`), and my machine rules in `$OWO_HOME/extensions/rules.md`, which may name one for a group of repos. Where both name one, the stricter holds. Where neither does, ask me which level, say it back to me to confirm, and write it into the repo's agent rules file. Until I answer, it's Restrictive. The host's branch protection outranks every level. Every level keeps RULE-037 and golden rules 3 and 7 of `ticket-runbook`.
+Look for the level in two places: the repo's agent rules file, under Ticket runbook (`- Merge level: Branch dominion`), and my machine rules in `$OWO_HOME/extensions/rules.md`, which may name one for a group of repos. Where both name one, the stricter holds. Where neither does, ask me which level, say it back to me to confirm, and write it into the repo's agent rules file. Until I answer, it's Restrictive. The host's branch protection outranks every level. Every level keeps RULE-037 and golden rules 3 and 7 of `ticket-runbook`, except Free rein: under Free rein, `[critical]` PRs still keep golden rule 3's `[critical]` title and blast-radius checks, but do not need a human to read the diff before merging.
 
 ## Scratchpad
 

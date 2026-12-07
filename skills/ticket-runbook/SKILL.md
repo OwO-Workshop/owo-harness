@@ -196,7 +196,7 @@ Every ticket ships under these rules. Exceptions need my say-so.
 
 2. **Smallest possible fix.** The step 4 smallest-fix review holds every diff to it.
 
-3. **Prove it breaks nothing.** Before deploy, check the blast radius: grep every caller of each function you touched, run the tests and linter for every crate or package you touched, and write down what else could change (other services, integrations, stored rows) and why it won't. Shared code and the critical path named in the project settings get extra care: the PR title starts with `[critical]`, and it merges only after I read its diff, at every merge level.
+3. **Prove it breaks nothing.** Before deploy, check the blast radius: grep every caller of each function you touched, run the tests and linter for every crate or package you touched, and write down what else could change (other services, integrations, stored rows) and why it won't. Shared code and the critical path named in the project settings get extra care: the PR title starts with `[critical]`, and under Restrictive or Branch dominion it merges only after I read its diff (under Free rein, agents may merge once reviews and checks pass).
 
 4. **Deploy one at a time.** One ticket per deploy. Start the next deploy only once the last is verified healthy.
 

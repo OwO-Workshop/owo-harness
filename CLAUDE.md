@@ -8,6 +8,6 @@ Repo-local rules for agents working on this repo. The rules the plugin ships to 
 - Merge deploys: no.
 - Deploy window and freeze: none.
 - Merge level: Free rein. Agents may merge after reviews and checks pass.
-- Shared code and critical path: `tools/lib/owo-mux.sh` (fail-closed OwO Mux control socket trust check) and `scripts/secret-guard.sh` (the `RULE-036`/`RULE-039` PreToolUse guard hook). PRs touching either get a `[critical]` title and merge only after a human reads the diff (golden rule 3).
+- Shared code and critical path: `tools/lib/owo-mux.sh` (fail-closed OwO Mux control socket trust check) and `scripts/secret-guard.sh` (the `RULE-036`/`RULE-039` PreToolUse guard hook). PRs touching either get a `[critical]` title and Standard-tier blast-radius checks (golden rule 3); under Free rein, agents may merge once reviews and checks pass without a human diff review.
 - Expected outages: none.
 - Step 13 human review: unchanged.
