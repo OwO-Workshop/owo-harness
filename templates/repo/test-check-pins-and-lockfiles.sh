@@ -100,7 +100,22 @@ serde = "^1.0.219"
 EOF
 run_checker --root "$cargo_caret"
 check "cargo: caret pin exits 1" [ "$rc" -eq 1 ]
-check "cargo: caret pin mentions PROG-030 and dep" contains "$out" "PROG-030"
+check "cargo: caret pin mentions PROG-030" contains "$out" "PROG-030"
+check "cargo: caret pin mentions dep name" contains "$out" "serde"
+
+cargo_range="$scratch_dir/cargo-range"
+mkdir -p "$cargo_range"
+printf '# lock\n' > "$cargo_range/Cargo.lock"
+cat > "$cargo_range/Cargo.toml" <<'EOF'
+[package]
+name = "bad-range"
+version = "0.1.0"
+[dependencies]
+serde = "=1.0.0-rc.1, <2.0.0"
+EOF
+run_checker --root "$cargo_range"
+check "cargo: prerelease range expression exits 1" [ "$rc" -eq 1 ]
+check "cargo: prerelease range mentions PROG-030" contains "$out" "PROG-030"
 
 cargo_tilde="$scratch_dir/cargo-tilde"
 mkdir -p "$cargo_tilde"
@@ -173,9 +188,9 @@ run_checker --root "$cargo_nolock"
 check "cargo: missing Cargo.lock exits 1" [ "$rc" -eq 1 ]
 check "cargo: missing Cargo.lock mentions PROG-034" contains "$out" "PROG-034"
 
-# 4. Green fixture: package.json exact pins + workspace: + file: + single lockfile
+# 4. Green fixture: package.json exact pins + workspace: + file: + single lockfile + workspace member
 js_green="$scratch_dir/js-green"
-mkdir -p "$js_green/app" "$js_green/nodeps"
+mkdir -p "$js_green/app/packages/web" "$js_green/nodeps"
 cat > "$js_green/app/package.json" <<'EOF'
 {
   "name": "app",
@@ -198,6 +213,17 @@ cat > "$js_green/app/package.json" <<'EOF'
 EOF
 printf '{}\n' > "$js_green/app/package-lock.json"
 
+cat > "$js_green/app/packages/web/package.json" <<'EOF'
+{
+  "name": "web",
+  "version": "1.0.0",
+  "dependencies": {
+    "react": "19.1.0",
+    "ui": "workspace:*"
+  }
+}
+EOF
+
 cat > "$js_green/nodeps/package.json" <<'EOF'
 {
   "name": "nodeps",
@@ -206,7 +232,7 @@ cat > "$js_green/nodeps/package.json" <<'EOF'
 EOF
 
 run_checker --root "$js_green"
-check "js: exact pins + workspace:/file: + single lockfile + nodeps exits 0" [ "$rc" -eq 0 ]
+check "js: exact pins + workspace:/file: + single/ancestor lockfile + nodeps exits 0" [ "$rc" -eq 0 ]
 
 # 5. Red fixtures: package.json unpinned, missing lockfile, duplicate lockfiles
 js_unpinned="$scratch_dir/js-unpinned"
@@ -219,6 +245,9 @@ cat > "$js_unpinned/package.json" <<'EOF'
   },
   "devDependencies": {
     "vite": "~6.2.0"
+  },
+  "optionalDependencies": {
+    "alpha-range": "1.0.0-alpha.1 || ^2.0.0"
   }
 }
 EOF
@@ -228,6 +257,7 @@ check "js: unpinned package.json exits 1" [ "$rc" -eq 1 ]
 check "js: unpinned package.json mentions PROG-030" contains "$out" "PROG-030"
 check "js: unpinned package.json flags react" contains "$out" "react"
 check "js: unpinned package.json flags vite" contains "$out" "vite"
+check "js: unpinned package.json flags prerelease OR range" contains "$out" "alpha-range"
 
 js_nolock="$scratch_dir/js-nolock"
 mkdir -p "$js_nolock"
@@ -259,24 +289,42 @@ run_checker --root "$js_duplock"
 check "js: duplicate lockfiles exits 1" [ "$rc" -eq 1 ]
 check "js: duplicate lockfiles mentions PROG-034" contains "$out" "PROG-034"
 
+js_nodeps_duplock="$scratch_dir/js-nodeps-duplock"
+mkdir -p "$js_nodeps_duplock"
+cat > "$js_nodeps_duplock/package.json" <<'EOF'
+{
+  "name": "workspace-root-dup-lock",
+  "private": true,
+  "workspaces": ["packages/*"]
+}
+EOF
+printf '{}\n' > "$js_nodeps_duplock/package-lock.json"
+printf 'lockfileVersion: 9.0\n' > "$js_nodeps_duplock/pnpm-lock.yaml"
+run_checker --root "$js_nodeps_duplock"
+check "js: dep-less workspace root with duplicate lockfiles exits 1" [ "$rc" -eq 1 ]
+check "js: dep-less workspace root duplicate lockfiles mentions PROG-034" contains "$out" "PROG-034"
+
 # 6. Green and red fixtures: requirements*.txt
 py_green="$scratch_dir/py-green"
 mkdir -p "$py_green"
 cat > "$py_green/requirements.txt" <<'EOF'
 # comment line
 -r requirements-dev.txt
-requests==2.32.3
+requests==2.32.3 \
+    --hash=sha256:deadbeef \
+    --hash sha256:cafebabe
 uvicorn[standard]==0.30.1 ; python_version >= "3.11"
 EOF
 cat > "$py_green/requirements-dev.txt" <<'EOF'
 pytest==8.3.5
 EOF
 run_checker --root "$py_green"
-check "python: exact == pins in requirements*.txt exits 0" [ "$rc" -eq 0 ]
+check "python: exact == pins + continuation + --hash in requirements*.txt exits 0" [ "$rc" -eq 0 ]
 
 py_bad="$scratch_dir/py-bad"
 mkdir -p "$py_bad"
 cat > "$py_bad/requirements.txt" <<'EOF'
+# trailing backslash in comment \
 requests>=2.32.0
 flask
 ruff==0.9.*
@@ -284,7 +332,7 @@ EOF
 run_checker --root "$py_bad"
 check "python: unpinned requirements.txt exits 1" [ "$rc" -eq 1 ]
 check "python: unpinned requirements.txt mentions PROG-030" contains "$out" "PROG-030"
-check "python: flags >= pin" contains "$out" "requests>=2.32.0"
+check "python: flags >= pin after backslash comment" contains "$out" "requests>=2.32.0"
 check "python: flags bare package" contains "$out" "flask"
 check "python: flags wildcard == pin" contains "$out" "ruff==0.9.*"
 
@@ -319,8 +367,6 @@ check "parse error: malformed package.json exits nonzero" [ "$rc" -ne 0 ]
 git_repo="$scratch_dir/git-repo"
 mkdir -p "$git_repo"
 git -C "$git_repo" init -q
-git -C "$git_repo" config user.email "test@example.com"
-git -C "$git_repo" config user.name "Test"
 cat > "$git_repo/Cargo.toml" <<'EOF'
 [package]
 name = "git-test"

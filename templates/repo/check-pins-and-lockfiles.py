@@ -22,8 +22,12 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 SKIP_DIRS: Set[str] = {".git", "target", "node_modules", ".venv", "venv"}
 
-CARGO_EXACT_RE = re.compile(r"^=\d+\.\d+\.\d+([+-].+)?$")
-JS_EXACT_RE = re.compile(r"^\d+\.\d+\.\d+([+-].+)?$")
+CARGO_EXACT_RE = re.compile(
+    r"^=\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+)
+JS_EXACT_RE = re.compile(
+    r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
+)
 REQ_EXACT_RE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[^\]]+\])?\s*==\s*[A-Za-z0-9][A-Za-z0-9._+!-]*$"
 )
@@ -92,7 +96,13 @@ def discover_files(root: Optional[Path]) -> Tuple[Path, Set[Path]]:
             for entry in raw.split(b"\0"):
                 if not entry:
                     continue
-                candidate = (base / entry.decode("utf-8")).resolve()
+                try:
+                    decoded = entry.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise RuntimeError(
+                        f"git ls-files returned non-UTF-8 path in {base}: {exc}"
+                    ) from exc
+                candidate = (base / decoded).resolve()
                 if candidate.is_file():
                     files.add(candidate)
             return base, files
@@ -101,8 +111,11 @@ def discover_files(root: Optional[Path]) -> Tuple[Path, Set[Path]]:
         if not base.exists() or not base.is_dir():
             raise RuntimeError(f"--root path is not an existing directory: {root}")
 
+    def raise_walk_error(exc: OSError) -> None:
+        raise RuntimeError(f"failed to walk {base}: {exc}") from exc
+
     walked: Set[Path] = set()
-    for dirpath, dirnames, filenames in os.walk(base):
+    for dirpath, dirnames, filenames in os.walk(base, onerror=raise_walk_error):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         current = Path(dirpath)
         for name in filenames:
@@ -157,55 +170,51 @@ def check_cargo_spec(rel_file: str, section: str, name: str, spec: object) -> Li
             f"{rel_file}: {label} -> declare an exact '=x.y.z' version, path, workspace = true, or git + rev (PROG-030)"
         ]
 
+    violations: List[str] = []
     version = spec.get("version")
+    if version is not None and not (
+        isinstance(version, str) and CARGO_EXACT_RE.match(version)
+    ):
+        violations.append(
+            f"{rel_file}: {label} -> pin version with exact '=x.y.z' instead of '{version}' (PROG-030)"
+        )
+
     if spec.get("workspace") is True:
-        if version is not None and not (isinstance(version, str) and CARGO_EXACT_RE.match(version)):
-            return [
-                f"{rel_file}: {label} -> pin version with exact '=x.y.z' instead of '{version}' (PROG-030)"
-            ]
-        return []
+        return violations
 
     if "git" in spec:
         rev = spec.get("rev")
-        violations: List[str] = []
         if not isinstance(rev, str) or not rev.strip():
             violations.append(
                 f"{rel_file}: {label} -> pin git dependency with an explicit rev = \"<commit-sha>\" (PROG-030)"
-            )
-        if version is not None and not (isinstance(version, str) and CARGO_EXACT_RE.match(version)):
-            violations.append(
-                f"{rel_file}: {label} -> pin version with exact '=x.y.z' instead of '{version}' (PROG-030)"
             )
         return violations
 
     if "path" in spec:
         path_val = spec.get("path")
-        violations = []
         if not isinstance(path_val, str) or not path_val.strip():
             violations.append(
                 f"{rel_file}: {label} -> provide a non-empty path or exact '=x.y.z' version (PROG-030)"
             )
-        if version is not None and not (isinstance(version, str) and CARGO_EXACT_RE.match(version)):
-            violations.append(
-                f"{rel_file}: {label} -> pin version with exact '=x.y.z' instead of '{version}' (PROG-030)"
-            )
         return violations
 
-    if isinstance(version, str) and CARGO_EXACT_RE.match(version):
-        return []
+    if version is None:
+        violations.append(
+            f"{rel_file}: {label} -> pin version with exact '=x.y.z' instead of 'None' (PROG-030)"
+        )
+    return violations
 
-    return [
-        f"{rel_file}: {label} -> pin version with exact '=x.y.z' instead of '{version}' (PROG-030)"
-    ]
 
-
-def has_ancestor_cargo_lock(manifest_dir: Path, base: Path, known_files: Set[Path]) -> bool:
+def find_ancestor_lockfiles(
+    manifest_dir: Path, base: Path, known_files: Set[Path], names: Tuple[str, ...]
+) -> List[str]:
     current = manifest_dir
     while True:
-        if (current / "Cargo.lock") in known_files:
-            return True
+        found = [name for name in names if (current / name) in known_files]
+        if found:
+            return found
         if current == base or current.parent == current:
-            return False
+            return []
         current = current.parent
 
 
@@ -222,7 +231,7 @@ def check_cargo_manifest(manifest: Path, base: Path, known_files: Set[Path]) -> 
         for dep_name, spec in sorted(table.items()):
             violations.extend(check_cargo_spec(rel_file, section, dep_name, spec))
 
-    if not has_ancestor_cargo_lock(manifest.parent, base, known_files):
+    if not find_ancestor_lockfiles(manifest.parent, base, known_files, ("Cargo.lock",)):
         rel_dir = display_path(manifest.parent, base)
         violations.append(
             f"{rel_file}: {rel_dir} -> commit a Cargo.lock in this directory or its workspace root (PROG-034)"
@@ -261,18 +270,25 @@ def check_package_json(manifest: Path, base: Path, known_files: Set[Path]) -> Li
                 f"{rel_file}: {section}.{dep_name} -> pin to an exact version like '1.2.3' (or workspace:/file:) instead of '{spec}' (PROG-030)"
             )
 
-    if has_deps:
-        present = [
-            name for name in JS_LOCKFILES if (manifest.parent / name) in known_files
-        ]
-        rel_dir = display_path(manifest.parent, base)
-        if len(present) == 0:
+    rel_dir = display_path(manifest.parent, base)
+    local_locks = [
+        name for name in JS_LOCKFILES if (manifest.parent / name) in known_files
+    ]
+    if len(local_locks) > 1:
+        violations.append(
+            f"{rel_file}: {rel_dir} -> keep only one JS/TS lockfile (found: {', '.join(local_locks)}) (PROG-034)"
+        )
+    elif has_deps and len(local_locks) == 0:
+        ancestor_locks = find_ancestor_lockfiles(
+            manifest.parent, base, known_files, JS_LOCKFILES
+        )
+        if len(ancestor_locks) == 0:
             violations.append(
                 f"{rel_file}: {rel_dir} -> commit exactly one JS/TS lockfile ({', '.join(JS_LOCKFILES)}) (PROG-034)"
             )
-        elif len(present) > 1:
+        elif len(ancestor_locks) > 1:
             violations.append(
-                f"{rel_file}: {rel_dir} -> keep only one JS/TS lockfile (found: {', '.join(present)}) (PROG-034)"
+                f"{rel_file}: {rel_dir} -> keep only one JS/TS lockfile (found: {', '.join(ancestor_locks)}) (PROG-034)"
             )
 
     return violations
@@ -281,6 +297,8 @@ def check_package_json(manifest: Path, base: Path, known_files: Set[Path]) -> Li
 def iter_logical_requirement_lines(text: str) -> Iterable[str]:
     buffer = ""
     for raw_line in text.splitlines():
+        if not buffer and raw_line.lstrip().startswith("#"):
+            continue
         stripped = raw_line.rstrip()
         if stripped.endswith("\\"):
             buffer += stripped[:-1] + " "
@@ -314,7 +332,7 @@ def check_requirements_txt(req_file: Path, base: Path) -> List[str]:
         if is_pip_option_line(line):
             continue
         req_part = line.split(";", 1)[0]
-        req_part = re.sub(r"\s+--hash=\S+", "", req_part).strip()
+        req_part = re.sub(r"\s+--hash(?:=|\s+)\S+", "", req_part).strip()
         if not REQ_EXACT_RE.match(req_part):
             violations.append(
                 f"{rel_file}: {line} -> pin requirement with exact '==<version>' (PROG-030)"
