@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -59,6 +60,23 @@ const INTERPRETERS: &[&str] = &[
 /// Directory entries that identify a project root during the `DISK BY PROJECT` walk.
 const MARKERS: [&str; 4] = [".git", "AGENTS.md", "context", "docs"];
 
+/// Maximum accepted byte size for `~/.config/owo/harness.toml` (64 KiB, per `policies/security.md`).
+const MAX_HARNESS_TOML_BYTES: u64 = 64 * 1024;
+
+/// Default and schema bounds for `[monitor]` intervals and string limits (`schemas/v1/harness.schema.json`).
+const DEFAULT_REFRESH_INTERVAL_MS: u64 = 1000;
+const MIN_REFRESH_INTERVAL_MS: u64 = 250;
+const MAX_REFRESH_INTERVAL_MS: u64 = 10_000;
+const DEFAULT_DISK_SCAN_INTERVAL_MINS: u64 = 30;
+const MIN_DISK_SCAN_INTERVAL_MINS: u64 = 5;
+const MAX_DISK_SCAN_INTERVAL_MINS: u64 = 240;
+const DEFAULT_SESSION_SCAN_INTERVAL_SECS: u64 = 15;
+const MIN_SESSION_SCAN_INTERVAL_SECS: u64 = 5;
+const MAX_SESSION_SCAN_INTERVAL_SECS: u64 = 300;
+const MAX_CONFIG_PATH_LEN: usize = 512;
+const MAX_MARKER_LEN: usize = 64;
+const MAX_PROJECT_MARKERS: usize = 16;
+
 /// Maximum directory depth walked under the projects root before giving up.
 const MAX_PROJECT_WALK_DEPTH: usize = 3;
 
@@ -110,18 +128,74 @@ struct MachineConfig {
     project_root: Option<String>,
 }
 
+/// Non-secret `[workspace]` settings parsed from `~/.config/owo/harness.toml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct WorkspaceConfig {
+    /// Configured `$OWO_HOME` path (overridden by explicit `OWO_HOME` env var).
+    owo_home: Option<String>,
+    /// Configured projects root (overridden by `OWO_PROJECTS_DIR`, overrides `machine.env` `PROJECT_ROOT`).
+    projects_dir: Option<String>,
+}
+
+/// Non-secret `[monitor]` settings parsed from `~/.config/owo/harness.toml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MonitorConfig {
+    /// Main TUI refresh interval in milliseconds (`250..=10000`, default `1000`).
+    refresh_interval_ms: u64,
+    /// Project disk scan interval in minutes (`5..=240`, default `30`).
+    disk_scan_interval_mins: u64,
+    /// Session transcript scan interval in seconds (`5..=300`, default `15`).
+    session_scan_interval_secs: u64,
+    /// Whether `owo-monitor` holds a keep-awake assertion while running (default `true`).
+    keep_awake: bool,
+    /// Whether to skip `caffeinate` when running inside OwO Mux with keep-alive active (default `true`).
+    skip_keep_awake_in_mux: bool,
+    /// Whether ANSI colours are disabled by config (default `false`; `NO_COLOR` env also enables).
+    no_color: bool,
+    /// Optional custom path to the 6-column usage TSV (`${OWO_HOME}` and `~` expanded).
+    usage_tsv_path: Option<String>,
+    /// Directory entry names identifying a project root (default `[".git", "AGENTS.md", "context", "docs"]`).
+    project_markers: Vec<String>,
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            refresh_interval_ms: DEFAULT_REFRESH_INTERVAL_MS,
+            disk_scan_interval_mins: DEFAULT_DISK_SCAN_INTERVAL_MINS,
+            session_scan_interval_secs: DEFAULT_SESSION_SCAN_INTERVAL_SECS,
+            keep_awake: true,
+            skip_keep_awake_in_mux: true,
+            no_color: false,
+            usage_tsv_path: None,
+            project_markers: MARKERS.iter().map(|marker| (*marker).to_string()).collect(),
+        }
+    }
+}
+
+/// Declarative settings parsed from `~/.config/owo/harness.toml` (`schemas/v1/harness.schema.json`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct HarnessConfig {
+    workspace: WorkspaceConfig,
+    monitor: MonitorConfig,
+}
+
 /// Immutable startup context shared with render helpers.
 struct AppConfig {
-    /// Resolved `$OWO_HOME` path used for reading `cache/usage.txt`, if `OWO_HOME` or `HOME` is set.
-    owo_home: Option<PathBuf>,
+    /// Resolved path to the 6-column agent usage TSV (`${OWO_HOME}/cache/usage.txt` by default).
+    usage_tsv_path: Option<PathBuf>,
     /// Human-readable projects root label (`~/...` when under `$HOME`) shown in the panel title.
     projects_display: String,
     /// Lowercased process keywords from `$OWO_HOME/machine.env` for AI process highlighting.
     ai_keywords: Vec<String>,
     /// Whether `SESSION_LOGS_GLOB` was configured in `$OWO_HOME/machine.env`.
     sessions_configured: bool,
-    /// Whether `NO_COLOR` is set and non-empty in the environment.
+    /// Whether ANSI colours are disabled via `NO_COLOR` env or `[monitor].no_color`.
     no_color: bool,
+    /// Configured TUI refresh interval in milliseconds.
+    refresh_interval_ms: u64,
+    /// Configured disk scan interval in minutes.
+    disk_scan_interval_mins: u64,
 }
 
 /// Cached plan-usage snapshot parsed from `$OWO_HOME/cache/usage.txt`.
@@ -271,29 +345,48 @@ for path in glob.glob(pattern, recursive=True):
 
 /// Runs the OwO Monitor TUI until the user presses `q` or `Esc`.
 fn main() -> std::io::Result<()> {
-    let home = env::var_os("HOME")
+    let env_home = env::var_os("HOME")
         .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"));
-    init_keep_awake(&home);
+        .map(PathBuf::from);
+    let harness = env_home
+        .as_deref()
+        .map(load_harness_config)
+        .unwrap_or_default();
+    let home = env_home.unwrap_or_else(|| PathBuf::from("/"));
+    init_keep_awake(
+        harness.monitor.keep_awake,
+        harness.monitor.skip_keep_awake_in_mux,
+    );
 
-    let owo_home = resolve_owo_home();
+    let owo_home = resolve_owo_home(harness.workspace.owo_home.as_deref());
     let machine = load_machine_config(owo_home.as_deref());
     let projects_override = env::var("OWO_PROJECTS_DIR").ok();
     let projects_dir = resolve_projects_dir(
         projects_override.as_deref(),
-        machine.project_root.as_deref(),
+        harness
+            .workspace
+            .projects_dir
+            .as_deref()
+            .or(machine.project_root.as_deref()),
         &home,
     );
     let projects_display = display_root_label(&projects_dir, &home);
-    let no_color = env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty());
+    let no_color = env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
+        || harness.monitor.no_color;
+    let usage_tsv_path = resolve_usage_tsv_path(
+        harness.monitor.usage_tsv_path.as_deref(),
+        owo_home.as_deref(),
+        &home,
+    );
 
     let app_config = AppConfig {
-        owo_home,
+        usage_tsv_path,
         projects_display,
         ai_keywords: machine.ai_process_keywords,
         sessions_configured: machine.session_logs_glob.is_some(),
         no_color,
+        refresh_interval_ms: harness.monitor.refresh_interval_ms,
+        disk_scan_interval_mins: harness.monitor.disk_scan_interval_mins,
     };
 
     let net: Arc<Mutex<NetRates>> = Arc::default();
@@ -305,22 +398,26 @@ fn main() -> std::io::Result<()> {
     let dirs: Arc<Mutex<DirUsage>> = Arc::default();
     {
         let dirs = dirs.clone();
-        std::thread::spawn(move || du_loop(&dirs, &projects_dir));
+        let disk_scan_secs = harness.monitor.disk_scan_interval_mins.saturating_mul(60);
+        let project_markers = harness.monitor.project_markers.clone();
+        std::thread::spawn(move || du_loop(&dirs, &projects_dir, &project_markers, disk_scan_secs));
     }
 
     let sessions: Arc<Mutex<Sessions>> = Arc::default();
     if let Some(glob_pattern) = machine.session_logs_glob {
         let sessions = sessions.clone();
-        std::thread::spawn(move || session_loop(&sessions, &glob_pattern));
+        let session_scan_secs = harness.monitor.session_scan_interval_secs;
+        std::thread::spawn(move || session_loop(&sessions, &glob_pattern, session_scan_secs));
     }
 
     let mut sys = System::new_all();
     let mut disks = Disks::new_with_refreshed_list();
     let mut last: Option<Instant> = None;
     let start = Instant::now();
+    let refresh_interval = Duration::from_millis(app_config.refresh_interval_ms);
 
     ratatui::run(|terminal| loop {
-        if last.is_none_or(|prev| prev.elapsed() >= Duration::from_millis(1000)) {
+        if last.is_none_or(|prev| prev.elapsed() >= refresh_interval) {
             sys.refresh_cpu_all();
             sys.refresh_memory();
             sys.refresh_processes(ProcessesToUpdate::All, true);
@@ -361,20 +458,31 @@ fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Resolves `$OWO_HOME` using the 4-step harness contract:
-/// 1. Explicit non-empty `OWO_HOME`
-/// 2. `$HOME/.owo` if it exists (directory or symlink)
-/// 3. `$HOME/context` if it exists (legacy fallback)
-/// 4. `$HOME/.owo` default
+/// Resolves `$OWO_HOME` using the harness contract with optional `harness.toml` `[workspace].owo_home`:
+/// 1. Explicit non-empty `OWO_HOME` env var
+/// 2. Configured `[workspace].owo_home` from `~/.config/owo/harness.toml`
+/// 3. `$HOME/.owo` if it exists (directory or symlink)
+/// 4. `$HOME/context` if it exists (legacy fallback)
+/// 5. `$HOME/.owo` default
 ///
-/// Returns `None` when both `OWO_HOME` and `HOME` are unset or empty.
-fn resolve_owo_home_from(owo_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+/// Returns `None` when `OWO_HOME`, configured `owo_home`, and `HOME` are all unset or empty.
+fn resolve_owo_home_from_config(
+    owo_home: Option<&OsStr>,
+    config_owo_home: Option<&str>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
     if let Some(explicit) = owo_home.filter(|value| !value.is_empty()) {
         return Some(normalize_path(Path::new(explicit)));
     }
     let home_dir = home
         .filter(|value| !value.is_empty())
-        .map(|value| normalize_path(Path::new(value)))?;
+        .map(|value| normalize_path(Path::new(value)));
+    if let Some(configured) = config_owo_home.map(str::trim).filter(|value| !value.is_empty())
+        && let Some(expanded) = expand_config_path(configured, home_dir.as_deref())
+    {
+        return Some(expanded);
+    }
+    let home_dir = home_dir?;
     let default_dir = home_dir.join(DEFAULT_OWO_DIR_NAME);
     if fs::symlink_metadata(&default_dir).is_ok() {
         return Some(default_dir);
@@ -386,11 +494,81 @@ fn resolve_owo_home_from(owo_home: Option<&OsStr>, home: Option<&OsStr>) -> Opti
     Some(default_dir)
 }
 
-/// Resolves `$OWO_HOME` from the current process environment.
-fn resolve_owo_home() -> Option<PathBuf> {
+/// Resolves `$OWO_HOME` using the 4-step environment/home contract without config overlay.
+#[cfg(test)]
+fn resolve_owo_home_from(owo_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    resolve_owo_home_from_config(owo_home, None, home)
+}
+
+/// Resolves `$OWO_HOME` from the current process environment and optional `harness.toml` setting.
+fn resolve_owo_home(config_owo_home: Option<&str>) -> Option<PathBuf> {
     let owo_home = env::var_os("OWO_HOME");
     let home = env::var_os("HOME");
-    resolve_owo_home_from(owo_home.as_deref(), home.as_deref())
+    resolve_owo_home_from_config(owo_home.as_deref(), config_owo_home, home.as_deref())
+}
+
+/// Expands `~` / `~/` or relative paths against `home`, returning `None` if `~` needs a missing `home`.
+fn expand_config_path(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let resolved = if raw == "~" {
+        home?.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        home?.join(rest)
+    } else {
+        let candidate = Path::new(raw);
+        if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            home?.join(candidate)
+        }
+    };
+    Some(normalize_path(&resolved))
+}
+
+/// Substitutes `${OWO_HOME}` and word-bounded `$OWO_HOME` (followed by `/` or end-of-string).
+fn expand_owo_home_var(raw: &str, owo_home_str: &str) -> String {
+    let step1 = raw.replace("${OWO_HOME}", owo_home_str);
+    let mut out = String::with_capacity(step1.len());
+    let mut rest = step1.as_str();
+    while let Some(idx) = rest.find("$OWO_HOME") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + "$OWO_HOME".len()..];
+        let is_boundary = after
+            .as_bytes()
+            .first()
+            .is_none_or(|&b| !(b.is_ascii_alphanumeric() || b == b'_'));
+        if is_boundary {
+            out.push_str(owo_home_str);
+        } else {
+            out.push_str("$OWO_HOME");
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Resolves the agent usage TSV path from `[monitor].usage_tsv_path`, expanding `${OWO_HOME}` and `~`.
+fn resolve_usage_tsv_path(
+    configured: Option<&str>,
+    owo_home: Option<&Path>,
+    home: &Path,
+) -> Option<PathBuf> {
+    let Some(raw) = configured.map(str::trim).filter(|value| !value.is_empty()) else {
+        return usage_path(owo_home);
+    };
+    let needs_owo_home = raw.contains("${OWO_HOME}")
+        || raw.match_indices("$OWO_HOME").any(|(idx, _)| {
+            raw.as_bytes()
+                .get(idx + "$OWO_HOME".len())
+                .is_none_or(|&b| !(b.is_ascii_alphanumeric() || b == b'_'))
+        });
+    let expanded_var = if needs_owo_home {
+        let owo_home_str = owo_home?.to_string_lossy();
+        expand_owo_home_var(raw, &owo_home_str)
+    } else {
+        raw.to_string()
+    };
+    expand_config_path(&expanded_var, Some(home))
 }
 
 /// Normalizes redundant slashes and trailing separators via `Path::components`.
@@ -488,19 +666,7 @@ fn resolve_projects_dir(
         .or_else(|| config_root.map(str::trim).filter(|value| !value.is_empty()))
         .unwrap_or(DEFAULT_PROJECT_ROOT);
 
-    let resolved = if raw == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = raw.strip_prefix("~/") {
-        home.join(rest)
-    } else {
-        let candidate = Path::new(raw);
-        if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            home.join(candidate)
-        }
-    };
-    normalize_path(&resolved)
+    expand_config_path(raw, Some(home)).unwrap_or_else(|| normalize_path(&home.join(DEFAULT_PROJECT_ROOT)))
 }
 
 /// Formats `root` for the `DISK BY PROJECT` panel title, shortening `$HOME/` prefixes to `~/`.
@@ -517,12 +683,15 @@ fn display_root_label(root: &Path, home: &Path) -> String {
 }
 
 /// Establishes keep-awake for this session, delegating to OwO Mux when already active.
-fn init_keep_awake(home: &Path) {
+fn init_keep_awake(keep_awake: bool, skip_in_mux: bool) {
+    if !keep_awake {
+        let _ = AWAKE.set(KeepAwakeState::Inactive);
+        return;
+    }
     let term_program = env::var("TERM_PROGRAM").ok();
     let is_ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
         .iter()
         .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
-    let skip_in_mux = load_skip_keep_awake_in_mux(home);
     if should_skip_caffeinate(
         term_program.as_deref(),
         skip_in_mux,
@@ -549,46 +718,428 @@ where
     skip_in_mux && !is_ssh && term_program == Some("OwOMux") && probe_mux_keep_alive()
 }
 
-/// Reads `monitor.skip_keep_awake_in_mux` from `~/.config/owo/harness.toml` (default `true`).
-fn load_skip_keep_awake_in_mux(home: &Path) -> bool {
-    let path = home.join(".config").join("owo").join("harness.toml");
-    let Ok(contents) = fs::read_to_string(path) else {
-        return true;
+/// Loads `~/.config/owo/harness.toml`, failing closed to defaults on missing, symlinked,
+/// group-/world-writable (`policies/security.md` §3), oversized, or schema-invalid files.
+fn load_harness_config(home: &Path) -> HarnessConfig {
+    let cfg_dir = home.join(".config").join("owo");
+    let Ok(dir_meta) = fs::symlink_metadata(&cfg_dir) else {
+        return HarnessConfig::default();
     };
-    parse_skip_keep_awake_in_mux(&contents)
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return HarnessConfig::default();
+    }
+    if is_group_or_world_writable(&dir_meta) {
+        return HarnessConfig::default();
+    }
+
+    let path = cfg_dir.join("harness.toml");
+    let Ok(file_meta) = fs::symlink_metadata(&path) else {
+        return HarnessConfig::default();
+    };
+    if file_meta.file_type().is_symlink()
+        || !file_meta.file_type().is_file()
+        || file_meta.len() > MAX_HARNESS_TOML_BYTES
+    {
+        return HarnessConfig::default();
+    }
+    if is_group_or_world_writable(&file_meta) {
+        return HarnessConfig::default();
+    }
+
+    let Ok(file) = fs::File::open(&path) else {
+        return HarnessConfig::default();
+    };
+    let Ok(opened_meta) = file.metadata() else {
+        return HarnessConfig::default();
+    };
+    if !opened_meta.file_type().is_file()
+        || opened_meta.len() > MAX_HARNESS_TOML_BYTES
+        || is_group_or_world_writable(&opened_meta)
+        || !same_unix_file_and_owner(&dir_meta, &file_meta, &opened_meta)
+    {
+        return HarnessConfig::default();
+    }
+    let mut raw = Vec::new();
+    if file
+        .take(MAX_HARNESS_TOML_BYTES + 1)
+        .read_to_end(&mut raw)
+        .is_err()
+        || raw.len() as u64 > MAX_HARNESS_TOML_BYTES
+    {
+        return HarnessConfig::default();
+    }
+    let Ok(contents) = String::from_utf8(raw) else {
+        return HarnessConfig::default();
+    };
+    parse_harness_toml(&contents)
 }
 
-/// Parses `monitor.skip_keep_awake_in_mux` from TOML text, defaulting to `true` when absent or invalid.
-fn parse_skip_keep_awake_in_mux(contents: &str) -> bool {
-    let mut in_root = true;
-    let mut in_monitor = false;
-    let mut skip = true;
-    for raw_line in contents.lines() {
-        let line = raw_line.split_once('#').map_or(raw_line, |(code, _)| code).trim();
-        if line.is_empty() {
-            continue;
+/// Returns `true` on Unix when the opened fd matches the `lstat` inode/device and shares the directory owner.
+#[cfg(unix)]
+fn same_unix_file_and_owner(
+    dir_meta: &fs::Metadata,
+    lstat_meta: &fs::Metadata,
+    opened_meta: &fs::Metadata,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    lstat_meta.dev() == opened_meta.dev()
+        && lstat_meta.ino() == opened_meta.ino()
+        && dir_meta.uid() == opened_meta.uid()
+}
+
+#[cfg(not(unix))]
+fn same_unix_file_and_owner(
+    _dir_meta: &fs::Metadata,
+    _lstat_meta: &fs::Metadata,
+    _opened_meta: &fs::Metadata,
+) -> bool {
+    true
+}
+
+/// Returns `true` on Unix when group-write or other-write bits (`0o022`) are set.
+#[cfg(unix)]
+fn is_group_or_world_writable(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o022 != 0
+}
+
+#[cfg(not(unix))]
+fn is_group_or_world_writable(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Tracks whether the current TOML character sits inside a single- or double-quoted string.
+#[derive(Default)]
+struct TomlQuoteState {
+    in_double: bool,
+    in_single: bool,
+    escaped: bool,
+}
+
+impl TomlQuoteState {
+    /// Advances state for `ch` and returns `true` only when `ch` is an unquoted character.
+    fn step_unquoted(&mut self, ch: char) -> bool {
+        if self.in_double {
+            if self.escaped {
+                self.escaped = false;
+            } else if ch == '\\' {
+                self.escaped = true;
+            } else if ch == '"' {
+                self.in_double = false;
+            }
+            return false;
         }
-        if line.starts_with('[') && line.ends_with(']') {
-            let section = line[1..line.len() - 1].trim();
-            in_root = false;
-            in_monitor = section == "monitor";
-            continue;
+        if self.in_single {
+            if ch == '\'' {
+                self.in_single = false;
+            }
+            return false;
         }
-        let Some((raw_key, raw_value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = raw_key.trim();
-        let is_target = (in_monitor && key == "skip_keep_awake_in_mux")
-            || (in_root && key == "monitor.skip_keep_awake_in_mux");
-        if is_target {
-            match raw_value.trim() {
-                "true" => skip = true,
-                "false" => skip = false,
-                _ => {}
+        match ch {
+            '"' => {
+                self.in_double = true;
+                false
+            }
+            '\'' => {
+                self.in_single = true;
+                false
+            }
+            _ => true,
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.in_double || self.in_single
+    }
+}
+
+/// Strips TOML `#` comments outside quoted strings and trims surrounding whitespace.
+fn strip_toml_comment(raw: &str) -> &str {
+    let mut state = TomlQuoteState::default();
+    for (idx, ch) in raw.char_indices() {
+        if state.step_unquoted(ch) && ch == '#' {
+            return raw[..idx].trim();
+        }
+    }
+    raw.trim()
+}
+
+/// Returns the net `[` minus `]` nesting delta outside quoted strings.
+fn bracket_balance(text: &str) -> isize {
+    let mut state = TomlQuoteState::default();
+    let mut depth: isize = 0;
+    for ch in text.chars() {
+        if state.step_unquoted(ch) {
+            if ch == '[' {
+                depth += 1;
+            } else if ch == ']' {
+                depth -= 1;
             }
         }
     }
-    skip
+    depth
+}
+
+/// Parses a single- or double-quoted TOML string value.
+fn parse_toml_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        if inner.contains('\'') {
+            return None;
+        }
+        return Some(inner.to_string());
+    }
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next()? {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    _ => return None,
+                }
+            } else if ch == '"' {
+                return None;
+            } else {
+                out.push(ch);
+            }
+        }
+        return Some(out);
+    }
+    None
+}
+
+/// Validates a non-empty bounded path string with no control characters or `..` traversal components.
+fn parse_toml_path(raw: &str) -> Option<String> {
+    let value = parse_toml_string(raw)?;
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_CONFIG_PATH_LEN
+        || trimmed.bytes().any(|b| b < 0x20 || b == 0x7F)
+        || Path::new(trimmed)
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Parses a non-negative TOML integer with optional `_` separators within `min..=max`.
+fn parse_toml_u64_in_range(raw: &str, min: u64, max: u64) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('_')
+        || trimmed.ends_with('_')
+        || trimmed.contains("__")
+    {
+        return None;
+    }
+    let compact: String = trimmed.chars().filter(|&ch| ch != '_').collect();
+    if compact.is_empty() || !compact.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let val = compact.parse::<u64>().ok()?;
+    (min..=max).contains(&val).then_some(val)
+}
+
+/// Parses a TOML boolean (`true` or `false`).
+fn parse_toml_bool(raw: &str) -> Option<bool> {
+    match raw.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Parses a TOML array of safe single-segment project marker names (at most `MAX_PROJECT_MARKERS`).
+fn parse_toml_project_markers(raw: &str) -> Option<Vec<String>> {
+    let trimmed = raw.trim();
+    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?.trim();
+    if inner.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut items = Vec::new();
+    let mut state = TomlQuoteState::default();
+    let mut start = 0;
+    let mut push_segment = |segment: &str| -> Option<()> {
+        let seg = segment.trim();
+        if seg.is_empty() {
+            return None;
+        }
+        let marker = parse_toml_string(seg)?;
+        if marker.is_empty()
+            || marker.len() > MAX_MARKER_LEN
+            || marker == "."
+            || marker == ".."
+            || marker.contains('/')
+            || marker.contains('\\')
+            || marker.bytes().any(|b| b < 0x20 || b == 0x7F)
+        {
+            return None;
+        }
+        if items.len() >= MAX_PROJECT_MARKERS {
+            return None;
+        }
+        items.push(marker);
+        Some(())
+    };
+    for (idx, ch) in inner.char_indices() {
+        if state.step_unquoted(ch) && ch == ',' {
+            push_segment(&inner[start..idx])?;
+            start = idx + 1;
+        }
+    }
+    if state.is_open() {
+        return None;
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        push_segment(tail)?;
+    }
+    Some(items)
+}
+
+/// Parses `~/.config/owo/harness.toml` per `schemas/v1/harness.schema.json`.
+/// Fails closed to [`HarnessConfig::default`] if `schema_version` is missing or not `1`;
+/// individual out-of-range or malformed fields fall back to their schema defaults.
+fn parse_harness_toml(contents: &str) -> HarnessConfig {
+    let mut config = HarnessConfig::default();
+    let mut schema_version: Option<u64> = None;
+    let mut section = String::new();
+    let mut lines = contents.lines();
+
+    while let Some(raw_line) = lines.next() {
+        let line = strip_toml_comment(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("[[") && line.ends_with("]]") {
+            section = "[[".to_string();
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        let Some((raw_key, raw_value_start)) = line.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        let mut value = raw_value_start.trim().to_string();
+        if value.starts_with('[') {
+            let mut depth = bracket_balance(&value);
+            while depth > 0 {
+                let Some(next_line) = lines.next() else {
+                    break;
+                };
+                let stripped = strip_toml_comment(next_line);
+                if !stripped.is_empty() {
+                    value.push(' ');
+                    value.push_str(stripped);
+                    depth += bracket_balance(stripped);
+                }
+            }
+        }
+
+        let (sec, field) = if section.is_empty() {
+            if let Some((prefix, rest)) = key.split_once('.') {
+                (prefix.trim(), rest.trim())
+            } else {
+                ("", key)
+            }
+        } else {
+            (section.as_str(), key)
+        };
+
+        match (sec, field) {
+            ("", "schema_version") => {
+                schema_version = parse_toml_u64_in_range(&value, 0, u64::MAX);
+                if schema_version.is_none() {
+                    return HarnessConfig::default();
+                }
+            }
+            ("workspace", "owo_home") => {
+                if let Some(path) = parse_toml_path(&value) {
+                    config.workspace.owo_home = Some(path);
+                }
+            }
+            ("workspace", "projects_dir") => {
+                if let Some(path) = parse_toml_path(&value) {
+                    config.workspace.projects_dir = Some(path);
+                }
+            }
+            ("workspace", "auto_execute_in_zone_b") => {
+                if parse_toml_bool(&value) != Some(false) {
+                    return HarnessConfig::default();
+                }
+            }
+            ("monitor", "refresh_interval_ms") => {
+                if let Some(ms) = parse_toml_u64_in_range(
+                    &value,
+                    MIN_REFRESH_INTERVAL_MS,
+                    MAX_REFRESH_INTERVAL_MS,
+                ) {
+                    config.monitor.refresh_interval_ms = ms;
+                }
+            }
+            ("monitor", "disk_scan_interval_mins") => {
+                if let Some(mins) = parse_toml_u64_in_range(
+                    &value,
+                    MIN_DISK_SCAN_INTERVAL_MINS,
+                    MAX_DISK_SCAN_INTERVAL_MINS,
+                ) {
+                    config.monitor.disk_scan_interval_mins = mins;
+                }
+            }
+            ("monitor", "session_scan_interval_secs") => {
+                if let Some(secs) = parse_toml_u64_in_range(
+                    &value,
+                    MIN_SESSION_SCAN_INTERVAL_SECS,
+                    MAX_SESSION_SCAN_INTERVAL_SECS,
+                ) {
+                    config.monitor.session_scan_interval_secs = secs;
+                }
+            }
+            ("monitor", "keep_awake") => {
+                if let Some(flag) = parse_toml_bool(&value) {
+                    config.monitor.keep_awake = flag;
+                }
+            }
+            ("monitor", "skip_keep_awake_in_mux") => {
+                if let Some(flag) = parse_toml_bool(&value) {
+                    config.monitor.skip_keep_awake_in_mux = flag;
+                }
+            }
+            ("monitor", "no_color") => {
+                if let Some(flag) = parse_toml_bool(&value) {
+                    config.monitor.no_color = flag;
+                }
+            }
+            ("monitor", "usage_tsv_path") => {
+                if let Some(path) = parse_toml_path(&value) {
+                    config.monitor.usage_tsv_path = Some(path);
+                }
+            }
+            ("monitor", "project_markers") => {
+                if let Some(markers) = parse_toml_project_markers(&value) {
+                    config.monitor.project_markers = markers;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if schema_version != Some(1) {
+        return HarnessConfig::default();
+    }
+    config
 }
 
 /// Queries `owo-mux ctl keep-alive status` and returns `true` only when keep-alive is active.
@@ -850,8 +1401,8 @@ fn parse_nettop(s: &str) -> HashMap<u32, (u64, u64)> {
         .collect()
 }
 
-/// Polls active session transcripts every 15 seconds via `python3 -c`, passing `glob_pattern` in argv.
-fn session_loop(shared: &Mutex<Sessions>, glob_pattern: &str) {
+/// Polls active session transcripts every `interval_secs` via `python3 -c`, passing `glob_pattern` in argv.
+fn session_loop(shared: &Mutex<Sessions>, glob_pattern: &str, interval_secs: u64) {
     loop {
         if let Ok(output) = Command::new("python3")
             .args(["-c", SESSION_SCAN, glob_pattern])
@@ -860,7 +1411,7 @@ fn session_loop(shared: &Mutex<Sessions>, glob_pattern: &str) {
         {
             *lock_recover(shared) = parse_sessions(&String::from_utf8_lossy(&output.stdout));
         }
-        std::thread::sleep(Duration::from_secs(15));
+        std::thread::sleep(Duration::from_secs(interval_secs));
     }
 }
 
@@ -888,24 +1439,24 @@ fn parse_sessions(out: &str) -> Sessions {
 // ponytail: re-walk + `du -sk` every 30 min, no incremental watching. A cold scan of
 // ~26 projects (~500G, Rust target dirs) takes ~2.5 min, so don't shorten this without
 // swapping in fsevents or skipping build dirs.
-/// Rescans projects under `root` every 30 minutes and publishes sorted byte totals into `shared`.
-fn du_loop(shared: &Mutex<DirUsage>, root: &Path) {
+/// Rescans projects under `root` every `interval_secs` and publishes sorted byte totals into `shared`.
+fn du_loop(shared: &Mutex<DirUsage>, root: &Path, markers: &[String], interval_secs: u64) {
     let root_str = root.to_string_lossy().into_owned();
     loop {
         let mut projects = Vec::new();
-        find_projects(root, 0, &mut projects);
+        find_projects(root, 0, markers, &mut projects);
         let mut usage = du_sizes(&projects, &root_str);
         usage.sort_by_key(|(_, bytes_used)| std::cmp::Reverse(*bytes_used));
         if !usage.is_empty() {
             *lock_recover(shared) = usage;
         }
-        std::thread::sleep(Duration::from_secs(1800));
+        std::thread::sleep(Duration::from_secs(interval_secs));
     }
 }
 
 /// Walks `dir` up to [`MAX_PROJECT_WALK_DEPTH`] levels deep, stopping at the first project marker.
 /// Skips dot-folders and symlinks so a symlink cannot loop or escape outside the root.
-fn find_projects(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn find_projects(dir: &Path, depth: usize, markers: &[String], out: &mut Vec<PathBuf>) {
     if depth > MAX_PROJECT_WALK_DEPTH {
         return;
     }
@@ -920,10 +1471,10 @@ fn find_projects(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             continue;
         }
         let path = entry.path();
-        if MARKERS.iter().any(|marker| path.join(marker).exists()) {
+        if markers.iter().any(|marker| path.join(marker).exists()) {
             out.push(path);
         } else {
-            find_projects(&path, depth + 1, out);
+            find_projects(&path, depth + 1, markers, out);
         }
     }
 }
@@ -995,15 +1546,26 @@ fn draw(
     draw_hogs(frame, hogs, dirs, &config.projects_display, config.no_color);
     draw_sessions(frame, sess, sessions, config.sessions_configured, config.no_color);
     draw_net(frame, net, sys, rates, &config.ai_keywords, config.no_color);
-    draw_agent_usage(frame, usage_area, config.owo_home.as_deref(), config.no_color);
+    draw_agent_usage(
+        frame,
+        usage_area,
+        config.usage_tsv_path.as_deref(),
+        config.no_color,
+    );
 
     let awake = format_awake_footer(
         AWAKE.get().copied().unwrap_or(KeepAwakeState::Inactive),
         tick as u64 * FRAME_MS as u64 / 1000,
     );
+    let refresh_label = if config.refresh_interval_ms.is_multiple_of(1000) {
+        format!("{}s", config.refresh_interval_ms / 1000)
+    } else {
+        format!("{}ms", config.refresh_interval_ms)
+    };
     frame.render_widget(
         Line::from(format!(
-            " q/esc quit · cpu+mem 1s · network 2s (nettop) · du 30m{awake} "
+            " q/esc quit · cpu+mem {refresh_label} · network 2s (nettop) · du {}m{awake} ",
+            config.disk_scan_interval_mins
         ))
         .style(fg_style(Color::DarkGray, config.no_color)),
         hint,
@@ -1016,9 +1578,9 @@ fn draw(
     );
 }
 
-/// Renders the `AGENT USAGE` panel from `$OWO_HOME/cache/usage.txt`, supporting partial rows.
-fn draw_agent_usage(frame: &mut Frame, area: Rect, owo_home: Option<&Path>, no_color: bool) {
-    let usage = agent_usage(owo_home);
+/// Renders the `AGENT USAGE` panel from the configured usage TSV path, supporting partial rows.
+fn draw_agent_usage(frame: &mut Frame, area: Rect, usage_file: Option<&Path>, no_color: bool) {
+    let usage = agent_usage(usage_file);
     // saturating_sub + max(0) - future or extreme timestamps clamp age to zero instead of overflowing
     let age = usage
         .as_ref()
@@ -1033,7 +1595,7 @@ fn draw_agent_usage(frame: &mut Frame, area: Rect, owo_home: Option<&Path>, no_c
     frame.render_widget(block, area);
 
     let Some(usage) = usage else {
-        let cached = usage_path(owo_home).is_some_and(|path| path.exists());
+        let cached = usage_file.is_some_and(Path::exists);
         let why = if cached {
             "usage row unreadable - statusline format changed?"
         } else {
@@ -1523,24 +2085,24 @@ fn bounce(tick: usize) -> String {
     format!("[{}●{}]", " ".repeat(pos), " ".repeat(TRACK - 1 - pos))
 }
 
-/// Polls `$OWO_HOME/cache/usage.txt` at most every 10 seconds, keeping the last valid row.
-fn agent_usage(owo_home: Option<&Path>) -> Option<Usage> {
+/// Polls the configured usage TSV file at most every 10 seconds, keeping the last valid row.
+fn agent_usage(usage_file: Option<&Path>) -> Option<Usage> {
     static LAST: Mutex<(i64, Option<Usage>)> = Mutex::new((0, None));
     let now = epoch();
     let mut last = lock_recover(&LAST);
     // saturating_sub - clock step backwards stays below USAGE_POLL_SECS rather than overflowing
     if now.saturating_sub(last.0) >= USAGE_POLL_SECS {
         last.0 = now;
-        if let Some(usage) = read_usage(owo_home) {
+        if let Some(usage) = read_usage(usage_file) {
             last.1 = Some(usage);
         }
     }
     last.1.clone()
 }
 
-/// Reads and parses `$OWO_HOME/cache/usage.txt`.
-fn read_usage(owo_home: Option<&Path>) -> Option<Usage> {
-    parse_usage(&fs::read_to_string(usage_path(owo_home)?).ok()?)
+/// Reads and parses the configured usage TSV file.
+fn read_usage(usage_file: Option<&Path>) -> Option<Usage> {
+    parse_usage(&fs::read_to_string(usage_file?).ok()?)
 }
 
 /// Returns `$OWO_HOME/cache/usage.txt` when `$OWO_HOME` is resolved.
@@ -1941,7 +2503,8 @@ UNQUOTED_VALUE=ignored
         fs::create_dir_all(root.path().join("projects/empty-container/sub"))?;
 
         let mut found = Vec::new();
-        find_projects(root.path(), 0, &mut found);
+        let default_markers = MonitorConfig::default().project_markers;
+        find_projects(root.path(), 0, &default_markers, &mut found);
         let mut labels: Vec<String> = Vec::with_capacity(found.len());
         for path in &found {
             labels.push(path.strip_prefix(root.path())?.display().to_string());
@@ -2044,7 +2607,8 @@ UNQUOTED_VALUE=ignored
         symlink(&real_project, root.path().join("alpha-link"))?;
 
         let mut found = Vec::new();
-        find_projects(root.path(), 0, &mut found);
+        let default_markers = MonitorConfig::default().project_markers;
+        find_projects(root.path(), 0, &default_markers, &mut found);
         assert_eq!(found, vec![real_project]);
         Ok(())
     }
@@ -2136,37 +2700,232 @@ UNQUOTED_VALUE=ignored
     }
 
     #[test]
-    fn parses_skip_keep_awake_in_mux_from_harness_toml() -> TestResult {
-        assert!(parse_skip_keep_awake_in_mux(""));
-        assert!(parse_skip_keep_awake_in_mux("schema_version = 1\n"));
-        assert!(!parse_skip_keep_awake_in_mux(
-            "[monitor]\nskip_keep_awake_in_mux = false # user opt-out\n"
-        ));
-        assert!(parse_skip_keep_awake_in_mux(
-            "[monitor]\nskip_keep_awake_in_mux = true\n"
-        ));
-        // Key in another section must not affect [monitor].
-        assert!(parse_skip_keep_awake_in_mux(
-            "[artifact]\nskip_keep_awake_in_mux = false\n"
-        ));
-        // Dotted key at top level works too.
-        assert!(!parse_skip_keep_awake_in_mux(
-            "monitor.skip_keep_awake_in_mux = false\n"
-        ));
-        // Malformed value keeps default true.
-        assert!(parse_skip_keep_awake_in_mux(
-            "[monitor]\nskip_keep_awake_in_mux = \"no\"\n"
-        ));
+    fn parses_valid_harness_toml_workspace_and_monitor_fields() {
+        let sample = r#"
+# Top-level comment
+schema_version = 1
 
-        let root = TempDirGuard::new("harness-toml")?;
-        assert!(load_skip_keep_awake_in_mux(root.path()));
+[workspace]
+owo_home = "~/custom-owo" # trailing comment
+projects_dir = "/opt/repos#1"
+
+[monitor]
+refresh_interval_ms = 500
+disk_scan_interval_mins = 1_5
+session_scan_interval_secs = 45
+keep_awake = false
+skip_keep_awake_in_mux = false # user opt-out
+no_color = true
+usage_tsv_path = "${OWO_HOME}/custom/usage.tsv"
+project_markers = [
+  ".git",
+  "Cargo.toml",
+  'package.json',
+]
+
+[artifact]
+# Keys in other sections must not affect [monitor]
+skip_keep_awake_in_mux = true
+no_color = false
+"#;
+        let cfg = parse_harness_toml(sample);
+        assert_eq!(cfg.workspace.owo_home.as_deref(), Some("~/custom-owo"));
+        assert_eq!(cfg.workspace.projects_dir.as_deref(), Some("/opt/repos#1"));
+        assert_eq!(cfg.monitor.refresh_interval_ms, 500);
+        assert_eq!(cfg.monitor.disk_scan_interval_mins, 15);
+        assert_eq!(cfg.monitor.session_scan_interval_secs, 45);
+        assert!(!cfg.monitor.keep_awake);
+        assert!(!cfg.monitor.skip_keep_awake_in_mux);
+        assert!(cfg.monitor.no_color);
+        assert_eq!(
+            cfg.monitor.usage_tsv_path.as_deref(),
+            Some("${OWO_HOME}/custom/usage.tsv")
+        );
+        assert_eq!(
+            cfg.monitor.project_markers,
+            vec![".git", "Cargo.toml", "package.json"]
+        );
+
+        // Dotted keys at top level work too when schema_version = 1.
+        let dotted = "schema_version = 1\nworkspace.owo_home = '/srv/owo'\nmonitor.skip_keep_awake_in_mux = false\nmonitor.refresh_interval_ms = 250\n";
+        let dotted_cfg = parse_harness_toml(dotted);
+        assert_eq!(dotted_cfg.workspace.owo_home.as_deref(), Some("/srv/owo"));
+        assert!(!dotted_cfg.monitor.skip_keep_awake_in_mux);
+        assert_eq!(dotted_cfg.monitor.refresh_interval_ms, 250);
+    }
+
+    #[test]
+    fn rejects_missing_or_wrong_schema_version_and_out_of_range_fields() {
+        // Missing or wrong schema_version fails closed to defaults.
+        assert_eq!(
+            parse_harness_toml("[monitor]\nkeep_awake = false\nrefresh_interval_ms = 500\n"),
+            HarnessConfig::default()
+        );
+        assert_eq!(
+            parse_harness_toml("schema_version = 2\n[monitor]\nkeep_awake = false\n"),
+            HarnessConfig::default()
+        );
+        assert_eq!(
+            parse_harness_toml("schema_version = \"1\"\n[monitor]\nkeep_awake = false\n"),
+            HarnessConfig::default()
+        );
+
+        // Out-of-range and malformed fields fall back to defaults without breaking valid fields.
+        let out_of_range = r#"
+schema_version = 1
+[workspace]
+owo_home = ""
+projects_dir = "bad\npath"
+[monitor]
+refresh_interval_ms = 100
+disk_scan_interval_mins = 999
+session_scan_interval_secs = 2
+keep_awake = "yes"
+skip_keep_awake_in_mux = "no"
+no_color = 1
+usage_tsv_path = ""
+project_markers = ["../escape", "ok"]
+"#;
+        assert_eq!(parse_harness_toml(out_of_range), HarnessConfig::default());
+
+        // Upper bounds and >16 markers are rejected.
+        let too_high = "schema_version = 1\n[monitor]\nrefresh_interval_ms = 10001\ndisk_scan_interval_mins = 4\nsession_scan_interval_secs = 301\n";
+        assert_eq!(parse_harness_toml(too_high), HarnessConfig::default());
+
+        let too_many_markers = format!(
+            "schema_version = 1\n[monitor]\nproject_markers = [{}]\n",
+            (0..17)
+                .map(|i| format!("\"m{i}\""))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        assert_eq!(
+            parse_harness_toml(&too_many_markers).monitor.project_markers,
+            MonitorConfig::default().project_markers
+        );
+
+        // Empty array is schema-valid (maxItems = 16, no minItems).
+        let empty_markers = "schema_version = 1\n[monitor]\nproject_markers = []\n";
+        assert!(parse_harness_toml(empty_markers).monitor.project_markers.is_empty());
+
+        // Path traversal '..' components are rejected per policies/security.md §5.
+        let traversal = "schema_version = 1\n[workspace]\nowo_home = \"../escape\"\nprojects_dir = \"~/a/../b\"\n[monitor]\nusage_tsv_path = \"${OWO_HOME}/../secret\"\n";
+        assert_eq!(parse_harness_toml(traversal), HarnessConfig::default());
+
+        // Array-of-tables [[other]] resets section so its keys cannot leak into [monitor].
+        let array_table = "schema_version = 1\n[monitor]\nrefresh_interval_ms = 500\n[[other]]\nkeep_awake = false\nrefresh_interval_ms = 250\n";
+        let at_cfg = parse_harness_toml(array_table);
+        assert_eq!(at_cfg.monitor.refresh_interval_ms, 500);
+        assert!(at_cfg.monitor.keep_awake);
+
+        // Trust-boundary invariant: workspace.auto_execute_in_zone_b != false fails closed.
+        let bad_zone = "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = true\n[monitor]\nrefresh_interval_ms = 500\n";
+        assert_eq!(parse_harness_toml(bad_zone), HarnessConfig::default());
+        let ok_zone = "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = false\n[monitor]\nrefresh_interval_ms = 500\n";
+        assert_eq!(parse_harness_toml(ok_zone).monitor.refresh_interval_ms, 500);
+    }
+
+    #[test]
+    fn resolves_harness_config_env_precedence_and_usage_path() -> TestResult {
+        let root = TempDirGuard::new("harness-precedence")?;
+        let home = root.path();
+
+        // OWO_HOME env beats harness.toml [workspace].owo_home, which beats ~/.owo / ~/context.
+        let env_owo = home.join("from-env");
+        assert_eq!(
+            resolve_owo_home_from_config(
+                Some(env_owo.as_os_str()),
+                Some("~/from-toml"),
+                Some(home.as_os_str()),
+            ),
+            Some(env_owo)
+        );
+        assert_eq!(
+            resolve_owo_home_from_config(None, Some("~/from-toml"), Some(home.as_os_str())),
+            Some(home.join("from-toml"))
+        );
+
+        // usage_tsv_path expands ${OWO_HOME}, ~/, and falls back to $OWO_HOME/cache/usage.txt.
+        let owo = home.join(".owo");
+        assert_eq!(
+            resolve_usage_tsv_path(Some("${OWO_HOME}/alt/usage.tsv"), Some(&owo), home),
+            Some(owo.join("alt/usage.tsv"))
+        );
+        assert_eq!(
+            resolve_usage_tsv_path(Some("$OWO_HOME_EXTRA/usage.tsv"), Some(&owo), home),
+            Some(home.join("$OWO_HOME_EXTRA/usage.tsv"))
+        );
+        assert_eq!(
+            resolve_usage_tsv_path(Some("~/metrics/usage.txt"), Some(&owo), home),
+            Some(home.join("metrics/usage.txt"))
+        );
+        assert_eq!(
+            resolve_usage_tsv_path(None, Some(&owo), home),
+            Some(owo.join("cache/usage.txt"))
+        );
+
+        // Custom project_markers respected by find_projects.
+        fs::create_dir_all(home.join("ws/app-a"))?;
+        fs::write(home.join("ws/app-a/Cargo.toml"), "[package]\n")?;
+        fs::create_dir_all(home.join("ws/app-b/.git"))?;
+        let mut found = Vec::new();
+        find_projects(&home.join("ws"), 0, &["Cargo.toml".to_string()], &mut found);
+        assert_eq!(found, vec![home.join("ws/app-a")]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_harness_config_enforces_permissions_symlinks_and_size() -> TestResult {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = TempDirGuard::new("harness-sec")?;
+        // Missing file returns defaults.
+        assert_eq!(load_harness_config(root.path()), HarnessConfig::default());
+
         let cfg_dir = root.path().join(".config/owo");
         fs::create_dir_all(&cfg_dir)?;
-        fs::write(
-            cfg_dir.join("harness.toml"),
-            "schema_version = 1\n[monitor]\nskip_keep_awake_in_mux = false\n",
-        )?;
-        assert!(!load_skip_keep_awake_in_mux(root.path()));
+        fs::set_permissions(&cfg_dir, fs::Permissions::from_mode(0o700))?;
+        let toml_path = cfg_dir.join("harness.toml");
+        let valid_body = "schema_version = 1\n[monitor]\nrefresh_interval_ms = 500\nskip_keep_awake_in_mux = false\n";
+        fs::write(&toml_path, valid_body)?;
+        fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o600))?;
+
+        let loaded = load_harness_config(root.path());
+        assert_eq!(loaded.monitor.refresh_interval_ms, 500);
+        assert!(!loaded.monitor.skip_keep_awake_in_mux);
+
+        // Group-writable file fails closed.
+        fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o620))?;
+        assert_eq!(load_harness_config(root.path()), HarnessConfig::default());
+
+        // World-writable file fails closed.
+        fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o602))?;
+        assert_eq!(load_harness_config(root.path()), HarnessConfig::default());
+
+        // Restore file to 0600, make parent dir group-writable -> fails closed.
+        fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(&cfg_dir, fs::Permissions::from_mode(0o720))?;
+        assert_eq!(load_harness_config(root.path()), HarnessConfig::default());
+        fs::set_permissions(&cfg_dir, fs::Permissions::from_mode(0o700))?;
+
+        // Symlinked harness.toml fails closed.
+        let real_copy = root.path().join("real-harness.toml");
+        fs::write(&real_copy, valid_body)?;
+        fs::set_permissions(&real_copy, fs::Permissions::from_mode(0o600))?;
+        fs::remove_file(&toml_path)?;
+        symlink(&real_copy, &toml_path)?;
+        assert_eq!(load_harness_config(root.path()), HarnessConfig::default());
+
+        // Oversized file (> 64 KiB) fails closed.
+        fs::remove_file(&toml_path)?;
+        let oversized = format!(
+            "schema_version = 1\n[monitor]\nrefresh_interval_ms = 500\n# {}\n",
+            "x".repeat((MAX_HARNESS_TOML_BYTES as usize) + 64)
+        );
+        fs::write(&toml_path, oversized)?;
+        fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o600))?;
+        assert_eq!(load_harness_config(root.path()), HarnessConfig::default());
         Ok(())
     }
 
