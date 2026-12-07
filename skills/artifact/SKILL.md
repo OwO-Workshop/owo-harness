@@ -34,3 +34,4 @@ A diagram in an artifact looks like a FigJam board: sticky notes and rounded sha
 - **Self-contained HTML:** inline CSS and JS with no external CDN fetches, so the file opens cleanly offline and over `artifact pull <host>` (`PROG-025`).
 - **Tabs for multi-run reports:** audit artifacts keep one file per project and append each run as a new tab (`RULE-046` in `guides/audits.md`).
 - **Local, OwO Mux, and remote sessions:** `tools/artifact/README.md` documents how `artifact.sh` stores files under `$OWO_HOME/artifacts/`, routes local HTML through OwO Mux when active, and prints `artifact pull <host>` over SSH.
+- **Ticket Proof Artifacts:** for ticket Proof Artifacts, run `tools/proof/proof.py` (see `tools/proof/README.md`).
