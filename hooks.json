@@ -8,6 +8,11 @@
             "type": "command",
             "command": "./scripts/secret-guard.sh agy",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "./scripts/git-guard.sh agy",
+            "timeout": 10
           }
         ]
       }
