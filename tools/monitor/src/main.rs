@@ -26,9 +26,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Gauge, Paragraph, Row, Table};
 use sysinfo::{Disks, Pid, ProcessesToUpdate, System};
 
-#[cfg(target_os = "macos")]
-use macos::SiliconMetrics;
-use sessions::{Sessions, scan_sessions};
+use sessions::{JsonValue, Sessions, obj_get, parse_json, scan_sessions};
 
 /// Default harness home directory name under `$HOME` when `OWO_HOME` is unset.
 const DEFAULT_OWO_DIR_NAME: &str = ".owo";
@@ -111,16 +109,23 @@ type NetRates = HashMap<u32, (f64, f64)>;
 /// Project disk usage list: `(relative_label, bytes)`, sorted largest first.
 type DirUsage = Vec<(String, u64)>;
 
-#[cfg(not(target_os = "macos"))]
+/// Apple Silicon telemetry snapshot sampled from `IOReport` and Mach `host_statistics64`.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct SiliconMetrics {
-    e_cluster_pct: Option<f32>,
-    p_cluster_pct: Option<f32>,
-    gpu_pct: Option<f32>,
-    cpu_watts: Option<f32>,
-    gpu_watts: Option<f32>,
-    ane_watts: Option<f32>,
-    compressed_mem_bytes: Option<u64>,
+pub(crate) struct SiliconMetrics {
+    /// Efficiency cluster active residency percentage (`0.0..=100.0`).
+    pub(crate) e_cluster_pct: Option<f32>,
+    /// Performance cluster active residency percentage (`0.0..=100.0`).
+    pub(crate) p_cluster_pct: Option<f32>,
+    /// GPU active residency percentage (`0.0..=100.0`).
+    pub(crate) gpu_pct: Option<f32>,
+    /// CPU package power draw in Watts.
+    pub(crate) cpu_watts: Option<f32>,
+    /// GPU power draw in Watts.
+    pub(crate) gpu_watts: Option<f32>,
+    /// Apple Neural Engine power draw in Watts.
+    pub(crate) ane_watts: Option<f32>,
+    /// Compressed memory footprint in bytes from Mach `host_statistics64`.
+    pub(crate) compressed_mem_bytes: Option<u64>,
 }
 
 /// Machine-specific settings read once at startup from `$OWO_HOME/machine.env`.
@@ -154,7 +159,7 @@ struct MonitorConfig {
     session_scan_interval_secs: u64,
     /// Whether `owo-monitor` holds a keep-awake assertion while running (default `true`).
     keep_awake: bool,
-    /// Whether to skip `caffeinate` when running inside OwO Mux with keep-alive active (default `true`).
+    /// Whether to skip the native keep-awake assertion when running inside OwO Mux with keep-alive active (default `true`).
     skip_keep_awake_in_mux: bool,
     /// Whether ANSI colours are disabled by config (default `false`; `NO_COLOR` env also enables).
     no_color: bool,
@@ -606,7 +611,7 @@ fn init_keep_awake(keep_awake: bool, skip_in_mux: bool) -> KeepAwakeHandle {
     let is_ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
         .iter()
         .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
-    if should_skip_caffeinate(
+    if should_skip_keep_awake(
         term_program.as_deref(),
         skip_in_mux,
         is_ssh,
@@ -622,9 +627,9 @@ fn init_keep_awake(keep_awake: bool, skip_in_mux: bool) -> KeepAwakeHandle {
     }
 }
 
-/// Returns `true` when `owo-monitor` should skip spawning `caffeinate` because it is running
-/// locally inside OwO Mux with `monitor.skip_keep_awake_in_mux` enabled and Mux keep-alive active.
-fn should_skip_caffeinate<F>(
+/// Returns `true` when `owo-monitor` should skip acquiring its own keep-awake assertion because it is
+/// running locally inside OwO Mux with `monitor.skip_keep_awake_in_mux` enabled and Mux keep-alive active.
+fn should_skip_keep_awake<F>(
     term_program: Option<&str>,
     skip_in_mux: bool,
     is_ssh: bool,
@@ -1076,166 +1081,10 @@ fn probe_mux_keep_alive_active() -> bool {
 
 /// Returns `true` iff `json` is a JSON object whose top-level `"enabled"` field is boolean `true`.
 fn parse_mux_keep_alive_enabled(json: &str) -> bool {
-    let bytes = json.as_bytes();
-    let mut i = 0;
-    skip_json_ws(bytes, &mut i);
-    if bytes.get(i) != Some(&b'{') {
-        return false;
-    }
-    i += 1;
-    loop {
-        skip_json_ws(bytes, &mut i);
-        match bytes.get(i) {
-            Some(&b'}') | None => return false,
-            Some(&b'"') => {}
-            _ => return false,
-        }
-        let Some(key) = read_json_string(bytes, &mut i) else {
-            return false;
-        };
-        skip_json_ws(bytes, &mut i);
-        if bytes.get(i) != Some(&b':') {
-            return false;
-        }
-        i += 1;
-        skip_json_ws(bytes, &mut i);
-        if key == "enabled" {
-            return bytes.get(i..i + 4) == Some(b"true")
-                && matches!(
-                    bytes.get(i + 4),
-                    Some(b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}')
-                );
-        }
-        if !skip_json_value(bytes, &mut i, 0) {
-            return false;
-        }
-        skip_json_ws(bytes, &mut i);
-        match bytes.get(i) {
-            Some(&b',') => i += 1,
-            Some(&b'}') | None => return false,
-            _ => return false,
-        }
-    }
-}
-
-/// Advances `i` past ASCII JSON whitespace bytes.
-fn skip_json_ws(bytes: &[u8], i: &mut usize) {
-    while matches!(bytes.get(*i), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-        *i += 1;
-    }
-}
-
-/// Reads a JSON string starting at `bytes[*i] == b'"'`, returning the decoded UTF-8 text on success.
-fn read_json_string(bytes: &[u8], i: &mut usize) -> Option<String> {
-    if bytes.get(*i) != Some(&b'"') {
-        return None;
-    }
-    *i += 1;
-    let mut out = Vec::new();
-    while let Some(&b) = bytes.get(*i) {
-        *i += 1;
-        match b {
-            b'"' => return String::from_utf8(out).ok(),
-            b'\\' => {
-                let &esc = bytes.get(*i)?;
-                *i += 1;
-                match esc {
-                    b'"' | b'\\' | b'/' => out.push(esc),
-                    b'b' => out.push(0x08),
-                    b'f' => out.push(0x0C),
-                    b'n' => out.push(b'\n'),
-                    b'r' => out.push(b'\r'),
-                    b't' => out.push(b'\t'),
-                    b'u' => {
-                        let hex = bytes.get(*i..*i + 4)?;
-                        if !hex.iter().all(u8::is_ascii_hexdigit) {
-                            return None;
-                        }
-                        *i += 4;
-                        out.push(b'?');
-                    }
-                    _ => return None,
-                }
-            }
-            _ => out.push(b),
-        }
-    }
-    None
-}
-
-/// Skips one JSON value (object, array, string, or primitive), bounding nesting depth at 64.
-fn skip_json_value(bytes: &[u8], i: &mut usize, depth: usize) -> bool {
-    if depth > 64 {
-        return false;
-    }
-    skip_json_ws(bytes, i);
-    match bytes.get(*i) {
-        Some(&b'"') => read_json_string(bytes, i).is_some(),
-        Some(&b'{') => {
-            *i += 1;
-            skip_json_ws(bytes, i);
-            if bytes.get(*i) == Some(&b'}') {
-                *i += 1;
-                return true;
-            }
-            loop {
-                skip_json_ws(bytes, i);
-                if read_json_string(bytes, i).is_none() {
-                    return false;
-                }
-                skip_json_ws(bytes, i);
-                if bytes.get(*i) != Some(&b':') {
-                    return false;
-                }
-                *i += 1;
-                if !skip_json_value(bytes, i, depth + 1) {
-                    return false;
-                }
-                skip_json_ws(bytes, i);
-                match bytes.get(*i) {
-                    Some(&b',') => *i += 1,
-                    Some(&b'}') => {
-                        *i += 1;
-                        return true;
-                    }
-                    _ => return false,
-                }
-            }
-        }
-        Some(&b'[') => {
-            *i += 1;
-            skip_json_ws(bytes, i);
-            if bytes.get(*i) == Some(&b']') {
-                *i += 1;
-                return true;
-            }
-            loop {
-                if !skip_json_value(bytes, i, depth + 1) {
-                    return false;
-                }
-                skip_json_ws(bytes, i);
-                match bytes.get(*i) {
-                    Some(&b',') => *i += 1,
-                    Some(&b']') => {
-                        *i += 1;
-                        return true;
-                    }
-                    _ => return false,
-                }
-            }
-        }
-        Some(_) => {
-            let start = *i;
-            while let Some(&b) = bytes.get(*i) {
-                if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b']') {
-                    break;
-                }
-                *i += 1;
-            }
-            *i > start
-        }
-        None => false,
-    }
+    matches!(
+        parse_json(json),
+        Some(JsonValue::Object(ref fields)) if matches!(obj_get(fields, "enabled"), Some(JsonValue::Bool(true)))
+    )
 }
 
 /// Formats the keep-awake footer segment for `state`.
@@ -1738,8 +1587,13 @@ fn draw_memtop(frame: &mut Frame, area: Rect, sys: &System, no_color: bool) {
     frame.render_widget(block, area);
 
     let mut by_name: HashMap<String, u64> = HashMap::new();
-    for proc_info in sys.processes().values() {
-        *by_name.entry(name_of(proc_info)).or_default() += proc_info.memory();
+    for (_pid, proc_info) in sys.processes() {
+        #[cfg(target_os = "macos")]
+        let rss = macos::mach_proc_task_info(_pid.as_u32())
+            .map_or_else(|| proc_info.memory(), |ti| ti.resident_bytes);
+        #[cfg(not(target_os = "macos"))]
+        let rss = proc_info.memory();
+        *by_name.entry(name_of(proc_info)).or_default() += rss;
     }
     let mut top: Vec<_> = by_name.into_iter().collect();
     top.sort_by_key(|(_, mem_bytes)| std::cmp::Reverse(*mem_bytes));
@@ -2609,27 +2463,27 @@ UNQUOTED_VALUE=ignored
 
     #[test]
     #[allow(clippy::panic)]
-    fn decides_when_to_skip_caffeinate_in_owo_mux() {
+    fn decides_when_to_skip_keep_awake_in_owo_mux() {
         let mut probed = false;
-        assert!(should_skip_caffeinate(Some("OwOMux"), true, false, || {
+        assert!(should_skip_keep_awake(Some("OwOMux"), true, false, || {
             probed = true;
             true
         }));
         assert!(probed);
 
-        assert!(!should_skip_caffeinate(Some("OwOMux"), true, false, || false));
+        assert!(!should_skip_keep_awake(Some("OwOMux"), true, false, || false));
 
         // Outside OwO Mux, over SSH, or when disabled in config, never even spawn owo-mux.
-        assert!(!should_skip_caffeinate(Some("Apple_Terminal"), true, false, || {
+        assert!(!should_skip_keep_awake(Some("Apple_Terminal"), true, false, || {
             panic!("probe must not run outside OwOMux");
         }));
-        assert!(!should_skip_caffeinate(None, true, false, || {
+        assert!(!should_skip_keep_awake(None, true, false, || {
             panic!("probe must not run when TERM_PROGRAM is unset");
         }));
-        assert!(!should_skip_caffeinate(Some("OwOMux"), false, false, || {
+        assert!(!should_skip_keep_awake(Some("OwOMux"), false, false, || {
             panic!("probe must not run when skip_keep_awake_in_mux is false");
         }));
-        assert!(!should_skip_caffeinate(Some("OwOMux"), true, true, || {
+        assert!(!should_skip_keep_awake(Some("OwOMux"), true, true, || {
             panic!("probe must not run over SSH");
         }));
     }

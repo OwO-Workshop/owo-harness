@@ -24,8 +24,14 @@ const MAX_LABEL_CHARS: usize = 150;
 /// Maximum JSON nesting depth accepted while parsing transcript records (`policies/security.md` §5).
 const MAX_JSON_DEPTH: usize = 64;
 
-/// Upper bound on matched files per scan to guard against pathological `**` globs.
+/// Upper bound on active matched files per scan to guard against pathological `**` globs.
 const MAX_GLOB_FILES: usize = 4096;
+
+/// Maximum directory recursion depth for glob traversal.
+const MAX_GLOB_DEPTH: usize = 64;
+
+/// Maximum directories visited per glob traversal to bound pathological trees.
+const MAX_GLOB_DIRS: usize = 4096;
 
 /// Active agent sessions list, sorted freshest first.
 pub(crate) type Sessions = Vec<Session>;
@@ -55,7 +61,7 @@ pub(crate) fn scan_sessions_at(glob_pattern: &str, home: &Path, now: SystemTime)
         return Vec::new();
     }
     let resolved_pattern = expand_glob_pattern(trimmed, home);
-    let paths = expand_glob(&resolved_pattern, MAX_GLOB_FILES);
+    let paths = expand_glob(&resolved_pattern, MAX_GLOB_FILES, now);
     let mut sessions = Vec::new();
     for path in paths {
         if let Some(session) = scan_single_transcript(&path, now) {
@@ -81,21 +87,31 @@ fn expand_glob_pattern(raw: &str, home: &Path) -> String {
     }
 }
 
-/// Expands a POSIX-style glob pattern supporting `*`, `?`, `[...]`, and recursive `**`.
-fn expand_glob(pattern: &str, limit: usize) -> Vec<PathBuf> {
+/// Expands a POSIX-style glob pattern supporting `*`, `?`, `[...]`, and recursive `**`,
+/// pre-filtering matched files by [`MAX_SESSION_AGE_SECS`] so stale archives cannot crowd out active ones.
+fn expand_glob(pattern: &str, limit: usize, now: SystemTime) -> Vec<PathBuf> {
     if pattern.is_empty() || limit == 0 {
         return Vec::new();
     }
     let (base, segments) = split_glob_pattern(pattern);
+    if fs::symlink_metadata(&base).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Vec::new();
+    }
     if segments.is_empty() {
-        return if base.exists() { vec![base] } else { Vec::new() };
+        return if is_recent_regular_file(&base, now) {
+            vec![base]
+        } else {
+            Vec::new()
+        };
     }
     let mut out = Vec::new();
-    walk_glob(&base, &segments, limit, &mut out);
+    let mut dirs_visited = 0;
+    walk_glob(&base, &segments, limit, now, 0, &mut dirs_visited, &mut out);
     out
 }
 
-/// Splits `pattern` into its starting directory and remaining slash-separated segments.
+/// Splits `pattern` into its starting directory and remaining slash-separated segments,
+/// collapsing consecutive `**` segments to prevent exponential traversal.
 fn split_glob_pattern(pattern: &str) -> (PathBuf, Vec<&str>) {
     let is_abs = pattern.starts_with('/');
     let mut base = if is_abs {
@@ -111,7 +127,31 @@ fn split_glob_pattern(pattern: &str) -> (PathBuf, Vec<&str>) {
     for part in &parts[..first_meta] {
         base.push(part);
     }
-    (base, parts[first_meta..].to_vec())
+    let mut segments = Vec::with_capacity(parts.len() - first_meta);
+    for &part in &parts[first_meta..] {
+        if part == "**" && segments.last() == Some(&"**") {
+            continue;
+        }
+        segments.push(part);
+    }
+    (base, segments)
+}
+
+/// Returns `true` when `path` is a non-symlink regular file modified within [`MAX_SESSION_AGE_SECS`].
+fn is_recent_regular_file(path: &Path, now: SystemTime) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    now.duration_since(modified)
+        .unwrap_or(Duration::ZERO)
+        .as_secs()
+        <= MAX_SESSION_AGE_SECS
 }
 
 /// Returns `true` when `segment` contains glob metacharacters (`*`, `?`, `[`).
@@ -119,24 +159,35 @@ fn has_glob_meta(segment: &str) -> bool {
     segment.contains('*') || segment.contains('?') || segment.contains('[')
 }
 
-/// Recursively walks `dir` matching `segments`, skipping symlinked directories to avoid loops.
-fn walk_glob(dir: &Path, segments: &[&str], limit: usize, out: &mut Vec<PathBuf>) {
-    if out.len() >= limit {
+/// Recursively walks `dir` matching `segments`, refusing symlinked directories and bounding depth/dirs.
+fn walk_glob(
+    dir: &Path,
+    segments: &[&str],
+    limit: usize,
+    now: SystemTime,
+    depth: usize,
+    dirs_visited: &mut usize,
+    out: &mut Vec<PathBuf>,
+) {
+    if out.len() >= limit || depth > MAX_GLOB_DEPTH || *dirs_visited >= MAX_GLOB_DIRS {
         return;
     }
     let Some((&first, rest)) = segments.split_first() else {
-        out.push(dir.to_path_buf());
+        if is_recent_regular_file(dir, now) {
+            out.push(dir.to_path_buf());
+        }
         return;
     };
 
     if first == "**" {
         // `**` matches zero segments (stay in `dir`) plus one or more non-hidden subdirectories.
-        walk_glob(dir, rest, limit, out);
+        walk_glob(dir, rest, limit, now, depth, dirs_visited, out);
+        *dirs_visited += 1;
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
-            if out.len() >= limit {
+            if out.len() >= limit || *dirs_visited >= MAX_GLOB_DIRS {
                 return;
             }
             let name = entry.file_name();
@@ -148,7 +199,15 @@ fn walk_glob(dir: &Path, segments: &[&str], limit: usize, out: &mut Vec<PathBuf>
                 continue;
             };
             if ft.is_dir() && !ft.is_symlink() {
-                walk_glob(&entry.path(), segments, limit, out);
+                walk_glob(
+                    &entry.path(),
+                    segments,
+                    limit,
+                    now,
+                    depth + 1,
+                    dirs_visited,
+                    out,
+                );
             }
         }
         return;
@@ -157,21 +216,25 @@ fn walk_glob(dir: &Path, segments: &[&str], limit: usize, out: &mut Vec<PathBuf>
     if !has_glob_meta(first) {
         let next = dir.join(first);
         if rest.is_empty() {
-            if fs::symlink_metadata(&next).is_ok() {
+            if is_recent_regular_file(&next, now) {
                 out.push(next);
             }
-        } else if next.is_dir() {
-            walk_glob(&next, rest, limit, out);
+        } else if fs::symlink_metadata(&next)
+            .is_ok_and(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
+        {
+            *dirs_visited += 1;
+            walk_glob(&next, rest, limit, now, depth + 1, dirs_visited, out);
         }
         return;
     }
 
+    *dirs_visited += 1;
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     let match_dot = first.starts_with('.');
     for entry in entries.flatten() {
-        if out.len() >= limit {
+        if out.len() >= limit || *dirs_visited >= MAX_GLOB_DIRS {
             return;
         }
         let name = entry.file_name();
@@ -184,12 +247,14 @@ fn walk_glob(dir: &Path, segments: &[&str], limit: usize, out: &mut Vec<PathBuf>
         }
         let path = entry.path();
         if rest.is_empty() {
-            out.push(path);
+            if is_recent_regular_file(&path, now) {
+                out.push(path);
+            }
         } else if entry
             .file_type()
             .is_ok_and(|ft| ft.is_dir() && !ft.is_symlink())
         {
-            walk_glob(&path, rest, limit, out);
+            walk_glob(&path, rest, limit, now, depth + 1, dirs_visited, out);
         }
     }
 }
@@ -302,6 +367,18 @@ fn open_regular_nofollow(path: &Path) -> Option<(File, fs::Metadata)> {
         use std::os::unix::fs::OpenOptionsExt;
         // O_NOFOLLOW = 0x0100 on macOS; prevents TOCTOU symlink replacement on open().
         opts.custom_flags(0x0100);
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW = 0x20000 on Linux x86_64; prevents TOCTOU symlink replacement on open().
+        opts.custom_flags(0x20000);
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW = 0x10000 on Linux aarch64; prevents TOCTOU symlink replacement on open().
+        opts.custom_flags(0x10000);
     }
     let file = opts.open(path).ok()?;
     let opened = file.metadata().ok()?;
@@ -429,6 +506,7 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
 }
 
 /// Outcome of reading a single bounded line from a buffered stream.
+#[derive(Debug, PartialEq, Eq)]
 enum LineRead {
     Line,
     Oversized,
@@ -492,7 +570,7 @@ fn collapse_ws(s: &str) -> String {
 
 /// Minimal depth-bounded JSON AST for transcript parsing without external dependencies.
 #[derive(Debug, PartialEq)]
-enum JsonValue {
+pub(crate) enum JsonValue {
     Null,
     Bool(bool),
     Int(i64),
@@ -503,7 +581,7 @@ enum JsonValue {
 }
 
 /// Looks up a field value in a parsed JSON object (last matching key wins, matching RFC 8259 / Python `json`).
-fn obj_get<'a>(obj: &'a [(String, JsonValue)], key: &str) -> Option<&'a JsonValue> {
+pub(crate) fn obj_get<'a>(obj: &'a [(String, JsonValue)], key: &str) -> Option<&'a JsonValue> {
     obj.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
@@ -527,7 +605,7 @@ fn nonneg_int(val: Option<&JsonValue>) -> u64 {
 }
 
 /// Parses one JSON value from `input`, enforcing `MAX_JSON_DEPTH` and rejecting trailing garbage.
-fn parse_json(input: &str) -> Option<JsonValue> {
+pub(crate) fn parse_json(input: &str) -> Option<JsonValue> {
     let bytes = input.as_bytes();
     let mut i = 0;
     let val = parse_json_value(bytes, &mut i, 0)?;
@@ -710,6 +788,7 @@ fn parse_json_string(bytes: &[u8], i: &mut usize) -> Option<String> {
                     let code = parse_hex4(bytes, i)?;
                     if (0xD800..=0xDBFF).contains(&code) {
                         if bytes.get(*i..*i + 2) == Some(b"\\u") {
+                            let saved = *i;
                             *i += 2;
                             let low = parse_hex4(bytes, i)?;
                             if (0xDC00..=0xDFFF).contains(&low) {
@@ -718,6 +797,9 @@ fn parse_json_string(bytes: &[u8], i: &mut usize) -> Option<String> {
                                         | (u32::from(low) - 0xDC00));
                                 out.push(char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER));
                             } else {
+                                // Not a low surrogate: emit replacement for the unpaired high surrogate
+                                // and rewind so the following `\uXXXX` is decoded on the next iteration.
+                                *i = saved;
                                 out.push(char::REPLACEMENT_CHARACTER);
                             }
                         } else {
@@ -744,6 +826,9 @@ fn parse_json_string(bytes: &[u8], i: &mut usize) -> Option<String> {
 
 fn parse_hex4(bytes: &[u8], i: &mut usize) -> Option<u16> {
     let hex = bytes.get(*i..*i + 4)?;
+    if !hex.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
     let s = std::str::from_utf8(hex).ok()?;
     let val = u16::from_str_radix(s, 16).ok()?;
     *i += 4;
@@ -877,5 +962,47 @@ mod tests {
         assert!(!glob_segment_matches("s-?.jsonl", "s-12.jsonl"));
         assert!(glob_segment_matches("[a-c]*.txt", "beta.txt"));
         assert!(!glob_segment_matches("[!a-c]*.txt", "beta.txt"));
+    }
+
+    #[test]
+    fn handles_oversized_lines_malformed_json_and_escape_edge_cases() -> TestResult {
+        // Bounded line reader: oversized line mid-file and at EOF without trailing newline.
+        let mut reader = BufReader::new(&b"0123456789abcdef\nok\ntoo_long_eof"[..]);
+        let mut buf = Vec::new();
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Oversized);
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Line);
+        assert_eq!(buf, b"ok");
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Oversized);
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Eof);
+
+        // Syntactically malformed JSON and invalid `+` in `\u` escape.
+        assert!(parse_json("{truncated").is_none());
+        assert!(parse_json(r#""\u+041""#).is_none());
+
+        // Unpaired high surrogate followed by non-low `\u0041` preserves `'A'`.
+        let parsed = parse_json(r#""\uD83D\u0041""#);
+        assert!(matches!(parsed, Some(JsonValue::String(ref s)) if s == "\u{FFFD}A"));
+
+        // Consecutive `**` collapse.
+        let (_, segs) = split_glob_pattern("/a/**/**/**/*.jsonl");
+        assert_eq!(segs, vec!["**", "*.jsonl"]);
+
+        // Literal directory symlink segment is refused.
+        #[cfg(unix)]
+        {
+            let root = TempDir::new("lit-sym")?;
+            let real_dir = root.path().join("real");
+            fs::create_dir(&real_dir)?;
+            fs::write(
+                real_dir.join("s.jsonl"),
+                r#"{"type":"user","cwd":"/work","message":{"content":"secret"}}"#,
+            )?;
+            let link_dir = root.path().join("link");
+            std::os::unix::fs::symlink(&real_dir, &link_dir)?;
+            let pattern = root.path().join("link/*.jsonl");
+            let found = scan_sessions_at(&pattern.to_string_lossy(), root.path(), SystemTime::now());
+            assert!(found.is_empty());
+        }
+        Ok(())
     }
 }

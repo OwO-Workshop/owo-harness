@@ -10,8 +10,10 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::SiliconMetrics;
 
 /// `QOS_CLASS_UTILITY` from `<sys/qos.h>` (schedules background telemetry on Apple Silicon E-cores).
 const QOS_CLASS_UTILITY: u32 = 0x11;
@@ -37,10 +39,14 @@ const PROC_PIDTASKINFO: c_int = 4;
 /// `RTLD_LAZY | RTLD_LOCAL` from `<dlfcn.h>`.
 const RTLD_LAZY_LOCAL: c_int = 0x1 | 0x4;
 
-/// `DISPATCH_TIME_FOREVER` / timeout helper (2 seconds in nanoseconds).
-const NSTAT_TIMEOUT_NS: i64 = 2_000_000_000;
+/// Timeout for waiting on `NetworkStatistics.framework` query completion.
+const NSTAT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Apple C-Block flag indicating the descriptor contains `copy` and `dispose` helpers.
+const BLOCK_HAS_COPY_DISPOSE: c_int = 1 << 25;
 
 type CFTypeRef = *const c_void;
+type CFTypeID = usize;
 type CFAllocatorRef = *const c_void;
 type CFStringRef = *const c_void;
 type CFDictionaryRef = *const c_void;
@@ -49,12 +55,15 @@ type CFArrayRef = *const c_void;
 type CFNumberRef = *const c_void;
 type IOReportSubscriptionRef = *mut c_void;
 type DispatchQueue = *mut c_void;
-type DispatchSemaphore = *mut c_void;
 type NStatManagerRef = *mut c_void;
 type NStatSourceRef = *mut c_void;
 
+// SAFETY: Standard macOS CoreFoundation.framework C ABI signatures from Apple SDK headers.
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
+    fn CFGetTypeID(cf: CFTypeRef) -> CFTypeID;
+    fn CFArrayGetTypeID() -> CFTypeID;
+    fn CFNumberGetTypeID() -> CFTypeID;
     fn CFStringCreateWithCString(
         alloc: CFAllocatorRef,
         c_str: *const c_char,
@@ -82,6 +91,7 @@ unsafe extern "C" {
     fn CFRelease(cf: CFTypeRef);
 }
 
+// SAFETY: Standard macOS IOKit.framework C ABI signatures from `<IOKit/pwr_mgt/IOPMLib.h>`.
 #[link(name = "IOKit", kind = "framework")]
 unsafe extern "C" {
     fn IOPMAssertionCreateWithDescription(
@@ -97,6 +107,7 @@ unsafe extern "C" {
     fn IOPMAssertionRelease(assertion_id: u32) -> i32;
 }
 
+// SAFETY: macOS system `libIOReport` C ABI signatures (stable across Apple Silicon macOS).
 #[link(name = "IOReport")]
 unsafe extern "C" {
     fn IOReportCopyChannelsInGroup(
@@ -137,6 +148,7 @@ unsafe extern "C" {
     fn IOReportStateGetResidency(sample: CFDictionaryRef, idx: i32) -> i64;
 }
 
+// SAFETY: Standard macOS libSystem (pthread/Mach/libproc/dlfcn/libdispatch/libBlocksRuntime) C ABI.
 unsafe extern "C" {
     fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: c_int) -> c_int;
     fn mach_host_self() -> u32;
@@ -158,15 +170,6 @@ unsafe extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> DispatchQueue;
     fn dispatch_release(object: *mut c_void);
-    fn dispatch_sync_f(
-        queue: DispatchQueue,
-        context: *mut c_void,
-        work: extern "C" fn(*mut c_void),
-    );
-    fn dispatch_semaphore_create(value: isize) -> DispatchSemaphore;
-    fn dispatch_semaphore_signal(dsema: DispatchSemaphore) -> isize;
-    fn dispatch_semaphore_wait(dsema: DispatchSemaphore, timeout: u64) -> isize;
-    fn dispatch_time(when: u64, delta: i64) -> u64;
     static _NSConcreteStackBlock: *const c_void;
 }
 
@@ -224,32 +227,17 @@ struct ProcTaskInfoRaw {
     pti_priority: i32,
 }
 
-/// Apple Silicon telemetry snapshot sampled from `IOReport` and Mach `host_statistics64`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct SiliconMetrics {
-    /// Efficiency cluster active residency percentage (`0.0..=100.0`).
-    pub(crate) e_cluster_pct: Option<f32>,
-    /// Performance cluster active residency percentage (`0.0..=100.0`).
-    pub(crate) p_cluster_pct: Option<f32>,
-    /// GPU active residency percentage (`0.0..=100.0`).
-    pub(crate) gpu_pct: Option<f32>,
-    /// CPU package power draw in Watts.
-    pub(crate) cpu_watts: Option<f32>,
-    /// GPU power draw in Watts.
-    pub(crate) gpu_watts: Option<f32>,
-    /// Apple Neural Engine power draw in Watts.
-    pub(crate) ane_watts: Option<f32>,
-    /// Compressed memory footprint in bytes from Mach `host_statistics64`.
-    pub(crate) compressed_mem_bytes: Option<u64>,
-}
-
 /// Native Mach VM memory breakdown from `host_statistics64`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MachVmStats {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) page_size: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) active_bytes: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) wired_bytes: u64,
     pub(crate) compressed_bytes: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) free_bytes: u64,
 }
 
@@ -257,9 +245,7 @@ pub(crate) struct MachVmStats {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MachProcTaskInfo {
     pub(crate) resident_bytes: u64,
-    pub(crate) virtual_bytes: u64,
-    pub(crate) total_user_ns: u64,
-    pub(crate) total_system_ns: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) thread_count: i32,
 }
 
@@ -363,13 +349,20 @@ pub(crate) fn set_thread_qos_utility() -> bool {
 
 /// Queries native Mach VM statistics via `host_statistics64(HOST_VM_INFO64)`.
 pub(crate) fn mach_vm_stats() -> Option<MachVmStats> {
-    // SAFETY: `mach_host_self` takes no arguments and returns the host name port.
-    let host = unsafe { mach_host_self() };
-    let mut page_size: usize = 0;
-    // SAFETY: `page_size` is valid writable stack storage; `host` is the Mach host port.
-    if unsafe { host_page_size(host, &mut page_size) } != KERN_SUCCESS || page_size == 0 {
-        return None;
-    }
+    // Cache the Mach host port and page size once to avoid leaking send-right references on every poll.
+    static HOST_INFO: OnceLock<Option<(u32, u64)>> = OnceLock::new();
+    let (host, ps) = *HOST_INFO
+        .get_or_init(|| {
+            // SAFETY: `mach_host_self` takes no arguments and returns a valid host name port.
+            let host = unsafe { mach_host_self() };
+            let mut page_size: usize = 0;
+            // SAFETY: `page_size` is valid writable stack storage; `host` is the Mach host port.
+            if unsafe { host_page_size(host, &mut page_size) } != KERN_SUCCESS || page_size == 0 {
+                return None;
+            }
+            Some((host, page_size as u64))
+        })
+        .as_ref()?;
     let mut stats = VmStatistics64::default();
     let mut count = (std::mem::size_of::<VmStatistics64>() / std::mem::size_of::<u32>()) as u32;
     // SAFETY: `stats` is `#[repr(C)]` matching `vm_statistics64` rev1; `count` is set to the
@@ -385,7 +378,6 @@ pub(crate) fn mach_vm_stats() -> Option<MachVmStats> {
     if rc != KERN_SUCCESS {
         return None;
     }
-    let ps = page_size as u64;
     Some(MachVmStats {
         page_size: ps,
         active_bytes: u64::from(stats.active_count).saturating_mul(ps),
@@ -396,7 +388,6 @@ pub(crate) fn mach_vm_stats() -> Option<MachVmStats> {
 }
 
 /// Queries native Mach task info for `pid` via `proc_pidinfo(PROC_PIDTASKINFO)`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn mach_proc_task_info(pid: u32) -> Option<MachProcTaskInfo> {
     let pid_i32 = c_int::try_from(pid).ok()?;
     let mut info = ProcTaskInfoRaw::default();
@@ -417,19 +408,17 @@ pub(crate) fn mach_proc_task_info(pid: u32) -> Option<MachProcTaskInfo> {
     }
     Some(MachProcTaskInfo {
         resident_bytes: info.pti_resident_size,
-        virtual_bytes: info.pti_virtual_size,
-        total_user_ns: info.pti_total_user,
-        total_system_ns: info.pti_total_system,
         thread_count: info.pti_threadnum,
     })
 }
 
 /// Stateful `IOReport` sampler for Apple Silicon P/E-cluster residency, GPU residency, and watts.
 pub(crate) struct IoReportSampler {
-    sub: IOReportSubscriptionRef,
-    subbed: CFMutableDictionaryRef,
-    channels_key: OwnedCf,
+    // Field drop order matters: `prev_sample` is dropped before `sub` and `subbed`.
     prev_sample: Option<(OwnedCf, Instant)>,
+    channels_key: OwnedCf,
+    sub: OwnedCf,
+    subbed: OwnedCf,
 }
 
 // SAFETY: `IoReportSampler` is moved once into the dedicated background sampling thread and never
@@ -476,23 +465,23 @@ impl IoReportSampler {
             }
         }
 
-        let mut subbed: CFMutableDictionaryRef = ptr::null_mut();
-        // SAFETY: `merged_raw` is a valid mutable channel dictionary; `subbed` receives an owned
-        // mutable dictionary on success when both `sub` and `subbed` are non-null.
-        let sub = unsafe { IOReportCreateSubscription(ptr::null_mut(), merged_raw, &mut subbed, 0, ptr::null()) };
-        if sub.is_null() || subbed.is_null() {
-            if !subbed.is_null() {
-                // SAFETY: `subbed` is non-null and owned.
-                unsafe { CFRelease(subbed.cast_const()) };
-            }
+        let mut subbed_raw: CFMutableDictionaryRef = ptr::null_mut();
+        // SAFETY: `merged_raw` is a valid mutable channel dictionary; `subbed_raw` receives an owned
+        // mutable dictionary on success when both `sub_raw` and `subbed_raw` are non-null.
+        let sub_raw = unsafe {
+            IOReportCreateSubscription(ptr::null_mut(), merged_raw, &mut subbed_raw, 0, ptr::null())
+        };
+        let sub = (!sub_raw.is_null()).then_some(OwnedCf(sub_raw.cast_const()));
+        let subbed = (!subbed_raw.is_null()).then_some(OwnedCf(subbed_raw.cast_const()));
+        let (Some(sub), Some(subbed)) = (sub, subbed) else {
             return None;
-        }
+        };
 
         Some(Self {
+            prev_sample: None,
+            channels_key,
             sub,
             subbed,
-            channels_key,
-            prev_sample: None,
         })
     }
 
@@ -500,7 +489,13 @@ impl IoReportSampler {
     pub(crate) fn sample(&mut self) -> Option<SiliconMetrics> {
         // SAFETY: `self.sub` and `self.subbed` are valid non-null subscription handles kept alive
         // for the lifetime of `self`. Returned `CFDictionaryRef` follows the Create rule.
-        let curr_raw = unsafe { IOReportCreateSamples(self.sub, self.subbed, ptr::null()) };
+        let curr_raw = unsafe {
+            IOReportCreateSamples(
+                self.sub.0.cast_mut(),
+                self.subbed.0.cast_mut(),
+                ptr::null(),
+            )
+        };
         if curr_raw.is_null() {
             return None;
         }
@@ -526,7 +521,11 @@ impl IoReportSampler {
         if arr.is_null() {
             return None;
         }
-        // SAFETY: `IOReportChannels` in a delta sample dictionary is a `CFArrayRef` of channel dicts.
+        // SAFETY: `arr` is non-null; verify its CFTypeID is `CFArray` before calling `CFArrayGetCount`.
+        if unsafe { CFGetTypeID(arr) != CFArrayGetTypeID() } {
+            return None;
+        }
+        // SAFETY: `arr` was just verified to be a `CFArrayRef`.
         let count = unsafe { CFArrayGetCount(arr) };
         if count <= 0 {
             return None;
@@ -577,18 +576,6 @@ impl IoReportSampler {
         }
 
         Some(acc.finish(mach_vm_stats().map(|vm| vm.compressed_bytes)))
-    }
-}
-
-impl Drop for IoReportSampler {
-    fn drop(&mut self) {
-        self.prev_sample = None;
-        if !self.subbed.is_null() {
-            // SAFETY: `self.subbed` was created by `IOReportCreateSubscription` and is released once.
-            unsafe {
-                CFRelease(self.subbed.cast_const());
-            }
-        }
     }
 }
 
@@ -678,34 +665,61 @@ impl IoReportAccumulator {
     }
 }
 
-/// Standard Apple C-Block descriptor (`Block_descriptor_1` ABI).
+/// Apple C-Block descriptor with `BLOCK_HAS_COPY_DISPOSE` (`Block_descriptor_2` ABI).
 #[repr(C)]
-struct BlockDescriptor {
+struct BlockDescriptorArc {
     reserved: usize,
     size: usize,
+    copy: extern "C" fn(*mut c_void, *const c_void),
+    dispose: extern "C" fn(*mut c_void),
 }
 
-/// Standard Apple C-Block literal capturing one opaque context pointer.
+/// Apple C-Block literal retaining an `Arc<NStatCollectCtx>` across `Block_copy` / `Block_release`.
 #[repr(C)]
-struct BlockLiteral1 {
+struct BlockLiteralArc {
     isa: *const c_void,
     flags: c_int,
     reserved: c_int,
     invoke: *const c_void,
-    descriptor: *const BlockDescriptor,
-    ctx: *const c_void,
+    descriptor: *const BlockDescriptorArc,
+    ctx: *const NStatCollectCtx,
 }
 
-static BLOCK_DESCRIPTOR_1: BlockDescriptor = BlockDescriptor {
+extern "C" fn block_copy_arc(dst: *mut c_void, src: *const c_void) {
+    // SAFETY: `dst` and `src` are valid `BlockLiteralArc` pointers passed by libBlocksRuntime
+    // during `Block_copy`; `src.ctx` is a live `Arc<NStatCollectCtx>` pointer.
+    unsafe {
+        let ptr = (*src.cast::<BlockLiteralArc>()).ctx;
+        if !ptr.is_null() {
+            Arc::increment_strong_count(ptr);
+            (*dst.cast::<BlockLiteralArc>()).ctx = ptr;
+        }
+    }
+}
+
+extern "C" fn block_dispose_arc(src: *mut c_void) {
+    // SAFETY: `src` is a heap-copied `BlockLiteralArc` being destroyed by libBlocksRuntime;
+    // `block_copy_arc` incremented the strong count once when this heap copy was created.
+    unsafe {
+        let ptr = (*src.cast::<BlockLiteralArc>()).ctx;
+        if !ptr.is_null() {
+            Arc::decrement_strong_count(ptr);
+        }
+    }
+}
+
+static BLOCK_DESCRIPTOR_ARC: BlockDescriptorArc = BlockDescriptorArc {
     reserved: 0,
-    size: std::mem::size_of::<BlockLiteral1>(),
+    size: std::mem::size_of::<BlockLiteralArc>(),
+    copy: block_copy_arc,
+    dispose: block_dispose_arc,
 };
 
 type NStatCreateFn = unsafe extern "C" fn(CFAllocatorRef, DispatchQueue, *const c_void) -> NStatManagerRef;
 type NStatAddAllFn = unsafe extern "C" fn(NStatManagerRef, u64, u64) -> c_int;
 type NStatQueryAllFn = unsafe extern "C" fn(NStatManagerRef, *const c_void);
 type NStatDestroyFn = unsafe extern "C" fn(NStatManagerRef);
-type NStatCopyDictFn = unsafe extern "C" fn(NStatSourceRef) -> CFDictionaryRef;
+type NStatSetDescBlockFn = unsafe extern "C" fn(NStatSourceRef, *const c_void);
 
 struct NStatApi {
     create: NStatCreateFn,
@@ -713,8 +727,7 @@ struct NStatApi {
     add_udp: NStatAddAllFn,
     query_all: NStatQueryAllFn,
     destroy: NStatDestroyFn,
-    copy_counts: NStatCopyDictFn,
-    copy_props: NStatCopyDictFn,
+    set_desc_block: NStatSetDescBlockFn,
     key_pid: CFStringRef,
     key_rx: CFStringRef,
     key_tx: CFStringRef,
@@ -728,7 +741,7 @@ unsafe impl Sync for NStatApi {}
 
 impl NStatApi {
     fn load() -> Option<&'static Self> {
-        static API: std::sync::OnceLock<Option<NStatApi>> = std::sync::OnceLock::new();
+        static API: OnceLock<Option<NStatApi>> = OnceLock::new();
         API.get_or_init(|| {
             let path = c"/System/Library/PrivateFrameworks/NetworkStatistics.framework/NetworkStatistics";
             // SAFETY: `path` is a valid NUL-terminated C string; `RTLD_LAZY_LOCAL` loads symbols
@@ -746,10 +759,9 @@ impl NStatApi {
             let create_p = sym(c"NStatManagerCreate")?;
             let add_tcp_p = sym(c"NStatManagerAddAllTCPWithFilter")?;
             let add_udp_p = sym(c"NStatManagerAddAllUDPWithFilter")?;
-            let query_all_p = sym(c"NStatManagerQueryAllSources")?;
+            let query_all_p = sym(c"NStatManagerQueryAllSourcesDescriptions")?;
             let destroy_p = sym(c"NStatManagerDestroy")?;
-            let copy_counts_p = sym(c"NStatSourceCopyCounts")?;
-            let copy_props_p = sym(c"NStatSourceCopyProperties")?;
+            let set_desc_block_p = sym(c"NStatSourceSetDescriptionBlock")?;
             let key_pid_p = sym(c"kNStatSrcKeyPID")?;
             let key_rx_p = sym(c"kNStatSrcKeyRxBytes")?;
             let key_tx_p = sym(c"kNStatSrcKeyTxBytes")?;
@@ -769,8 +781,9 @@ impl NStatApi {
                     add_udp: std::mem::transmute::<*mut c_void, NStatAddAllFn>(add_udp_p),
                     query_all: std::mem::transmute::<*mut c_void, NStatQueryAllFn>(query_all_p),
                     destroy: std::mem::transmute::<*mut c_void, NStatDestroyFn>(destroy_p),
-                    copy_counts: std::mem::transmute::<*mut c_void, NStatCopyDictFn>(copy_counts_p),
-                    copy_props: std::mem::transmute::<*mut c_void, NStatCopyDictFn>(copy_props_p),
+                    set_desc_block: std::mem::transmute::<*mut c_void, NStatSetDescBlockFn>(
+                        set_desc_block_p,
+                    ),
                     key_pid,
                     key_rx,
                     key_tx,
@@ -784,49 +797,47 @@ impl NStatApi {
 struct NStatCollectCtx {
     api: &'static NStatApi,
     totals: Mutex<HashMap<u32, (u64, u64)>>,
+    done: (Mutex<bool>, Condvar),
 }
 
-extern "C" fn nstat_source_added_invoke(block: *const BlockLiteral1, src: NStatSourceRef, _arg: *mut c_void) {
-    if block.is_null() || src.is_null() {
+fn make_arc_block(invoke: *const c_void, ctx: *const NStatCollectCtx) -> BlockLiteralArc {
+    BlockLiteralArc {
+        isa: ptr::addr_of!(_NSConcreteStackBlock).cast::<c_void>(),
+        flags: BLOCK_HAS_COPY_DISPOSE,
+        reserved: 0,
+        invoke,
+        descriptor: ptr::addr_of!(BLOCK_DESCRIPTOR_ARC),
+        ctx,
+    }
+}
+
+extern "C" fn nstat_source_desc_invoke(block: *const BlockLiteralArc, desc: CFDictionaryRef) {
+    if block.is_null() || desc.is_null() {
         return;
     }
-    // SAFETY: `block` is a valid `BlockLiteral1` whose `ctx` points to a live `NStatCollectCtx`
-    // pinned on the stack of `native_net_sample` until the serial dispatch queue is drained.
+    // SAFETY: `block` is a heap-copied `BlockLiteralArc` holding a strong `Arc<NStatCollectCtx>`
+    // count via `block_copy_arc` until `block_dispose_arc` runs.
     let ctx = unsafe {
-        let b = &*block;
-        if b.ctx.is_null() {
+        let ptr = (*block).ctx;
+        if ptr.is_null() {
             return;
         }
-        &*b.ctx.cast::<NStatCollectCtx>()
+        &*ptr
     };
     let api = ctx.api;
-
-    // SAFETY: `src` is a valid `NStatSourceRef` passed by `NetworkStatistics`; both copy calls
-    // return owned `CFDictionaryRef`s (or null) following the Copy rule.
-    let props_raw = unsafe { (api.copy_props)(src) };
-    let props = (!props_raw.is_null()).then_some(OwnedCf(props_raw));
-    // SAFETY: Same contract as `props_raw`.
-    let counts_raw = unsafe { (api.copy_counts)(src) };
-    let counts = (!counts_raw.is_null()).then_some(OwnedCf(counts_raw));
-
-    let pid_i64 = props
-        .as_ref()
-        .and_then(|d| cf_dict_i64(d.0, api.key_pid))
-        .unwrap_or(0);
+    let Some(pid_i64) = cf_dict_i64(desc, api.key_pid) else {
+        return;
+    };
     let Ok(pid) = u32::try_from(pid_i64) else {
         return;
     };
     if pid == 0 {
         return;
     }
-    let rx = counts
-        .as_ref()
-        .and_then(|d| cf_dict_i64(d.0, api.key_rx))
+    let rx = cf_dict_i64(desc, api.key_rx)
         .and_then(|v| u64::try_from(v).ok())
         .unwrap_or(0);
-    let tx = counts
-        .as_ref()
-        .and_then(|d| cf_dict_i64(d.0, api.key_tx))
+    let tx = cf_dict_i64(desc, api.key_tx)
         .and_then(|v| u64::try_from(v).ok())
         .unwrap_or(0);
 
@@ -839,21 +850,51 @@ extern "C" fn nstat_source_added_invoke(block: *const BlockLiteral1, src: NStatS
     entry.1 = entry.1.saturating_add(tx);
 }
 
-extern "C" fn nstat_query_done_invoke(block: *const BlockLiteral1) {
-    if block.is_null() {
+extern "C" fn nstat_source_added_invoke(
+    block: *const BlockLiteralArc,
+    src: NStatSourceRef,
+    _arg: *mut c_void,
+) {
+    if block.is_null() || src.is_null() {
         return;
     }
-    // SAFETY: `block` is a valid `BlockLiteral1` whose `ctx` is a valid `DispatchSemaphore` kept
-    // alive until after `dispatch_sync_f` drains the serial queue.
-    unsafe {
-        let sem = (*block).ctx as DispatchSemaphore;
-        if !sem.is_null() {
-            dispatch_semaphore_signal(sem);
+    // SAFETY: `block` is a heap-copied `BlockLiteralArc` holding a strong `Arc<NStatCollectCtx>`
+    // count; `ctx_ptr` remains valid for the duration of this callback so `NStatSourceSetDescriptionBlock`
+    // can `Block_copy` `desc_block` and retain its own strong count.
+    let (ctx_ptr, api) = unsafe {
+        let ptr = (*block).ctx;
+        if ptr.is_null() {
+            return;
         }
+        (ptr, (*ptr).api)
+    };
+    let desc_block = make_arc_block(nstat_source_desc_invoke as *const c_void, ctx_ptr);
+    // SAFETY: `src` is a valid `NStatSourceRef` and `desc_block` conforms to `Block_descriptor_2`.
+    unsafe {
+        (api.set_desc_block)(src, ptr::addr_of!(desc_block).cast::<c_void>());
     }
 }
 
-extern "C" fn dispatch_noop(_ctx: *mut c_void) {}
+extern "C" fn nstat_query_done_invoke(block: *const BlockLiteralArc) {
+    if block.is_null() {
+        return;
+    }
+    // SAFETY: `block` is a heap-copied `BlockLiteralArc` holding a strong `Arc<NStatCollectCtx>`.
+    let ctx = unsafe {
+        let ptr = (*block).ctx;
+        if ptr.is_null() {
+            return;
+        }
+        &*ptr
+    };
+    let mut done = ctx
+        .done
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *done = true;
+    ctx.done.1.notify_all();
+}
 
 /// Extracts a signed 64-bit integer from a `CFDictionaryRef` by `CFStringRef` key.
 fn cf_dict_i64(dict: CFDictionaryRef, key: CFStringRef) -> Option<i64> {
@@ -865,8 +906,12 @@ fn cf_dict_i64(dict: CFDictionaryRef, key: CFStringRef) -> Option<i64> {
     if val.is_null() {
         return None;
     }
+    // SAFETY: `val` is non-null; verify its CFTypeID is `CFNumber` before calling `CFNumberGetValue`.
+    if unsafe { CFGetTypeID(val) != CFNumberGetTypeID() } {
+        return None;
+    }
     let mut out: i64 = 0;
-    // SAFETY: `val` is a `CFNumberRef` from `NetworkStatistics` and `out` is valid stack storage.
+    // SAFETY: `val` was verified to be a `CFNumberRef` and `out` is valid stack storage.
     let ok = unsafe {
         CFNumberGetValue(
             val,
@@ -888,32 +933,17 @@ pub(crate) fn native_net_sample() -> HashMap<u32, (u64, u64)> {
     if queue.is_null() {
         return HashMap::new();
     }
-    // SAFETY: Initial semaphore count 0 is valid.
-    let sem = unsafe { dispatch_semaphore_create(0) };
-    if sem.is_null() {
-        // SAFETY: `queue` is a valid owned dispatch queue.
-        unsafe { dispatch_release(queue) };
-        return HashMap::new();
-    }
 
-    let collect_ctx = NStatCollectCtx {
+    let collect_ctx = Arc::new(NStatCollectCtx {
         api,
         totals: Mutex::new(HashMap::new()),
-    };
-
-    let stack_block_isa = ptr::addr_of!(_NSConcreteStackBlock).cast::<c_void>();
-    let source_block = BlockLiteral1 {
-        isa: stack_block_isa,
-        flags: 0,
-        reserved: 0,
-        invoke: nstat_source_added_invoke as *const c_void,
-        descriptor: ptr::addr_of!(BLOCK_DESCRIPTOR_1),
-        ctx: ptr::addr_of!(collect_ctx).cast::<c_void>(),
-    };
+        done: (Mutex::new(false), Condvar::new()),
+    });
+    let ctx_ptr = Arc::as_ptr(&collect_ctx);
+    let source_block = make_arc_block(nstat_source_added_invoke as *const c_void, ctx_ptr);
 
     // SAFETY: `queue` is a valid serial dispatch queue and `source_block` conforms to the Apple
-    // Block ABI; `NStatManagerCreate` copies the block if retained and is destroyed before
-    // `collect_ctx` leaves scope.
+    // `Block_descriptor_2` ABI; `Block_copy` retains `Arc<NStatCollectCtx>` via `block_copy_arc`.
     let mgr = unsafe {
         (api.create)(
             ptr::null(),
@@ -927,36 +957,36 @@ pub(crate) fn native_net_sample() -> HashMap<u32, (u64, u64)> {
             let _ = (api.add_tcp)(mgr, 0, 0);
             let _ = (api.add_udp)(mgr, 0, 0);
         }
-        let done_block = BlockLiteral1 {
-            isa: stack_block_isa,
-            flags: 0,
-            reserved: 0,
-            invoke: nstat_query_done_invoke as *const c_void,
-            descriptor: ptr::addr_of!(BLOCK_DESCRIPTOR_1),
-            ctx: sem.cast_const(),
-        };
-        // SAFETY: `mgr` is valid and `done_block` conforms to the Apple Block ABI; `sem` stays
-        // alive until after `NStatManagerDestroy` and `dispatch_sync_f` drain `queue`.
+        let done_block = make_arc_block(nstat_query_done_invoke as *const c_void, ctx_ptr);
+        // SAFETY: `mgr` is valid and `done_block` retains `Arc<NStatCollectCtx>` on `Block_copy`.
         unsafe {
             (api.query_all)(mgr, ptr::addr_of!(done_block).cast::<c_void>());
-            let deadline = dispatch_time(0, NSTAT_TIMEOUT_NS);
-            let _ = dispatch_semaphore_wait(sem, deadline);
+        }
+        let guard = collect_ctx
+            .done
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = collect_ctx
+            .done
+            .1
+            .wait_timeout_while(guard, NSTAT_TIMEOUT, |done| !*done);
+        // SAFETY: `mgr` is a valid `NStatManagerRef`; any late callbacks safely hold their own `Arc`.
+        unsafe {
             (api.destroy)(mgr);
-            // Drain the serial queue so no in-flight callback can touch `collect_ctx` or `sem`.
-            dispatch_sync_f(queue, ptr::null_mut(), dispatch_noop);
         }
     }
 
-    // SAFETY: Both `sem` and `queue` are owned dispatch objects with no pending callbacks.
+    // SAFETY: `queue` is a valid owned dispatch queue created above.
     unsafe {
-        dispatch_release(sem);
         dispatch_release(queue);
     }
 
-    collect_ctx
+    let mut guard = collect_ctx
         .totals
-        .into_inner()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    std::mem::take(&mut *guard)
 }
 
 #[cfg(test)]
@@ -1037,6 +1067,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
             let _ = sampler.sample();
         }
-        let _ = native_net_sample();
+        let net = native_net_sample();
+        // Verify all returned PIDs are non-zero; on live macOS with active sockets, `net` is populated.
+        assert!(net.keys().all(|&pid| pid > 0));
     }
 }
