@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Test (${{ matrix.os }})
@@ -88,7 +91,7 @@ jobs:
         run: cargo test --manifest-path tools/control-panel/Cargo.toml --locked
 
       - name: Control panel Clippy
-        run: cargo clippy --manifest-path tools/control-panel/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path tools/control-panel/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Control panel web bridge tests
         run: node --test tools/control-panel/web/test/bridge.test.mjs
@@ -97,7 +100,7 @@ jobs:
         run: |
           set +e
           # .owo-spec/ is a verbatim mirror of OwO-Workshop/owo-spec verified by check-owo-spec.yml
-          matches=$(git grep -n -I -E '[c]onstdecimals9|[c]onst-decimals-harness|/[V]olumes/[A-Za-z0-9._-]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|/[U]sers/[A-Za-z0-9._-]+|[L]hava|[B]abylon|[c]lockwork' -- ':!*.lock' ':!.owo-spec')
+          matches=$(git grep -n -I -E '[c]onstdecimals9|[c]onst-decimals-harness|/[V]olumes/[A-Za-z0-9._-]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|/[U]sers/[A-Za-z0-9._-]+|[L]hava|[B]abylon|[c]lockwork|[B]EGIN .* PRIVATE KEY|[g]hp_|[g]ho_|[s]k-ant-|[s]k-proj-' -- ':!*.lock' ':!.owo-spec')
           rc=$?
           set -e
           if [ "$rc" -gt 1 ]; then
@@ -119,3 +122,19 @@ jobs:
               exit 1
             fi
           fi
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Audit OwO Monitor lockfile
+        run: cargo audit --file tools/monitor/Cargo.lock
+
+      - name: Audit Control Panel lockfile
+        run: cargo audit --file tools/control-panel/Cargo.lock
