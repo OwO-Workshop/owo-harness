@@ -46,6 +46,8 @@ run_proof() {
 printf 'Summary from file with <script>alert(1)</script> & quotes.\n' > "$scratch/summary.txt"
 printf '{"api_key":"super-secret-1","authToken":"tok-2","password":"pw-3","Authorization":"Bearer xyz","client_secret":"sec-4","safe":"visible-val"}\n' > "$scratch/sample.json"
 printf '{"access_token":"cmd-tok","ok":true}\n' > "$scratch/cmd-out.json"
+printf '{"secret":"ndjson-sec-1"}\n{"safe":"ndjson-ok"}\n' > "$scratch/ndjson.log"
+printf '{invalid json "secret": "leak"}\n' > "$scratch/bad.json"
 printf 'plain log line with <b>html</b>\n' > "$scratch/notes.txt"
 printf '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><circle cx="10" cy="10" r="8" fill="#4f46e5"/></svg>\n' > "$scratch/diagram.svg"
 # 1x1 transparent PNG
@@ -65,6 +67,7 @@ full_out="$(run_proof \
     --summary "$scratch/summary.txt" \
     --run "echo-xss=printf '<script>alert(1)</script>\n'" \
     --run "json-cmd=cat \"$scratch/cmd-out.json\"" \
+    --run "ndjson-cmd=cat \"$scratch/ndjson.log\"" \
     --expect-fail "fail-closed=exit 7" \
     --attach "payload=$scratch/sample.json" \
     --attach "shot=$scratch/pixel.png" \
@@ -75,6 +78,7 @@ full_out="$(run_proof \
 full_rc=$?
 set -e
 check "full proof run exits 0" [ "$full_rc" -eq 0 ]
+check "--no-open prints output HTML path" [ "$full_out" = "$out_html" ]
 check "--no-open creates output HTML at --out" [ -f "$out_html" ]
 check "--no-open launches nothing" [ ! -s "$opened_record" ]
 check "title is html-escaped" file_contains "$out_html" "Proof &lt;Check&gt; #80"
@@ -93,6 +97,8 @@ check "JSON attachment redacts secret suffix keys" file_lacks "$out_html" "sec-4
 check "JSON attachment preserves non-secret values" file_contains "$out_html" "visible-val"
 check "JSON attachment inserts REDACTED marker" file_contains "$out_html" "[REDACTED]"
 check "JSON command output redacts access_token" file_lacks "$out_html" "cmd-tok"
+check "NDJSON command output redacts secret" file_lacks "$out_html" "ndjson-sec-1"
+check "NDJSON command output preserves non-secret" file_contains "$out_html" "ndjson-ok"
 
 # 3. Literal --summary and real artifact.sh handoff with strict_csp = true
 rm -f "$opened_record"
@@ -163,6 +169,7 @@ expect_bad_args "malformed --run empty cmd" --title "Bad" --run "lbl=" --no-open
 expect_bad_args "malformed --expect-fail missing =" --title "Bad" --expect-fail "no-equals" --no-open
 expect_bad_args "malformed --attach missing =" --title "Bad" --attach "no-equals" --no-open
 expect_bad_args "missing --attach file" --title "Bad" --attach "missing=$scratch/does-not-exist.txt" --no-open
+expect_bad_args "malformed .json attachment fails closed" --title "Bad" --attach "broken=$scratch/bad.json" --no-open
 
 # 7. macOS /usr/bin/python3 (3.9+) compatibility check when present
 if [ -x /usr/bin/python3 ]; then

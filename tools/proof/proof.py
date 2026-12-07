@@ -12,17 +12,16 @@ import html
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
 
 DEFAULT_TIMEOUT_SECS = 60
-DEFAULT_OWO_DIR_NAME = ".owo"
-LEGACY_OWO_DIR_NAME = "context"
 
 # shortcut: redacts JSON key values matching secret keywords only, upgrade to line-level regex scrubber if non-JSON transcripts carry secrets
 _SECRET_KEY_RE = re.compile(r"(?:key|token|password|authorization|secret)", re.IGNORECASE)
-_SVG_PROLOG_RE = re.compile(r"^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!DOCTYPE[^>]*>\s*)?", re.IGNORECASE)
+_SVG_SCRIPT_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
 
 _IMAGE_MIME = {
     ".png": "image/png",
@@ -32,25 +31,19 @@ _IMAGE_MIME = {
 }
 
 
-def _strip_trailing_slashes(path):
-    while len(path) > 1 and path.endswith("/"):
-        path = path[:-1]
-    return path
-
-
 def resolve_owo_home():
     """Resolve $OWO_HOME using the 4-step harness contract (explicit > ~/.owo > ~/context > ~/.owo)."""
     explicit = os.environ.get("OWO_HOME")
     if explicit:
-        return _strip_trailing_slashes(explicit)
+        return explicit.rstrip("/") or "/"
     home = os.environ.get("HOME")
     if not home:
         return None
-    home = _strip_trailing_slashes(home)
-    default_dir = os.path.join(home, DEFAULT_OWO_DIR_NAME)
+    home = home.rstrip("/") or "/"
+    default_dir = os.path.join(home, ".owo")
     if os.path.lexists(default_dir):
         return default_dir
-    legacy_dir = os.path.join(home, LEGACY_OWO_DIR_NAME)
+    legacy_dir = os.path.join(home, "context")
     if os.path.lexists(legacy_dir):
         return legacy_dir
     return default_dir
@@ -60,9 +53,9 @@ def safe_name(title):
     """Mirror artifact.sh safe_name: lowercase [a-z0-9-], max 40 chars, avoiding 'latest'."""
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower())[:40].strip("-")
     if not slug:
-        return "proof"
+        return "artifact"
     if slug == "latest":
-        return "latest-proof"
+        return "latest-artifact"
     return slug
 
 
@@ -92,15 +85,32 @@ def scrub_json_value(value):
 
 
 def maybe_scrub_json_text(text):
-    """If text parses as JSON, scrub sensitive keys and pretty-print; otherwise return text unchanged."""
-    stripped = text.strip()
-    if not stripped or stripped[0] not in ("{", "["):
+    """If text (or individual NDJSON lines) parses as JSON, scrub sensitive keys; otherwise return unchanged."""
+    stripped = text.lstrip("\ufeff").strip()
+    if not stripped:
         return text
-    try:
-        parsed = json.loads(stripped)
-    except ValueError:
+    if stripped[0] in ("{", "["):
+        try:
+            parsed = json.loads(stripped)
+            return json.dumps(scrub_json_value(parsed), indent=2)
+        except ValueError:
+            pass
+    lines = text.splitlines()
+    if len(lines) <= 1:
         return text
-    return json.dumps(scrub_json_value(parsed), indent=2)
+    scrubbed_lines = []
+    changed = False
+    for line in lines:
+        s = line.lstrip("\ufeff").strip()
+        if s and s[0] in ("{", "["):
+            try:
+                scrubbed_lines.append(json.dumps(scrub_json_value(json.loads(s))))
+                changed = True
+                continue
+            except ValueError:
+                pass
+        scrubbed_lines.append(line)
+    return "\n".join(scrubbed_lines) if changed else text
 
 
 def get_git_sha():
@@ -111,6 +121,7 @@ def get_git_sha():
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            errors="replace",
             timeout=5,
         )
     except (OSError, subprocess.SubprocessError):
@@ -122,28 +133,35 @@ def get_git_sha():
 
 
 def run_command(label, cmd, expect_fail):
-    """Execute one shell command with bounded timeout and return a result dict."""
+    """Execute one shell command in its own process group with bounded timeout and return a result dict."""
     start = time.monotonic()
     timed_out = False
+    exit_code = None
+    stdout = ""
+    stderr = ""
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             shell=True,
+            start_new_session=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             errors="replace",
-            timeout=DEFAULT_TIMEOUT_SECS,
         )
-        exit_code = proc.returncode
-        stdout = proc.stdout
-        stderr = proc.stderr
-    except subprocess.TimeoutExpired as exc:
-        timed_out = True
-        exit_code = None
-        stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err_part = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        stderr = (err_part + "\n" if err_part else "") + "Timed out after {}s".format(DEFAULT_TIMEOUT_SECS)
+        try:
+            stdout, stderr = proc.communicate(timeout=DEFAULT_TIMEOUT_SECS)
+            exit_code = proc.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            stdout, err_part = proc.communicate()
+            stderr = (err_part + "\n" if err_part else "") + "Timed out after {}s".format(DEFAULT_TIMEOUT_SECS)
+    except OSError as exc:
+        stderr = "Failed to start command: {}".format(exc)
     duration_ms = int(round((time.monotonic() - start) * 1000))
 
     if expect_fail:
@@ -174,21 +192,22 @@ def load_attachment(label, path):
             "label": label,
             "path": path,
             "kind": "image",
-            "mime": _IMAGE_MIME[ext],
             "data_uri": "data:{};base64,{}".format(_IMAGE_MIME[ext], encoded),
         }
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         raw = fh.read()
     if ext == ".svg":
-        cleaned = _SVG_PROLOG_RE.sub("", raw, count=1).strip()
+        start = raw.lower().find("<svg")
+        if start == -1:
+            raise ValueError("SVG attachment missing <svg> element: {}".format(path))
+        cleaned = _SVG_SCRIPT_RE.sub("", raw[start:]).strip()
         return {"label": label, "path": path, "kind": "svg", "svg": cleaned}
     if ext == ".json":
         try:
-            parsed = json.loads(raw)
-            content = json.dumps(scrub_json_value(parsed), indent=2)
-        except ValueError:
-            content = raw
-        return {"label": label, "path": path, "kind": "text", "content": content}
+            parsed = json.loads(raw.lstrip("\ufeff"))
+        except ValueError as exc:
+            raise ValueError("invalid JSON attachment {}: {}".format(path, exc))
+        return {"label": label, "path": path, "kind": "text", "content": json.dumps(scrub_json_value(parsed), indent=2)}
     return {"label": label, "path": path, "kind": "text", "content": raw}
 
 
@@ -487,17 +506,11 @@ def open_via_artifact_sh(title, out_path):
     try:
         proc = subprocess.run(
             ["bash", artifact_sh, "open", title, out_path],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
+            timeout=DEFAULT_TIMEOUT_SECS,
         )
-    except OSError as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         sys.stderr.write("proof: failed to invoke artifact.sh: {}\n".format(exc))
         return 1
-    if proc.stdout:
-        sys.stdout.write(proc.stdout)
-    if proc.stderr:
-        sys.stderr.write(proc.stderr)
     return proc.returncode
 
 
@@ -551,8 +564,8 @@ def main(argv=None):
     try:
         for label, path in attach_specs:
             attachments.append(load_attachment(label, path))
-    except OSError as exc:
-        sys.stderr.write("proof: failed to read attachment: {}\n".format(exc))
+    except (OSError, ValueError) as exc:
+        sys.stderr.write("proof: failed to load attachment: {}\n".format(exc))
         return 1
 
     doc = render_html(title, summary_text, git_sha, generated_at, results, attachments)
