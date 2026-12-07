@@ -91,7 +91,7 @@ expected_skills = {
     "./skills/agent-fuzzing",
     "./skills/control-panel",
     "./skills/wipe-agent-context",
-    "./skills/owo-ui",
+    "./skills/owo",
     "./skills/drive-to-clean-slate",
 }
 assert set(pj["skills"]) == expected_skills, (pj["skills"], expected_skills)
@@ -265,7 +265,8 @@ const ctx = {
 };
 await plugin.setup(ctx);
 assert.ok(addedSkills.length >= 8, `expected >= 8 skills, got ${addedSkills.length}`);
-assert.ok(addedSkills.some((s) => s.name === 'owo-ui'), 'OpenCode plugin must load owo-ui skill');
+assert.ok(addedSkills.some((s) => s.name === 'owo'), 'OpenCode plugin must load owo skill');
+assert.ok(!addedSkills.some((s) => s.name === 'owo-ui'), 'OpenCode plugin must not load removed owo-ui skill');
 assert.equal(typeof sessionHooks.context, 'function');
 assert.equal(typeof sessionHooks.compaction, 'function');
 
@@ -788,16 +789,18 @@ out_noclaude="$(printf '{"cwd":"%s"}' "$sc_repo" | env -u CLAUDE_CONFIG_DIR -u C
 check "session-checks skips personal rules drift when ~/.claude does not exist" [ "$out_noclaude" = "{}" ]
 
 # ---------------------------------------------------------------------------
-# 8. owo-ui skill (pure agentskills.io frontmatter & Pillar 5 contract)
+# 8. /owo Helper skill (pure agentskills.io frontmatter, MCP wiring & Pillar 5)
 # ---------------------------------------------------------------------------
 
-check "skills/owo-ui/SKILL.md uses pure agentskills.io frontmatter and covers owo ui, owo mcp, and Pillar 5" python3 - "$repo_root" <<'PY'
+check "skills/owo-ui/ is removed (replaced by skills/owo/SKILL.md)" test ! -e "$repo_root/skills/owo-ui"
+
+check "skills/owo/SKILL.md uses pure agentskills.io frontmatter and covers bootstrap, all OwO MCPs, build verification, Pillar 5, and owo ui" python3 - "$repo_root" <<'PY'
 import os
 import re
 import sys
 
 root = sys.argv[1]
-skill_path = os.path.join(root, "skills", "owo-ui", "SKILL.md")
+skill_path = os.path.join(root, "skills", "owo", "SKILL.md")
 assert os.path.isfile(skill_path), f"missing {skill_path}"
 
 with open(skill_path, "r", encoding="utf-8") as fh:
@@ -816,11 +819,26 @@ for line in fm.splitlines():
     fm_keys[km.group(1)] = km.group(2).strip()
 
 assert set(fm_keys.keys()) == {"name", "description"}, f"non-standard frontmatter keys: {fm_keys.keys()}"
-assert fm_keys["name"] == "owo-ui", fm_keys
+assert fm_keys["name"] == "owo", fm_keys
 assert len(fm_keys["description"]) > 20, fm_keys
 assert not re.search(r"/(?:owo-harness|claude|mattpocock-skills):", text), "must not contain Claude-only slash prefixes"
 
 for required in (
+    "owo_control_get_status",
+    "owo_control_list_services",
+    "owo_config_status",
+    "owo_control_verify_installed",
+    "owo_control_verify_build",
+    "owo_control_*",
+    "owo_config_*",
+    "owo_mux_*",
+    "owo_speak_*",
+    "owo_hardware_*",
+    "owo_macros_*",
+    "owo_maker_*",
+    "owo_print_*",
+    "owo_harness_*",
+    "owo ui mcp",
     "owo config",
     "owo mcp",
     "owo ui <surface>[/<path>]",
@@ -868,18 +886,15 @@ for required in (
     "maker.toml",
     "owo mcp --profile dev|maker|hardware",
     "OwO Macros",
-    "owo_macros_*",
     "OwO Maker",
-    "owo_maker_*",
     "print.toml",
     "OwO Print",
-    "owo_print_*",
     "Terminal & Pad configurator",
 ):
-    assert required in body, f"skills/owo-ui/SKILL.md missing required contract term: {required}"
+    assert required in body, f"skills/owo/SKILL.md missing required contract term: {required}"
 
-sec1 = re.search(r"^## 1\.[\s\S]*?(?=^## 2\.|\Z)", body, re.MULTILINE)
-assert sec1, "missing §1 section"
+pillar5 = re.search(r"^## .*Pillar 5[\s\S]*?(?=^## |\Z)", body, re.MULTILINE)
+assert pillar5, "missing Pillar 5 section"
 for print_safety in (
     "OwO Print",
     ".3mf",
@@ -888,23 +903,23 @@ for print_safety in (
     "plate-clear confirmation",
     "Keychain access codes",
 ):
-    assert print_safety in sec1.group(0), f"§1 missing OwO Print physical-safety term: {print_safety}"
+    assert print_safety in pillar5.group(0), f"Pillar 5 section missing OwO Print physical-safety term: {print_safety}"
 
-assert re.search(r"~/.config/owo/\{[^}]*\bmacros\b[^}]*\}\.toml", body), "§2 config list must include macros"
-assert re.search(r"~/.config/owo/\{[^}]*\bmaker\b[^}]*\}\.toml", body), "§2 config list must include maker"
-assert re.search(r"~/.config/owo/\{[^}]*\bprint\b[^}]*\}\.toml", body), "§2 config list must include print"
-assert re.search(r"owo mcp --service [^\s`]*\bmacros\b", body), "§2 --service list must include macros"
-assert re.search(r"owo mcp --service [^\s`]*\bmaker\b", body), "§2 --service list must include maker"
-assert re.search(r"owo mcp --service [^\s`]*\bprint\b", body), "§2 --service list must include print"
-assert re.search(r"\|\s*OwO Print\s*\|\s*`owo_print_\*`\s*\|\s*`read-only`", body), "§2 table must include OwO Print row with read-only default tier"
+assert re.search(r"~/.config/owo/\{[^}]*\bmacros\b[^}]*\}\.toml", body), "config list must include macros"
+assert re.search(r"~/.config/owo/\{[^}]*\bmaker\b[^}]*\}\.toml", body), "config list must include maker"
+assert re.search(r"~/.config/owo/\{[^}]*\bprint\b[^}]*\}\.toml", body), "config list must include print"
+assert re.search(r"owo mcp --service [^\s`]*\bmacros\b", body), "--service list must include macros"
+assert re.search(r"owo mcp --service [^\s`]*\bmaker\b", body), "--service list must include maker"
+assert re.search(r"owo mcp --service [^\s`]*\bprint\b", body), "--service list must include print"
+assert re.search(r"\|\s*OwO Print\s*\|\s*`owo_print_\*`\s*\|\s*`read-only`", body), "service table must include OwO Print row with read-only default tier"
 assert not re.search(r"hardware studio", text, re.IGNORECASE), "must not reference retired 'Hardware Studio' name"
 assert not re.search(r"terminal-space\s+`?WKWebView`?", text, re.IGNORECASE), "must not describe owo-ui:// as terminal-space WKWebView"
 assert not re.search(r"Center-Stage surfaces", text), "must not list owo-ui:// as a Center-Stage settings surface"
-sec3 = re.search(r"^## 3\.[\s\S]*?(?=^## 4\.|\Z)", body, re.MULTILINE)
-assert sec3, "missing §3 section"
-assert "`macros`" in sec3.group(0), "§3 surface list must include macros"
-assert "`maker`" in sec3.group(0), "§3 surface list must include maker"
-assert "`print`" in sec3.group(0), "§3 surface list must include print"
+launcher = re.search(r"^## .*owo ui[\s\S]*?(?=^## |\Z)", body, re.MULTILINE)
+assert launcher, "missing owo ui launcher section"
+assert "`macros`" in launcher.group(0), "launcher surface list must include macros"
+assert "`maker`" in launcher.group(0), "launcher surface list must include maker"
+assert "`print`" in launcher.group(0), "launcher surface list must include print"
 PY
 
 # 9. cleanup-comments ratchet: only a new keep raises the ceiling, by one, in the commit that adds it.

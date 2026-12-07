@@ -18,7 +18,7 @@
     "./skills/agent-fuzzing",
     "./skills/control-panel",
     "./skills/wipe-agent-context",
-    "./skills/owo-ui",
+    "./skills/owo",
     "./skills/drive-to-clean-slate"
   ]
 }
