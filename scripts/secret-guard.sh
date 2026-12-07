@@ -365,8 +365,10 @@ def check_readonly_write(raw_path, cwd, ctx):
     return None
 
 
-ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+ENV_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 CMD_SUB_RE = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
+CHMOD_SYM_FLAG_RE = re.compile(r"^-[rwxXstugo]+$")
+SHELL_KEYWORDS = {"{", "}", "!", "if", "then", "elif", "else", "do", "exec", "builtin"}
 COMMAND_WRAPPERS = {"env", "command", "nohup", "time", "nice", "timeout", "sudo"}
 ALWAYS_MUTATE_COMMANDS = {
     "rm",
@@ -393,13 +395,9 @@ ALWAYS_MUTATE_COMMANDS = {
 }
 MODE_FIRST_MUTATE_COMMANDS = {"chmod", "chown", "chgrp", "chflags"}
 DEST_ONLY_MUTATE_COMMANDS = {"cp", "ln", "install", "rsync"}
-INPLACE_COMPRESS_COMMANDS = {"gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz"}
 SHELL_INTERPRETERS = {"sh", "bash", "zsh", "dash", "ksh"}
 GIT_GLOBAL_VALUE_FLAGS = {
-    "-C",
     "-c",
-    "--git-dir",
-    "--work-tree",
     "--config-env",
     "--namespace",
     "--super-prefix",
@@ -434,19 +432,93 @@ GIT_READONLY_SUBCOMMANDS = {
     "fsck",
     "help",
     "version",
-    "--version",
-    "--help",
 }
 GIT_PULL_FORBIDDEN_FLAGS = {
+    "--ff",
     "--no-ff",
     "--no-ff-only",
     "--rebase",
-    "-r",
     "--squash",
     "--edit",
-    "-e",
     "--allow-unrelated-histories",
 }
+MULTI_CHAR_OPS = ("&>>", "<<<", "&&", "||", ">>", ">|", "&>", ">&", "<&", "<<", "<>")
+SINGLE_CHAR_OPS = set(";|&()\n<>`")
+OUTPUT_REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", "<>"}
+
+
+def tokenize_shell(command_text):
+    # Minimal POSIX-aware lexer that preserves quote vs operator distinction,
+    # keeps unquoted $VAR/${VAR} intact, handles word-boundary # comments, and
+    # emits consecutive operators separately (e.g. ";\n", "&&(").
+    tokens = []
+    n = len(command_text)
+    i = 0
+    while i < n:
+        ch = command_text[i]
+        if ch in " \t\r":
+            i += 1
+            continue
+        if ch == "#":
+            while i < n and command_text[i] != "\n":
+                i += 1
+            continue
+        matched_op = None
+        for op in MULTI_CHAR_OPS:
+            if command_text.startswith(op, i):
+                matched_op = op
+                break
+        if matched_op is not None:
+            tokens.append(("op", matched_op, False))
+            i += len(matched_op)
+            continue
+        if ch in SINGLE_CHAR_OPS:
+            tokens.append(("op", ch, False))
+            i += 1
+            continue
+
+        buf = []
+        expandable = False
+        while i < n:
+            c = command_text[i]
+            if c in " \t\r" or c in SINGLE_CHAR_OPS:
+                break
+            if c == "\\":
+                expandable = True
+                if i + 1 < n:
+                    buf.append(command_text[i + 1])
+                    i += 2
+                else:
+                    raise ValueError("trailing backslash")
+                continue
+            if c == chr(39):
+                i += 1
+                start = i
+                end = command_text.find(chr(39), i)
+                if end == -1:
+                    raise ValueError("unclosed single quote")
+                buf.append(command_text[start:end])
+                i = end + 1
+                continue
+            if c == "\"":
+                expandable = True
+                i += 1
+                while i < n and command_text[i] != "\"":
+                    if command_text[i] == "\\" and i + 1 < n and command_text[i + 1] in ("\"", "\\", "$", "`", "\n"):
+                        buf.append(command_text[i + 1])
+                        i += 2
+                    else:
+                        buf.append(command_text[i])
+                        i += 1
+                if i >= n:
+                    raise ValueError("unclosed double quote")
+                i += 1
+                continue
+            expandable = True
+            buf.append(c)
+            i += 1
+        tokens.append(("word", "".join(buf), expandable))
+    return tokens
 
 
 def resolve_dir_path(base_cwd, target, home_dir, owo_home):
@@ -456,12 +528,6 @@ def resolve_dir_path(base_cwd, target, home_dir, owo_home):
     if os.path.isabs(expanded):
         return os.path.normpath(expanded)
     return os.path.normpath(os.path.join(base_cwd, expanded))
-
-
-def is_output_redirect_op(tok):
-    if tok in (">", ">>", ">|", "&>", "&>>", "<>"):
-        return True
-    return False
 
 
 def is_short_flag_with(tok, letter):
@@ -493,11 +559,18 @@ def extract_non_flag_args(args, value_flags=()):
     return positional
 
 
-def unwrap_command(tokens):
+def unwrap_command(tokens, seg_cwd, ctx):
     idx = 0
+    eff_cwd = seg_cwd
+    env_vars = {}
     while idx < len(tokens):
         tok = tokens[idx]
-        if ENV_ASSIGN_RE.match(tok):
+        if tok in SHELL_KEYWORDS:
+            idx += 1
+            continue
+        m = ENV_ASSIGN_RE.match(tok)
+        if m:
+            env_vars[m.group(1)] = m.group(2)
             idx += 1
             continue
         base = os.path.basename(tok)
@@ -508,12 +581,23 @@ def unwrap_command(tokens):
                 if arg == "--":
                     idx += 1
                     break
-                if base == "env" and ENV_ASSIGN_RE.match(arg):
-                    idx += 1
-                    continue
+                if base == "env":
+                    em = ENV_ASSIGN_RE.match(arg)
+                    if em:
+                        env_vars[em.group(1)] = em.group(2)
+                        idx += 1
+                        continue
+                    if arg in ("-C", "--chdir") and idx + 1 < len(tokens):
+                        eff_cwd = resolve_dir_path(eff_cwd, tokens[idx + 1], ctx["home_dir"], ctx["owo_home"])
+                        idx += 2
+                        continue
+                    if arg.startswith("--chdir="):
+                        eff_cwd = resolve_dir_path(eff_cwd, arg.split("=", 1)[1], ctx["home_dir"], ctx["owo_home"])
+                        idx += 1
+                        continue
                 if arg.startswith("-"):
                     idx += 1
-                    if base in ("env", "nice", "sudo", "timeout") and arg in ("-u", "-C", "-n", "-k", "-s"):
+                    if base in ("env", "nice", "sudo", "timeout") and arg in ("-u", "-n", "-k", "-s"):
                         idx += 1
                     continue
                 if base == "timeout" and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", arg):
@@ -522,7 +606,7 @@ def unwrap_command(tokens):
                 break
             continue
         break
-    return tokens[idx:]
+    return tokens[idx:], eff_cwd, env_vars
 
 
 def is_git_readonly_invocation(subcmd, sub_args):
@@ -537,6 +621,8 @@ def is_git_readonly_invocation(subcmd, sub_args):
             "-c",
             "-C",
             "-f",
+            "-l",
+            "--create-reflog",
             "--force",
             "--delete",
             "--move",
@@ -547,12 +633,22 @@ def is_git_readonly_invocation(subcmd, sub_args):
         }
         if any(a in mutating or a.startswith("--set-upstream-to=") for a in sub_args):
             return False
-        pos = extract_non_flag_args(sub_args, value_flags=("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"))
-        return len(pos) == 0 or "-l" in sub_args or "--list" in sub_args
+        pos = extract_non_flag_args(
+            sub_args,
+            value_flags=("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"),
+        )
+        return len(pos) == 0 or "--list" in sub_args
     if subcmd == "tag":
-        if any(a in ("-d", "--delete", "-a", "-s", "-u", "-f", "--force", "-m") or a.startswith(("-m", "--message=")) for a in sub_args):
+        if any(
+            a in ("-d", "--delete", "-a", "-s", "-u", "-f", "--force", "-m")
+            or a.startswith(("-m", "--message="))
+            for a in sub_args
+        ):
             return False
-        pos = extract_non_flag_args(sub_args, value_flags=("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"))
+        pos = extract_non_flag_args(
+            sub_args,
+            value_flags=("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"),
+        )
         return len(pos) == 0 or "-l" in sub_args or "--list" in sub_args or "-v" in sub_args or "--verify" in sub_args
     if subcmd == "remote":
         pos = extract_non_flag_args(sub_args)
@@ -584,14 +680,23 @@ def is_allowed_repo_git_pull(sub_args):
     if "--ff-only" not in sub_args:
         return False
     for arg in sub_args:
-        if arg in GIT_PULL_FORBIDDEN_FLAGS or arg.startswith("--rebase="):
+        if (
+            arg in GIT_PULL_FORBIDDEN_FLAGS
+            or arg.startswith("--rebase=")
+            or is_short_flag_with(arg, "r")
+            or is_short_flag_with(arg, "e")
+        ):
             return False
     return True
 
 
-def check_git_segment(args, seg_cwd, ctx):
+def check_git_segment(args, seg_cwd, env_vars, ctx):
     git_cwd = seg_cwd
     extra_targets = []
+    for env_key in ("GIT_DIR", "GIT_WORK_TREE"):
+        if env_vars.get(env_key):
+            extra_targets.append((env_vars[env_key], seg_cwd))
+
     i = 0
     while i < len(args):
         tok = args[i]
@@ -604,15 +709,15 @@ def check_git_segment(args, seg_cwd, ctx):
             i += 1
             continue
         if tok in ("--git-dir", "--work-tree") and i + 1 < len(args):
-            extra_targets.append(args[i + 1])
+            extra_targets.append((args[i + 1], git_cwd))
             i += 2
             continue
         if tok.startswith("--git-dir="):
-            extra_targets.append(tok.split("=", 1)[1])
+            extra_targets.append((tok.split("=", 1)[1], git_cwd))
             i += 1
             continue
         if tok.startswith("--work-tree="):
-            extra_targets.append(tok.split("=", 1)[1])
+            extra_targets.append((tok.split("=", 1)[1], git_cwd))
             i += 1
             continue
         if tok in GIT_GLOBAL_VALUE_FLAGS and i + 1 < len(args):
@@ -629,6 +734,17 @@ def check_git_segment(args, seg_cwd, ctx):
     subcmd = args[i]
     sub_args = args[i + 1 :]
 
+    # Check --output=<file> / --output <file> even on read-only git subcommands (diff/log/show).
+    for idx, arg in enumerate(sub_args):
+        if arg == "--output" and idx + 1 < len(sub_args):
+            reason = check_readonly_write(sub_args[idx + 1], git_cwd, ctx)
+            if reason:
+                return reason
+        elif arg.startswith("--output="):
+            reason = check_readonly_write(arg.split("=", 1)[1], git_cwd, ctx)
+            if reason:
+                return reason
+
     if subcmd == "clone":
         pos = extract_non_flag_args(sub_args, value_flags=("-b", "--branch", "-o", "--origin", "--depth", "-c", "--config", "--reference", "--separate-git-dir"))
         dest = pos[1] if len(pos) >= 2 else git_cwd
@@ -639,20 +755,27 @@ def check_git_segment(args, seg_cwd, ctx):
         dest = pos[0] if pos else git_cwd
         return check_readonly_write(dest, git_cwd, ctx)
 
-    targets = [git_cwd] + extra_targets
-    for target in targets:
-        kind = readonly_target_kind(target, seg_cwd, ctx)
+    if subcmd == "worktree":
+        pos = extract_non_flag_args(sub_args, value_flags=("-b", "-B", "--orphan", "--reason"))
+        if len(pos) >= 2 and pos[0] == "add":
+            reason = check_readonly_write(pos[1], git_cwd, ctx)
+            if reason:
+                return reason
+
+    targets = [(git_cwd, seg_cwd)] + extra_targets
+    for target, base_cwd in targets:
+        kind = readonly_target_kind(target, base_cwd, ctx)
         if kind is None:
             continue
         if is_git_readonly_invocation(subcmd, sub_args):
             continue
         if kind == "repo" and subcmd == "pull" and is_allowed_repo_git_pull(sub_args):
             continue
-        return check_readonly_write(target, seg_cwd, ctx)
+        return check_readonly_write(target, base_cwd, ctx)
     return None
 
 
-def check_dest_only_command(cmd, args, seg_cwd, ctx):
+def extract_target_dir_flags(args):
     targets = []
     i = 0
     while i < len(args):
@@ -666,6 +789,11 @@ def check_dest_only_command(cmd, args, seg_cwd, ctx):
             i += 1
             continue
         i += 1
+    return targets
+
+
+def check_dest_only_command(cmd, args, seg_cwd, ctx):
+    targets = extract_target_dir_flags(args)
     if targets:
         for t in targets:
             reason = check_readonly_write(t, seg_cwd, ctx)
@@ -673,7 +801,7 @@ def check_dest_only_command(cmd, args, seg_cwd, ctx):
                 return reason
         return None
 
-    value_flags = ("-t", "--target-directory", "-S", "--suffix")
+    value_flags = ("-S", "--suffix")
     if cmd == "install":
         value_flags = value_flags + ("-m", "-o", "-g")
     pos = extract_non_flag_args(args, value_flags=value_flags)
@@ -695,94 +823,142 @@ def check_dest_only_command(cmd, args, seg_cwd, ctx):
     return None
 
 
-def check_command_segment(seg_tokens, seg_cwd, ctx, depth):
+def check_command_segment(seg_tokens, seg_cwd, ctx, depth, pipe_inputs=()):
     if not seg_tokens:
         return None
 
-    # First check output redirections and strip redirection tokens from command argv.
-    cmd_tokens = []
+    # Check output redirections (using explicit op vs word distinction) and collect command argv.
+    cmd_words = []
     i = 0
     while i < len(seg_tokens):
-        tok = seg_tokens[i]
-        if tok in (">&", "<&"):
-            i += 2
-            continue
-        if is_output_redirect_op(tok):
-            if i + 1 < len(seg_tokens):
-                target = seg_tokens[i + 1]
-                if not target.startswith("&"):
-                    reason = check_readonly_write(target, seg_cwd, ctx)
-                    if reason:
-                        return reason
+        kind, val, expandable = seg_tokens[i]
+        if kind == "op":
+            if val == "<&":
+                i += 2
+                continue
+            if val == ">&":
+                if i + 1 < len(seg_tokens) and seg_tokens[i + 1][0] == "word":
+                    target = seg_tokens[i + 1][1]
+                    if target != "-" and not target.isdigit():
+                        reason = check_readonly_write(target, seg_cwd, ctx)
+                        if reason:
+                            return reason
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if val in OUTPUT_REDIRECT_OPS:
+                if i + 1 < len(seg_tokens) and seg_tokens[i + 1][0] == "word":
+                    target = seg_tokens[i + 1][1]
+                    if not target.startswith("&"):
+                        reason = check_readonly_write(target, seg_cwd, ctx)
+                        if reason:
+                            return reason
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if val in ("<", "<<", "<<<"):
                 i += 2
                 continue
             i += 1
             continue
-        if tok in ("<", "<<", "<<<"):
-            i += 2
-            continue
+
         # Drop bare fd digit immediately preceding a redirection operator (e.g. "2" before ">" or ">&").
-        if tok.isdigit() and i + 1 < len(seg_tokens) and (
-            is_output_redirect_op(seg_tokens[i + 1]) or seg_tokens[i + 1] in (">&", "<&", "<")
+        if (
+            val.isdigit()
+            and i + 1 < len(seg_tokens)
+            and seg_tokens[i + 1][0] == "op"
+            and (seg_tokens[i + 1][1] in OUTPUT_REDIRECT_OPS or seg_tokens[i + 1][1] in (">&", "<&", "<"))
         ):
             i += 1
             continue
-        cmd_tokens.append(tok)
+
+        cmd_words.append(val)
         i += 1
 
-    # Recursively inspect command substitutions embedded inside quoted tokens.
+    # Recursively inspect command substitutions in unquoted/double-quoted tokens (skip single-quoted literals).
     if depth < 5:
-        for tok in seg_tokens:
-            for match in CMD_SUB_RE.finditer(tok):
-                inner = match.group(1) if match.group(1) is not None else match.group(2)
-                if inner:
-                    reason = check_shell_readonly_writes(inner, seg_cwd, ctx, depth + 1)
-                    if reason:
-                        return reason
+        for kind, val, expandable in seg_tokens:
+            if kind == "word" and expandable:
+                for match in CMD_SUB_RE.finditer(val):
+                    inner = match.group(1) if match.group(1) is not None else match.group(2)
+                    if inner:
+                        reason = check_shell_readonly_writes(inner, seg_cwd, ctx, depth + 1)
+                        if reason:
+                            return reason
 
-    cmd_tokens = unwrap_command(cmd_tokens)
-    if not cmd_tokens:
+    cmd_words, eff_cwd, env_vars = unwrap_command(cmd_words, seg_cwd, ctx)
+    if not cmd_words:
         return None
 
-    cmd = os.path.basename(cmd_tokens[0])
-    args = cmd_tokens[1:]
+    cmd = os.path.basename(cmd_words[0])
+    args = cmd_words[1:]
+
+    if cmd == "xargs" and depth < 5:
+        inner_args = []
+        j = 0
+        while j < len(args):
+            a = args[j]
+            if a in ("-I", "-J", "-L", "-n", "-P", "-d", "-E", "-s", "-a") and j + 1 < len(args):
+                j += 2
+                continue
+            if a.startswith("-"):
+                j += 1
+                continue
+            inner_args = args[j:]
+            break
+        if inner_args:
+            synthesized = [("word", tok, True) for tok in (inner_args + list(pipe_inputs))]
+            return check_command_segment(synthesized, eff_cwd, ctx, depth + 1)
+        return None
 
     if cmd in SHELL_INTERPRETERS and depth < 5:
         for idx, arg in enumerate(args):
-            if (arg == "-c" or (arg.startswith("-") and not arg.startswith("--") and arg.endswith("c"))) and idx + 1 < len(args):
-                reason = check_shell_readonly_writes(args[idx + 1], seg_cwd, ctx, depth + 1)
+            if is_short_flag_with(arg, "c") and idx + 1 < len(args):
+                reason = check_shell_readonly_writes(args[idx + 1], eff_cwd, ctx, depth + 1)
                 if reason:
                     return reason
         return None
 
     if cmd == "eval" and args and depth < 5:
-        return check_shell_readonly_writes(" ".join(args), seg_cwd, ctx, depth + 1)
+        return check_shell_readonly_writes(" ".join(args), eff_cwd, ctx, depth + 1)
 
     if cmd == "git":
-        return check_git_segment(args, seg_cwd, ctx)
+        return check_git_segment(args, eff_cwd, env_vars, ctx)
 
     if cmd in ALWAYS_MUTATE_COMMANDS:
-        for target in extract_non_flag_args(args):
-            reason = check_readonly_write(target, seg_cwd, ctx)
+        if cmd == "mv":
+            for t in extract_target_dir_flags(args):
+                reason = check_readonly_write(t, eff_cwd, ctx)
+                if reason:
+                    return reason
+        for target in extract_non_flag_args(args, value_flags=("-t", "--target-directory") if cmd == "mv" else ()):
+            reason = check_readonly_write(target, eff_cwd, ctx)
             if reason:
                 return reason
         return None
 
     if cmd in MODE_FIRST_MUTATE_COMMANDS:
-        pos = extract_non_flag_args(args)
-        for target in pos[1:]:
-            reason = check_readonly_write(target, seg_cwd, ctx)
+        has_mode_flag = any(
+            a == "--reference" or a.startswith("--reference=") or CHMOD_SYM_FLAG_RE.match(a)
+            for a in args
+        )
+        pos = extract_non_flag_args(args, value_flags=("--reference",))
+        targets = pos if (has_mode_flag or len(pos) == 1) else pos[1:]
+        for target in targets:
+            reason = check_readonly_write(target, eff_cwd, ctx)
             if reason:
                 return reason
         return None
 
     if cmd in DEST_ONLY_MUTATE_COMMANDS:
-        return check_dest_only_command(cmd, args, seg_cwd, ctx)
+        return check_dest_only_command(cmd, args, eff_cwd, ctx)
 
     if cmd == "dd":
         for arg in args:
             if arg.startswith("of="):
-                reason = check_readonly_write(arg[3:], seg_cwd, ctx)
+                reason = check_readonly_write(arg[3:], eff_cwd, ctx)
                 if reason:
                     return reason
         return None
@@ -795,119 +971,45 @@ def check_command_segment(seg_tokens, seg_cwd, ctx, depth):
         if in_place:
             for target in extract_non_flag_args(args, value_flags=("-e", "-f")):
                 if target:
-                    reason = check_readonly_write(target, seg_cwd, ctx)
+                    reason = check_readonly_write(target, eff_cwd, ctx)
                     if reason:
                         return reason
-        return None
-
-    if cmd in ("perl", "ruby"):
-        in_place = any(is_short_flag_with(a, "i") for a in args)
-        if in_place:
-            for target in extract_non_flag_args(args, value_flags=("-e", "-E")):
-                reason = check_readonly_write(target, seg_cwd, ctx)
-                if reason:
-                    return reason
-        return None
-
-    if cmd in ("awk", "gawk"):
-        in_place = any(a == "-iinplace" for a in args) or any(
-            args[j] == "-i" and j + 1 < len(args) and args[j + 1] == "inplace"
-            for j in range(len(args))
-        )
-        if in_place:
-            for target in extract_non_flag_args(args, value_flags=("-i", "-f", "-F", "-v")):
-                reason = check_readonly_write(target, seg_cwd, ctx)
-                if reason:
-                    return reason
         return None
 
     if cmd == "find":
         roots = []
-        for a in args:
+        j = 0
+        while j < len(args) and args[j] in ("-H", "-L", "-P"):
+            j += 1
+        while j < len(args):
+            a = args[j]
             if a.startswith("-") or a in ("(", "!", ","):
                 break
             roots.append(a)
+            j += 1
         if not roots:
-            roots = [seg_cwd]
+            roots = [eff_cwd]
         if "-delete" in args:
             for root in roots:
-                reason = check_readonly_write(root, seg_cwd, ctx)
+                reason = check_readonly_write(root, eff_cwd, ctx)
                 if reason:
                     return reason
         for idx, a in enumerate(args):
             if a in ("-fprint", "-fprintf", "-fls") and idx + 1 < len(args):
-                reason = check_readonly_write(args[idx + 1], seg_cwd, ctx)
+                reason = check_readonly_write(args[idx + 1], eff_cwd, ctx)
                 if reason:
                     return reason
             if a in ("-exec", "-execdir", "-ok", "-okdir") and depth < 5:
-                inner = []
-                j = idx + 1
-                while j < len(args) and args[j] not in (";", "+"):
-                    inner.append(roots[0] if args[j] == "{}" else args[j])
-                    j += 1
-                reason = check_command_segment(inner, seg_cwd, ctx, depth + 1)
-                if reason:
-                    return reason
-        return None
-
-    if cmd == "patch":
-        targets = []
-        for idx, a in enumerate(args):
-            if a in ("-d", "--directory") and idx + 1 < len(args):
-                targets.append(args[idx + 1])
-            elif a.startswith("--directory="):
-                targets.append(a.split("=", 1)[1])
-        pos = extract_non_flag_args(args, value_flags=("-d", "--directory", "-p", "-i", "-o"))
-        for target in (targets or pos or [seg_cwd]):
-            reason = check_readonly_write(target, seg_cwd, ctx)
-            if reason:
-                return reason
-        return None
-
-    if cmd == "tar":
-        is_list = any(a in ("-t", "--list") or is_short_flag_with(a, "t") for a in args)
-        if not is_list:
-            extract_or_write = any(
-                a in ("-x", "--extract", "--get", "-c", "--create", "-r", "--append", "-u", "--update")
-                or any(is_short_flag_with(a, ch) for ch in ("x", "c", "r", "u"))
-                for a in args
-            )
-            if extract_or_write:
-                dest_dirs = []
-                for idx, a in enumerate(args):
-                    if a in ("-C", "--directory") and idx + 1 < len(args):
-                        dest_dirs.append(args[idx + 1])
-                    elif a.startswith("--directory="):
-                        dest_dirs.append(a.split("=", 1)[1])
-                    elif a in ("-f", "--file") and idx + 1 < len(args) and any(
-                        x in ("-c", "--create", "-r", "--append", "-u", "--update")
-                        or any(is_short_flag_with(x, ch) for ch in ("c", "r", "u"))
-                        for x in args
-                    ):
-                        dest_dirs.append(args[idx + 1])
-                for target in (dest_dirs or [seg_cwd]):
-                    reason = check_readonly_write(target, seg_cwd, ctx)
+                inner_template = []
+                k = idx + 1
+                while k < len(args) and args[k] not in (";", "+"):
+                    inner_template.append(args[k])
+                    k += 1
+                for root in roots:
+                    inner = [("word", root if tok == "{}" else tok, True) for tok in inner_template]
+                    reason = check_command_segment(inner, eff_cwd, ctx, depth + 1)
                     if reason:
                         return reason
-        return None
-
-    if cmd == "unzip":
-        readonly_unzip = any(a in ("-l", "-p", "-t", "-Z") for a in args)
-        if not readonly_unzip:
-            dest = seg_cwd
-            for idx, a in enumerate(args):
-                if a == "-d" and idx + 1 < len(args):
-                    dest = args[idx + 1]
-            return check_readonly_write(dest, seg_cwd, ctx)
-        return None
-
-    if cmd in INPLACE_COMPRESS_COMMANDS:
-        readonly_comp = any(a in ("-c", "--stdout", "--to-stdout", "-t", "--test", "-l", "--list") for a in args)
-        if not readonly_comp:
-            for target in extract_non_flag_args(args):
-                reason = check_readonly_write(target, seg_cwd, ctx)
-                if reason:
-                    return reason
         return None
 
     return None
@@ -919,11 +1021,8 @@ def check_shell_readonly_writes(command_text, cwd, ctx, depth=0):
     if not ctx["repo_dirs"] and not ctx["plugin_dirs"]:
         return None
 
-    lexer = shlex.shlex(command_text, posix=True, punctuation_chars="();<>|&\n")
-    lexer.whitespace = " \t\r"
-    lexer.whitespace_split = False
     try:
-        tokens = list(lexer)
+        tokens = tokenize_shell(command_text)
     except ValueError:
         # Fail-closed when malformed shell quoting references a read-only dir or runs inside one.
         for tok in extract_shell_tokens(command_text):
@@ -934,57 +1033,60 @@ def check_shell_readonly_writes(command_text, cwd, ctx, depth=0):
 
     seg_cwd = cwd
     cwd_stack = []
-    dir_stack = []
     current = []
+    prev_pipe_words = ()
 
-    def flush_segment():
-        nonlocal seg_cwd, current
+    def flush_segment(is_pipe=False):
+        nonlocal seg_cwd, current, prev_pipe_words
         if not current:
+            if not is_pipe:
+                prev_pipe_words = ()
             return None
         seg = current
         current = []
-        reason = check_command_segment(seg, seg_cwd, ctx, depth)
+        reason = check_command_segment(seg, seg_cwd, ctx, depth, pipe_inputs=prev_pipe_words)
         if reason:
             return reason
-        unwrapped = unwrap_command(seg)
-        if unwrapped:
-            head = os.path.basename(unwrapped[0])
-            if head == "cd":
-                pos = extract_non_flag_args(unwrapped[1:])
-                if not pos:
-                    if ctx["home_dir"]:
-                        seg_cwd = ctx["home_dir"]
-                elif pos[0] != "-":
-                    seg_cwd = resolve_dir_path(seg_cwd, pos[0], ctx["home_dir"], ctx["owo_home"])
-            elif head == "pushd":
-                pos = extract_non_flag_args(unwrapped[1:])
-                if pos:
-                    dir_stack.append(seg_cwd)
-                    seg_cwd = resolve_dir_path(seg_cwd, pos[0], ctx["home_dir"], ctx["owo_home"])
-            elif head == "popd" and dir_stack:
-                seg_cwd = dir_stack.pop()
+        raw_words = [val for kind, val, _ in seg if kind == "word"]
+        unwrapped, eff_cwd, _ = unwrap_command(raw_words, seg_cwd, ctx)
+        if unwrapped and os.path.basename(unwrapped[0]) == "cd":
+            pos = extract_non_flag_args(unwrapped[1:])
+            if not pos:
+                if ctx["home_dir"]:
+                    seg_cwd = ctx["home_dir"]
+            elif pos[0] != "-":
+                seg_cwd = resolve_dir_path(eff_cwd, pos[0], ctx["home_dir"], ctx["owo_home"])
+        prev_pipe_words = tuple(raw_words[1:]) if is_pipe else ()
         return None
 
     for tok in tokens:
-        if tok in (";", "&&", "||", "|", "&", "\n"):
-            reason = flush_segment()
-            if reason:
-                return reason
-        elif tok == "(":
-            reason = flush_segment()
-            if reason:
-                return reason
-            cwd_stack.append(seg_cwd)
-        elif tok == ")":
-            reason = flush_segment()
-            if reason:
-                return reason
-            if cwd_stack:
-                seg_cwd = cwd_stack.pop()
+        kind, val, _ = tok
+        if kind == "op":
+            if val == "|":
+                reason = flush_segment(is_pipe=True)
+                if reason:
+                    return reason
+            elif val in (";", "&&", "||", "&", "\n", "`"):
+                reason = flush_segment(is_pipe=False)
+                if reason:
+                    return reason
+            elif val == "(":
+                reason = flush_segment(is_pipe=False)
+                if reason:
+                    return reason
+                cwd_stack.append(seg_cwd)
+            elif val == ")":
+                reason = flush_segment(is_pipe=False)
+                if reason:
+                    return reason
+                if cwd_stack:
+                    seg_cwd = cwd_stack.pop()
+            else:
+                current.append(tok)
         else:
             current.append(tok)
 
-    return flush_segment()
+    return flush_segment(is_pipe=False)
 
 
 def extract_shell_tokens(command_text):
