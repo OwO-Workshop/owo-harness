@@ -164,6 +164,9 @@ run_check() {
     section "Proof runner tests"
     bash tools/proof/test.sh
 
+    section "Ticket CLI tool tests"
+    bash tools/ticket/test.sh
+
     section "Ticket-close tool tests"
     bash tools/ticket-close/test.sh
 
