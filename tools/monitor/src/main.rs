@@ -2614,6 +2614,7 @@ UNQUOTED_VALUE=ignored
     }
 
     #[test]
+    #[allow(clippy::panic)]
     fn recovers_poisoned_mutex_lock_without_panicking() {
         let mutex = Arc::new(Mutex::new(42_u64));
         let poisoned = mutex.clone();
@@ -2644,6 +2645,7 @@ UNQUOTED_VALUE=ignored
     }
 
     #[test]
+    #[allow(clippy::panic)]
     fn decides_when_to_skip_caffeinate_in_owo_mux() {
         let mut probed = false;
         assert!(should_skip_caffeinate(Some("OwOMux"), true, false, || {
