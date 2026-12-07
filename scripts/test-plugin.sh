@@ -871,14 +871,32 @@ for required in (
     "owo_macros_*",
     "OwO Maker",
     "owo_maker_*",
+    "print.toml",
+    "OwO Print",
+    "owo_print_*",
     "Terminal & Pad configurator",
 ):
     assert required in body, f"skills/owo-ui/SKILL.md missing required contract term: {required}"
 
+sec1 = re.search(r"^## 1\.[\s\S]*?(?=^## 2\.|\Z)", body, re.MULTILINE)
+assert sec1, "missing §1 section"
+for print_safety in (
+    "OwO Print",
+    ".3mf",
+    "camera snapshots",
+    "FTPS uploads",
+    "plate-clear confirmation",
+    "Keychain access codes",
+):
+    assert print_safety in sec1.group(0), f"§1 missing OwO Print physical-safety term: {print_safety}"
+
 assert re.search(r"~/.config/owo/\{[^}]*\bmacros\b[^}]*\}\.toml", body), "§2 config list must include macros"
 assert re.search(r"~/.config/owo/\{[^}]*\bmaker\b[^}]*\}\.toml", body), "§2 config list must include maker"
+assert re.search(r"~/.config/owo/\{[^}]*\bprint\b[^}]*\}\.toml", body), "§2 config list must include print"
 assert re.search(r"owo mcp --service [^\s`]*\bmacros\b", body), "§2 --service list must include macros"
 assert re.search(r"owo mcp --service [^\s`]*\bmaker\b", body), "§2 --service list must include maker"
+assert re.search(r"owo mcp --service [^\s`]*\bprint\b", body), "§2 --service list must include print"
+assert re.search(r"\|\s*OwO Print\s*\|\s*`owo_print_\*`\s*\|\s*`read-only`", body), "§2 table must include OwO Print row with read-only default tier"
 assert not re.search(r"hardware studio", text, re.IGNORECASE), "must not reference retired 'Hardware Studio' name"
 assert not re.search(r"terminal-space\s+`?WKWebView`?", text, re.IGNORECASE), "must not describe owo-ui:// as terminal-space WKWebView"
 assert not re.search(r"Center-Stage surfaces", text), "must not list owo-ui:// as a Center-Stage settings surface"

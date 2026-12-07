@@ -18,13 +18,14 @@ Per `.owo-spec/CHARTER.md` Pillar 5 (**100% Agent-User Action Parity**), every p
   - **Mux orchestration:** enabling `allow_orchestrate` or cross-pane `send_keys` / `read_terminal` / `orchestrate` from PTY descendants.
   - **Encrypted `OwO Speak` vaults:** unlocking `.owoe` transcripts (`16 KiB` cap, `10-min` TTL RAM lease), personal dictionary/snippet vault writes, and model installs (raw audio and Keychain keys are never exported).
   - **Destructive hardware / firmware:** `system.factory_wipe`, `espflash`, and Vial EEPROM keymap writes.
+  - **Physical safety (`OwO Print`):** slicing, telemetry, `.3mf` inspection, and camera snapshots run directly; starting prints, FTPS uploads, heating and motion, plate-clear confirmation, and printer config writes always go through a 1-click Micro-Approval Card. Never echo Keychain access codes.
   - **Zone A harness actions:** privileged mutations or script executions from Zone B.
 
 ## 2. Config & MCP (`owo config` / `owo mcp`)
 
-Non-secret declarative config lives in `~/.config/owo/{owo,mux,speak,hardware,macros,maker,harness,mcp-policy}.toml` (`0700` dir, `0600` files, validated against `.owo-spec/schemas/v1/*.schema.json`; shell consumers read `owo config export-env`).
+Non-secret declarative config lives in `~/.config/owo/{owo,mux,speak,hardware,macros,maker,print,harness,mcp-policy}.toml` (`0700` dir, `0600` files, validated against `.owo-spec/schemas/v1/*.schema.json`; shell consumers read `owo config export-env`).
 
-Prefer the standalone zero-network `owo mcp` stdio router (all allowed services), single-service mode `owo mcp --service control|config|mux|speak|hardware|macros|maker|harness`, or one of the 3 canonical Persona Suite profiles `owo mcp --profile dev|maker|hardware` (`dev`: `owo-control`, `owo-harness`, `owo-mux`, `owo-speak`, `owo-macros`; `maker`: `owo-maker`, `owo-print`, paired alongside official Figma MCP; `hardware`: `owo-hardware-terminal`, `owo-hardware-pad`) with canonical underscore wire names:
+Prefer the standalone zero-network `owo mcp` stdio router (all allowed services), single-service mode `owo mcp --service control|config|mux|speak|hardware|macros|maker|print|harness`, or one of the 3 canonical Persona Suite profiles `owo mcp --profile dev|maker|hardware` (`dev`: `owo-control`, `owo-harness`, `owo-mux`, `owo-speak`, `owo-macros`; `maker`: `owo-maker`, `owo-print`, paired alongside official Figma MCP; `hardware`: `owo-hardware-terminal`, `owo-hardware-pad`) with canonical underscore wire names:
 
 | Service | Wire prefix | Default tier & `prompt-user` gate |
 |---|---|---|
@@ -34,6 +35,7 @@ Prefer the standalone zero-network `owo mcp` stdio router (all allowed services)
 | OwO Hardware | `owo_hardware_*` | `allow` — `system.factory_wipe`, `espflash`, Vial EEPROM writes -> `prompt-user` |
 | OwO Macros | `owo_macros_*` | `read-only` — `macros.toml` writes (actions, keypad profile, hop hotkey) & macro execution -> `prompt-user` |
 | OwO Maker | `owo_maker_*` | `read-only` — zero cloud uploads (`ADR-0014`); baseline CAD/ECAD & `maker.toml` writes -> `prompt-user` |
+| OwO Print | `owo_print_*` | `read-only` — starting prints, FTPS uploads, heating/motion, plate-clear confirmation & `print.toml` writes -> `prompt-user` |
 | OwO Harness & Monitor | `owo_harness_*` | `read-only` — Zone A mutations/executors -> `prompt-user` |
 
 Never silently mutate external agent configs (`~/.claude.json`, `~/.codex`, `~/.gemini`, Cursor); use `owo mcp print`, `owo mcp doctor`, or interactive / approval-gated `owo mcp register --apply`.
