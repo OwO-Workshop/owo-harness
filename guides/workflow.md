@@ -29,9 +29,9 @@ Protect the driver's context at all costs. Keep the driver's (main chat's) conte
 Plan and ticket in waves, then work them in parallel. When cutting tickets (`RULE-006`), sort them by what each one depends on:
 
 - **Wave 1**: tickets with no open dependencies. Waves 2, 3, ... each depend only on earlier waves.
-- Tickets in a wave must not touch the same files; if two do, merge them or move one to a later wave.
+- Tickets running concurrently must not touch the same files; if two collide, merge them or keep the lower number active and hold the other until the colliding worktree closes.
 - Write the waves into the plan and label each ticket with its wave, so any driver can resume.
-- Dispatch every ticket in the current wave at once: one subagent per ticket (`RULE-007`), each in its own worktree (`RULE-034`). Start the next wave when the current one lands (merged, or blocked and reported).
+- **Continuous DAG dispatch:** dispatch every ready ticket whose blockers are closed and whose owned file set does not collide with any active worktree (`RULE-007`, `RULE-034`). Whenever a subagent finishes (merged, or parked and reported) and releases its slot and file set, immediately re-survey and dispatch newly unblocked, non-colliding tickets instead of waiting for the slowest active ticket.
 - Planning parallelizes too: split independent research or grilling questions into parallel subagents (`RULE-052`).
 
 ## Clean slate
@@ -57,6 +57,14 @@ Each repo has a merge level: how far you merge your own PRs once their reviews a
 - **Free rein** - merge into any branch, `main` included.
 
 Look for the level in two places: the repo's agent rules file, under Ticket runbook (`- Merge level: Branch dominion`), and my machine rules in `$OWO_HOME/extensions/rules.md`, which may name one for a group of repos. Where both name one, the stricter holds. Where neither does, ask me which level, say it back to me to confirm, and write it into the repo's agent rules file. Until I answer, it's Restrictive. The host's branch protection outranks every level. Every level keeps RULE-037 and golden rules 3 and 7 of `ticket-runbook`, except Free rein: under Free rein, `[critical]` PRs still keep golden rule 3's `[critical]` title and blast-radius checks, but do not need a human to read the diff before merging.
+
+### Merge vs. deploy authority
+
+Merging and deploying are decoupled (single source of truth for `drive-to-clean-slate` and `ticket-runbook`):
+
+- **Merging** follows `RULE-013`. Under **Free rein**, agents merge PRs continuously once reviews and checks pass.
+- **Deploying** defaults to human approval (golden rule 7 in `skills/ticket-runbook/SKILL.md`): batch or schedule deploys and flag **Needs human** at step 8/9 unless the repo's `## Ticket runbook` settings explicitly opt in with `- Autonomous deploy: yes` (still enforcing rollback target, baseline, deploy window, and monitoring).
+- When `Merge deploys: yes` and `Autonomous deploy` is not `yes`, merging itself deploys and therefore requires a human deploy yes before merge (step 8). When `Merge deploys: no` (or `no deploy`), **Free rein** lands PRs continuously while deploys remain batched for human approval.
 
 ## Scratchpad
 
