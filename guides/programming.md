@@ -164,6 +164,14 @@ A unit depends on the shared core only - no siblings, no cycles. Units talk acro
 - Rust workspaces and Python repos: `templates/repo/check-unit-graph.py`
 - ESLint JS/TS repos: `templates/repo/eslint-boundaries.mjs`
 
+**PROG-101 - Name directories by boundary**
+
+Make each unit's seam readable from its file path by naming directories as *boundary folders* (`PROG-036`).
+- **Greenfield:** Name each *boundary folder* by purity (`core/` pure vs `adapters/` I/O, `RULE-024`), trust zone (`zone-a/` vs `zone-b/`), or runtime (`main/` vs `renderer/`), and enforce cross-folder boundaries in CI (`PROG-037`): multi-unit Rust/Python repos -> `templates/repo/check-unit-graph.py`; ESLint repos -> `templates/repo/eslint-boundaries.mjs`; `PROG-099` Rust critical paths -> `templates/repo/critical_path_isolation_test.rs`.
+- **Existing repos:** Preserve established directory trees (`RULE-048`/`PROG-096`), enforce boundaries over existing folder pairs in CI, and rename or split into a *boundary folder* only in a dedicated refactor ticket when boundary leaks recur (`PROG-100`).
+
+`PROG-099` is the strictest specialization of a *boundary folder*.
+
 **PROG-099 - The critical path is one module in its crate**
 
 The critical path is code that must never break: anything that moves money, handles sensitive data (keys, credentials, personal data), or enforces a hard limit - the checks and the math that decide what happens before an effect leaves the system. Each crate or package that has one keeps it as one module inside that crate, of pure functions behind one entry point. It stays in the crate whose job it serves - never pull it out into a crate or package of its own. The rest of the crate does the I/O, reads the clock and logs (RULE-024). A test in the crate holds the module there: it fails when the module imports anything outside a short allowlist, or calls I/O, the clock or logging. Isolation without that test erodes. In existing code, the move to one module is its own ticket; until then, log it as a finding (PROG-096).
