@@ -335,17 +335,656 @@ def check_secret_path(raw_path, cwd, ctx, is_shell=False):
     return None
 
 
-def check_readonly_write(raw_path, cwd, ctx):
+def readonly_target_kind(raw_path, cwd, ctx):
     if not raw_path or not isinstance(raw_path, str):
         return None
     candidates = path_candidates(raw_path, cwd, ctx["home_dir"], ctx["owo_home"])
     for candidate in candidates:
         cand_lower = candidate.lower()
         if is_under_any(cand_lower, ctx["repo_dirs"]):
-            return f"Blocked write to read-only reference repo {raw_path!r} (RULE-039)"
+            return "repo"
         if is_under_any(cand_lower, ctx["plugin_dirs"]):
-            return f"Blocked write to immutable plugin root {raw_path!r} (RULE-039)"
+            return "plugin"
     return None
+
+
+def check_readonly_write(raw_path, cwd, ctx):
+    kind = readonly_target_kind(raw_path, cwd, ctx)
+    if kind == "repo":
+        return (
+            f"Blocked write to read-only reference repo {raw_path!r} "
+            f"(RULE-039 — read-only inspection is allowed, or update with: "
+            f"git -C \"$OWO_HOME/repos/<repo>\" pull -q --ff-only)"
+        )
+    if kind == "plugin":
+        return (
+            f"Blocked write to immutable plugin root {raw_path!r} "
+            f"(RULE-039 — read-only inspection is allowed; "
+            f"edit the source checkout and run owo-sync instead)"
+        )
+    return None
+
+
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+CMD_SUB_RE = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
+COMMAND_WRAPPERS = {"env", "command", "nohup", "time", "nice", "timeout", "sudo"}
+ALWAYS_MUTATE_COMMANDS = {
+    "rm",
+    "rmdir",
+    "unlink",
+    "shred",
+    "mkdir",
+    "touch",
+    "truncate",
+    "setfattr",
+    "setfacl",
+    "mkfifo",
+    "mknod",
+    "mv",
+    "tee",
+    "sponge",
+    "ed",
+    "ex",
+    "vi",
+    "vim",
+    "nvim",
+    "nano",
+    "emacs",
+}
+MODE_FIRST_MUTATE_COMMANDS = {"chmod", "chown", "chgrp", "chflags"}
+DEST_ONLY_MUTATE_COMMANDS = {"cp", "ln", "install", "rsync"}
+INPLACE_COMPRESS_COMMANDS = {"gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz"}
+SHELL_INTERPRETERS = {"sh", "bash", "zsh", "dash", "ksh"}
+GIT_GLOBAL_VALUE_FLAGS = {
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--config-env",
+    "--namespace",
+    "--super-prefix",
+    "--exec-path",
+}
+GIT_READONLY_SUBCOMMANDS = {
+    "status",
+    "log",
+    "diff",
+    "show",
+    "rev-parse",
+    "rev-list",
+    "ls-files",
+    "ls-tree",
+    "ls-remote",
+    "describe",
+    "blame",
+    "shortlog",
+    "grep",
+    "cat-file",
+    "merge-base",
+    "name-rev",
+    "for-each-ref",
+    "show-ref",
+    "check-ignore",
+    "diff-index",
+    "diff-files",
+    "diff-tree",
+    "verify-commit",
+    "verify-tag",
+    "count-objects",
+    "fsck",
+    "help",
+    "version",
+    "--version",
+    "--help",
+}
+GIT_PULL_FORBIDDEN_FLAGS = {
+    "--no-ff",
+    "--no-ff-only",
+    "--rebase",
+    "-r",
+    "--squash",
+    "--edit",
+    "-e",
+    "--allow-unrelated-histories",
+}
+
+
+def resolve_dir_path(base_cwd, target, home_dir, owo_home):
+    if not target:
+        return base_cwd
+    expanded = expand_vars(target, home_dir, owo_home)
+    if os.path.isabs(expanded):
+        return os.path.normpath(expanded)
+    return os.path.normpath(os.path.join(base_cwd, expanded))
+
+
+def is_output_redirect_op(tok):
+    if tok in (">", ">>", ">|", "&>", "&>>", "<>"):
+        return True
+    return False
+
+
+def is_short_flag_with(tok, letter):
+    return tok.startswith("-") and not tok.startswith("--") and len(tok) > 1 and letter in tok[1:]
+
+
+def extract_non_flag_args(args, value_flags=()):
+    positional = []
+    after_double_dash = False
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if after_double_dash:
+            positional.append(tok)
+            i += 1
+            continue
+        if tok == "--":
+            after_double_dash = True
+            i += 1
+            continue
+        if tok in value_flags:
+            i += 2
+            continue
+        if tok.startswith("-") and tok != "-":
+            i += 1
+            continue
+        positional.append(tok)
+        i += 1
+    return positional
+
+
+def unwrap_command(tokens):
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if ENV_ASSIGN_RE.match(tok):
+            idx += 1
+            continue
+        base = os.path.basename(tok)
+        if base in COMMAND_WRAPPERS:
+            idx += 1
+            while idx < len(tokens):
+                arg = tokens[idx]
+                if arg == "--":
+                    idx += 1
+                    break
+                if base == "env" and ENV_ASSIGN_RE.match(arg):
+                    idx += 1
+                    continue
+                if arg.startswith("-"):
+                    idx += 1
+                    if base in ("env", "nice", "sudo", "timeout") and arg in ("-u", "-C", "-n", "-k", "-s"):
+                        idx += 1
+                    continue
+                if base == "timeout" and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?[smhd]?", arg):
+                    idx += 1
+                    continue
+                break
+            continue
+        break
+    return tokens[idx:]
+
+
+def is_git_readonly_invocation(subcmd, sub_args):
+    if subcmd in GIT_READONLY_SUBCOMMANDS:
+        return True
+    if subcmd == "branch":
+        mutating = {
+            "-d",
+            "-D",
+            "-m",
+            "-M",
+            "-c",
+            "-C",
+            "-f",
+            "--force",
+            "--delete",
+            "--move",
+            "--copy",
+            "--edit-description",
+            "--set-upstream-to",
+            "--unset-upstream",
+        }
+        if any(a in mutating or a.startswith("--set-upstream-to=") for a in sub_args):
+            return False
+        pos = extract_non_flag_args(sub_args, value_flags=("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"))
+        return len(pos) == 0 or "-l" in sub_args or "--list" in sub_args
+    if subcmd == "tag":
+        if any(a in ("-d", "--delete", "-a", "-s", "-u", "-f", "--force", "-m") or a.startswith(("-m", "--message=")) for a in sub_args):
+            return False
+        pos = extract_non_flag_args(sub_args, value_flags=("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"))
+        return len(pos) == 0 or "-l" in sub_args or "--list" in sub_args or "-v" in sub_args or "--verify" in sub_args
+    if subcmd == "remote":
+        pos = extract_non_flag_args(sub_args)
+        return len(pos) == 0 or pos[0] in ("show", "get-url")
+    if subcmd == "config":
+        readonly_flags = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "--show-origin", "--show-scope"}
+        mutating_flags = {"--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section", "--edit", "-e"}
+        if any(a in mutating_flags for a in sub_args):
+            return False
+        return any(a in readonly_flags for a in sub_args)
+    if subcmd == "stash":
+        pos = extract_non_flag_args(sub_args)
+        return len(pos) > 0 and pos[0] in ("list", "show")
+    if subcmd == "worktree":
+        pos = extract_non_flag_args(sub_args)
+        return len(pos) > 0 and pos[0] == "list"
+    if subcmd == "submodule":
+        pos = extract_non_flag_args(sub_args)
+        return len(pos) == 0 or pos[0] == "status"
+    if subcmd == "symbolic-ref":
+        if any(a in ("-d", "--delete") for a in sub_args):
+            return False
+        pos = extract_non_flag_args(sub_args)
+        return len(pos) <= 1
+    return False
+
+
+def is_allowed_repo_git_pull(sub_args):
+    if "--ff-only" not in sub_args:
+        return False
+    for arg in sub_args:
+        if arg in GIT_PULL_FORBIDDEN_FLAGS or arg.startswith("--rebase="):
+            return False
+    return True
+
+
+def check_git_segment(args, seg_cwd, ctx):
+    git_cwd = seg_cwd
+    extra_targets = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "-C" and i + 1 < len(args):
+            git_cwd = resolve_dir_path(git_cwd, args[i + 1], ctx["home_dir"], ctx["owo_home"])
+            i += 2
+            continue
+        if tok.startswith("-C") and len(tok) > 2:
+            git_cwd = resolve_dir_path(git_cwd, tok[2:], ctx["home_dir"], ctx["owo_home"])
+            i += 1
+            continue
+        if tok in ("--git-dir", "--work-tree") and i + 1 < len(args):
+            extra_targets.append(args[i + 1])
+            i += 2
+            continue
+        if tok.startswith("--git-dir="):
+            extra_targets.append(tok.split("=", 1)[1])
+            i += 1
+            continue
+        if tok.startswith("--work-tree="):
+            extra_targets.append(tok.split("=", 1)[1])
+            i += 1
+            continue
+        if tok in GIT_GLOBAL_VALUE_FLAGS and i + 1 < len(args):
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        break
+
+    if i >= len(args):
+        return None
+
+    subcmd = args[i]
+    sub_args = args[i + 1 :]
+
+    if subcmd == "clone":
+        pos = extract_non_flag_args(sub_args, value_flags=("-b", "--branch", "-o", "--origin", "--depth", "-c", "--config", "--reference", "--separate-git-dir"))
+        dest = pos[1] if len(pos) >= 2 else git_cwd
+        return check_readonly_write(dest, git_cwd, ctx)
+
+    if subcmd == "init":
+        pos = extract_non_flag_args(sub_args, value_flags=("-b", "--initial-branch", "--separate-git-dir", "--template"))
+        dest = pos[0] if pos else git_cwd
+        return check_readonly_write(dest, git_cwd, ctx)
+
+    targets = [git_cwd] + extra_targets
+    for target in targets:
+        kind = readonly_target_kind(target, seg_cwd, ctx)
+        if kind is None:
+            continue
+        if is_git_readonly_invocation(subcmd, sub_args):
+            continue
+        if kind == "repo" and subcmd == "pull" and is_allowed_repo_git_pull(sub_args):
+            continue
+        return check_readonly_write(target, seg_cwd, ctx)
+    return None
+
+
+def check_dest_only_command(cmd, args, seg_cwd, ctx):
+    targets = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in ("-t", "--target-directory") and i + 1 < len(args):
+            targets.append(args[i + 1])
+            i += 2
+            continue
+        if tok.startswith("--target-directory="):
+            targets.append(tok.split("=", 1)[1])
+            i += 1
+            continue
+        i += 1
+    if targets:
+        for t in targets:
+            reason = check_readonly_write(t, seg_cwd, ctx)
+            if reason:
+                return reason
+        return None
+
+    value_flags = ("-t", "--target-directory", "-S", "--suffix")
+    if cmd == "install":
+        value_flags = value_flags + ("-m", "-o", "-g")
+    pos = extract_non_flag_args(args, value_flags=value_flags)
+    if cmd == "install" and any(a in ("-d", "--directory") for a in args):
+        candidates = pos
+    elif cmd == "rsync" and "--remove-source-files" in args:
+        candidates = pos
+    elif len(pos) >= 2:
+        candidates = [pos[-1]]
+    elif cmd == "ln" and len(pos) == 1:
+        candidates = [seg_cwd]
+    else:
+        candidates = []
+
+    for target in candidates:
+        reason = check_readonly_write(target, seg_cwd, ctx)
+        if reason:
+            return reason
+    return None
+
+
+def check_command_segment(seg_tokens, seg_cwd, ctx, depth):
+    if not seg_tokens:
+        return None
+
+    # First check output redirections and strip redirection tokens from command argv.
+    cmd_tokens = []
+    i = 0
+    while i < len(seg_tokens):
+        tok = seg_tokens[i]
+        if tok in (">&", "<&"):
+            i += 2
+            continue
+        if is_output_redirect_op(tok):
+            if i + 1 < len(seg_tokens):
+                target = seg_tokens[i + 1]
+                if not target.startswith("&"):
+                    reason = check_readonly_write(target, seg_cwd, ctx)
+                    if reason:
+                        return reason
+                i += 2
+                continue
+            i += 1
+            continue
+        if tok in ("<", "<<", "<<<"):
+            i += 2
+            continue
+        # Drop bare fd digit immediately preceding a redirection operator (e.g. "2" before ">" or ">&").
+        if tok.isdigit() and i + 1 < len(seg_tokens) and (
+            is_output_redirect_op(seg_tokens[i + 1]) or seg_tokens[i + 1] in (">&", "<&", "<")
+        ):
+            i += 1
+            continue
+        cmd_tokens.append(tok)
+        i += 1
+
+    # Recursively inspect command substitutions embedded inside quoted tokens.
+    if depth < 5:
+        for tok in seg_tokens:
+            for match in CMD_SUB_RE.finditer(tok):
+                inner = match.group(1) if match.group(1) is not None else match.group(2)
+                if inner:
+                    reason = check_shell_readonly_writes(inner, seg_cwd, ctx, depth + 1)
+                    if reason:
+                        return reason
+
+    cmd_tokens = unwrap_command(cmd_tokens)
+    if not cmd_tokens:
+        return None
+
+    cmd = os.path.basename(cmd_tokens[0])
+    args = cmd_tokens[1:]
+
+    if cmd in SHELL_INTERPRETERS and depth < 5:
+        for idx, arg in enumerate(args):
+            if (arg == "-c" or (arg.startswith("-") and not arg.startswith("--") and arg.endswith("c"))) and idx + 1 < len(args):
+                reason = check_shell_readonly_writes(args[idx + 1], seg_cwd, ctx, depth + 1)
+                if reason:
+                    return reason
+        return None
+
+    if cmd == "eval" and args and depth < 5:
+        return check_shell_readonly_writes(" ".join(args), seg_cwd, ctx, depth + 1)
+
+    if cmd == "git":
+        return check_git_segment(args, seg_cwd, ctx)
+
+    if cmd in ALWAYS_MUTATE_COMMANDS:
+        for target in extract_non_flag_args(args):
+            reason = check_readonly_write(target, seg_cwd, ctx)
+            if reason:
+                return reason
+        return None
+
+    if cmd in MODE_FIRST_MUTATE_COMMANDS:
+        pos = extract_non_flag_args(args)
+        for target in pos[1:]:
+            reason = check_readonly_write(target, seg_cwd, ctx)
+            if reason:
+                return reason
+        return None
+
+    if cmd in DEST_ONLY_MUTATE_COMMANDS:
+        return check_dest_only_command(cmd, args, seg_cwd, ctx)
+
+    if cmd == "dd":
+        for arg in args:
+            if arg.startswith("of="):
+                reason = check_readonly_write(arg[3:], seg_cwd, ctx)
+                if reason:
+                    return reason
+        return None
+
+    if cmd == "sed":
+        in_place = any(
+            a == "--in-place" or a.startswith("--in-place=") or is_short_flag_with(a, "i")
+            for a in args
+        )
+        if in_place:
+            for target in extract_non_flag_args(args, value_flags=("-e", "-f")):
+                if target:
+                    reason = check_readonly_write(target, seg_cwd, ctx)
+                    if reason:
+                        return reason
+        return None
+
+    if cmd in ("perl", "ruby"):
+        in_place = any(is_short_flag_with(a, "i") for a in args)
+        if in_place:
+            for target in extract_non_flag_args(args, value_flags=("-e", "-E")):
+                reason = check_readonly_write(target, seg_cwd, ctx)
+                if reason:
+                    return reason
+        return None
+
+    if cmd in ("awk", "gawk"):
+        in_place = any(a == "-iinplace" for a in args) or any(
+            args[j] == "-i" and j + 1 < len(args) and args[j + 1] == "inplace"
+            for j in range(len(args))
+        )
+        if in_place:
+            for target in extract_non_flag_args(args, value_flags=("-i", "-f", "-F", "-v")):
+                reason = check_readonly_write(target, seg_cwd, ctx)
+                if reason:
+                    return reason
+        return None
+
+    if cmd == "find":
+        roots = []
+        for a in args:
+            if a.startswith("-") or a in ("(", "!", ","):
+                break
+            roots.append(a)
+        if not roots:
+            roots = [seg_cwd]
+        if "-delete" in args:
+            for root in roots:
+                reason = check_readonly_write(root, seg_cwd, ctx)
+                if reason:
+                    return reason
+        for idx, a in enumerate(args):
+            if a in ("-fprint", "-fprintf", "-fls") and idx + 1 < len(args):
+                reason = check_readonly_write(args[idx + 1], seg_cwd, ctx)
+                if reason:
+                    return reason
+            if a in ("-exec", "-execdir", "-ok", "-okdir") and depth < 5:
+                inner = []
+                j = idx + 1
+                while j < len(args) and args[j] not in (";", "+"):
+                    inner.append(roots[0] if args[j] == "{}" else args[j])
+                    j += 1
+                reason = check_command_segment(inner, seg_cwd, ctx, depth + 1)
+                if reason:
+                    return reason
+        return None
+
+    if cmd == "patch":
+        targets = []
+        for idx, a in enumerate(args):
+            if a in ("-d", "--directory") and idx + 1 < len(args):
+                targets.append(args[idx + 1])
+            elif a.startswith("--directory="):
+                targets.append(a.split("=", 1)[1])
+        pos = extract_non_flag_args(args, value_flags=("-d", "--directory", "-p", "-i", "-o"))
+        for target in (targets or pos or [seg_cwd]):
+            reason = check_readonly_write(target, seg_cwd, ctx)
+            if reason:
+                return reason
+        return None
+
+    if cmd == "tar":
+        is_list = any(a in ("-t", "--list") or is_short_flag_with(a, "t") for a in args)
+        if not is_list:
+            extract_or_write = any(
+                a in ("-x", "--extract", "--get", "-c", "--create", "-r", "--append", "-u", "--update")
+                or any(is_short_flag_with(a, ch) for ch in ("x", "c", "r", "u"))
+                for a in args
+            )
+            if extract_or_write:
+                dest_dirs = []
+                for idx, a in enumerate(args):
+                    if a in ("-C", "--directory") and idx + 1 < len(args):
+                        dest_dirs.append(args[idx + 1])
+                    elif a.startswith("--directory="):
+                        dest_dirs.append(a.split("=", 1)[1])
+                    elif a in ("-f", "--file") and idx + 1 < len(args) and any(
+                        x in ("-c", "--create", "-r", "--append", "-u", "--update")
+                        or any(is_short_flag_with(x, ch) for ch in ("c", "r", "u"))
+                        for x in args
+                    ):
+                        dest_dirs.append(args[idx + 1])
+                for target in (dest_dirs or [seg_cwd]):
+                    reason = check_readonly_write(target, seg_cwd, ctx)
+                    if reason:
+                        return reason
+        return None
+
+    if cmd == "unzip":
+        readonly_unzip = any(a in ("-l", "-p", "-t", "-Z") for a in args)
+        if not readonly_unzip:
+            dest = seg_cwd
+            for idx, a in enumerate(args):
+                if a == "-d" and idx + 1 < len(args):
+                    dest = args[idx + 1]
+            return check_readonly_write(dest, seg_cwd, ctx)
+        return None
+
+    if cmd in INPLACE_COMPRESS_COMMANDS:
+        readonly_comp = any(a in ("-c", "--stdout", "--to-stdout", "-t", "--test", "-l", "--list") for a in args)
+        if not readonly_comp:
+            for target in extract_non_flag_args(args):
+                reason = check_readonly_write(target, seg_cwd, ctx)
+                if reason:
+                    return reason
+        return None
+
+    return None
+
+
+def check_shell_readonly_writes(command_text, cwd, ctx, depth=0):
+    if not command_text:
+        return None
+    if not ctx["repo_dirs"] and not ctx["plugin_dirs"]:
+        return None
+
+    lexer = shlex.shlex(command_text, posix=True, punctuation_chars="();<>|&\n")
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = False
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        # Fail-closed when malformed shell quoting references a read-only dir or runs inside one.
+        for tok in extract_shell_tokens(command_text):
+            reason = check_readonly_write(tok, cwd, ctx)
+            if reason:
+                return reason
+        return check_readonly_write(cwd, cwd, ctx)
+
+    seg_cwd = cwd
+    cwd_stack = []
+    dir_stack = []
+    current = []
+
+    def flush_segment():
+        nonlocal seg_cwd, current
+        if not current:
+            return None
+        seg = current
+        current = []
+        reason = check_command_segment(seg, seg_cwd, ctx, depth)
+        if reason:
+            return reason
+        unwrapped = unwrap_command(seg)
+        if unwrapped:
+            head = os.path.basename(unwrapped[0])
+            if head == "cd":
+                pos = extract_non_flag_args(unwrapped[1:])
+                if not pos:
+                    if ctx["home_dir"]:
+                        seg_cwd = ctx["home_dir"]
+                elif pos[0] != "-":
+                    seg_cwd = resolve_dir_path(seg_cwd, pos[0], ctx["home_dir"], ctx["owo_home"])
+            elif head == "pushd":
+                pos = extract_non_flag_args(unwrapped[1:])
+                if pos:
+                    dir_stack.append(seg_cwd)
+                    seg_cwd = resolve_dir_path(seg_cwd, pos[0], ctx["home_dir"], ctx["owo_home"])
+            elif head == "popd" and dir_stack:
+                seg_cwd = dir_stack.pop()
+        return None
+
+    for tok in tokens:
+        if tok in (";", "&&", "||", "|", "&", "\n"):
+            reason = flush_segment()
+            if reason:
+                return reason
+        elif tok == "(":
+            reason = flush_segment()
+            if reason:
+                return reason
+            cwd_stack.append(seg_cwd)
+        elif tok == ")":
+            reason = flush_segment()
+            if reason:
+                return reason
+            if cwd_stack:
+                seg_cwd = cwd_stack.pop()
+        else:
+            current.append(tok)
+
+    return flush_segment()
 
 
 def extract_shell_tokens(command_text):
@@ -523,6 +1162,9 @@ def main():
             reason = check_secret_path(token, effective_cwd, ctx, is_shell=True)
             if reason:
                 emit_deny(mode, reason)
+        readonly_reason = check_shell_readonly_writes(command_text, effective_cwd, ctx)
+        if readonly_reason:
+            emit_deny(mode, readonly_reason)
         emit_allow(mode)
 
     for candidate_path in extract_path_args(tool_name, tool_args, cwd):
