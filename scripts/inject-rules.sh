@@ -32,7 +32,7 @@ import re
 import sys
 
 MAX_EXPANDED_CHARS = 9800
-WORKFLOW_SECTION_RE = re.compile(r"(?m)^## Workflow\n.*?(?=^## |\Z)", re.DOTALL)
+WORKFLOW_SECTION_RE = re.compile(r"(?ms)^## Workflow[ \t]*(?:\n|\Z).*?(?=^#{1,2} |\Z)")
 
 
 def strip_driver_workflow(text: str) -> str:
@@ -47,7 +47,7 @@ rules_path = os.path.join(plugin_root, "rules", "AGENTS.md")
 try:
     with open(rules_path, "r", encoding="utf-8") as fh:
         raw_rules = fh.read()
-except OSError as exc:
+except (OSError, UnicodeDecodeError) as exc:
     sys.stderr.write(f"inject-rules.sh: failed to read {rules_path}: {exc}\n")
     sys.exit(1)
 

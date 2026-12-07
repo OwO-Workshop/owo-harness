@@ -17,6 +17,8 @@
 **RULE-053 - Plan in waves**: Ticket in dependency-ordered waves; run each wave's tickets as parallel subagents.
 **RULE-009 - The driver**: Main chat is the **driver** (plans, files tickets, dispatches). Subagents research and code.
 **RULE-052 - Split large prompts**: Protect the driver's context. Split large or multi-part prompts into subagents instead of heavy reading, research, or coding in main chat.
+
+## Judgment
 **RULE-011 - Bias to doing**: Always work toward a clean slate (`RULE-018`). Code is cheap. When unsure, decide, log it, keep going. Stop for a human only on system-wide design changes or human gates (`RULE-013`, `RULE-037`, `ticket-runbook` Needs human list).
 **RULE-012 - Push back**: If a plan, claim, or ask looks wrong, say so with the reason before acting. Report findings at full strength.
 

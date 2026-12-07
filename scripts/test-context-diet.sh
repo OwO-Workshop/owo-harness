@@ -273,10 +273,15 @@ for path in skill_files:
         errors.append(f"{rel}: missing YAML frontmatter")
         continue
     fm = []
+    closed = False
     for line in lines[1:]:
         if line.strip() == "---":
+            closed = True
             break
         fm.append(line.rstrip("\n"))
+    if not closed:
+        errors.append(f"{rel}: unterminated YAML frontmatter")
+        continue
     hidden = any(
         line.startswith("disable-model-invocation:") and line.split(":", 1)[1].strip().lower() == "true"
         for line in fm
@@ -288,8 +293,12 @@ for path in skill_files:
     if len(desc_lines) != 1:
         errors.append(f"{rel}: expected 1 description: line, found {len(desc_lines)}")
         continue
-    val = desc_lines[0].split(":", 1)[1].strip()
-    if not val:
+    raw_val = desc_lines[0].split(":", 1)[1].strip()
+    if not raw_val or raw_val in ("|", ">", "|-", ">-", "|+", ">+"):
+        errors.append(f"{rel}: description: must be a non-empty single-line scalar (got {raw_val!r})")
+        continue
+    val = raw_val[1:-1] if len(raw_val) >= 2 and raw_val[0] == raw_val[-1] and raw_val[0] in ("'", '"') else raw_val
+    if not val.strip():
         errors.append(f"{rel}: empty description:")
         continue
     val_bytes = len(val.encode("utf-8"))
@@ -350,8 +359,8 @@ for token in ("## Workflow", "**RULE-003 - ", "**RULE-009 - ", "**RULE-052 - ", 
 for token in ("## Workflow", "**RULE-003 - ", "**RULE-009 - ", "**RULE-052 - ", "**RULE-053 - "):
     assert token not in subagent_ctx, f"SubagentStart must omit driver-only {token}"
 
-# SubagentStart retains non-driver sections
-for token in ("## Paths & On-Demand Guides", "## Code", "**RULE-025 - ", "**RULE-030 - ", "## Git", "**RULE-033 - ", "**RULE-035 - ", "## Outside systems", "## Reporting & cleanup"):
+# SubagentStart retains non-driver sections (including Judgment RULE-011/012)
+for token in ("## Paths & On-Demand Guides", "## Judgment", "**RULE-011 - ", "**RULE-012 - ", "## Code", "**RULE-025 - ", "**RULE-030 - ", "## Git", "**RULE-033 - ", "**RULE-035 - ", "## Outside systems", "## Reporting & cleanup"):
     assert token in subagent_ctx, f"SubagentStart missing {token}"
 
 saved = len(session_ctx.encode("utf-8")) - len(subagent_ctx.encode("utf-8"))
