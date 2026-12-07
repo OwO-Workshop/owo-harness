@@ -51,19 +51,19 @@ clean_slate_audit="$repo_root/skills/clean-slate-audit/SKILL.md"
 agent_fuzzing="$repo_root/skills/agent-fuzzing/SKILL.md"
 control_panel="$repo_root/skills/control-panel/SKILL.md"
 
-# 1. Context diet ceiling on rules/AGENTS.md (strictly <= 5000 bytes)
+# 1. Context diet ceiling on rules/AGENTS.md (strictly < 4200 bytes)
 check_agents_size() {
     [ -f "$agents_md" ] || return 1
     local byte_count
     byte_count="$(wc -c < "$agents_md" | tr -d '[:space:]')"
-    if [ "$byte_count" -le 5000 ]; then
+    if [ "$byte_count" -lt 4200 ]; then
         return 0
     else
-        echo "      rules/AGENTS.md is ${byte_count} bytes (ceiling: 5000)" >&2
+        echo "      rules/AGENTS.md is ${byte_count} bytes (must be < 4200)" >&2
         return 1
     fi
 }
-check "rules/AGENTS.md is <= 5000 bytes" check_agents_size
+check "rules/AGENTS.md is < 4200 bytes" check_agents_size
 
 # 2. All 22 Bucket 1 core rule IDs present as rule headers in rules/AGENTS.md
 bucket1_rules=(
@@ -82,18 +82,15 @@ check "rules/AGENTS.md has zero \$OWO_HOME/harness/ references" bash -c "! grep 
 for guide in programming.md voice.md workflow.md audits.md; do
     check "rules/AGENTS.md references __PLUGIN_ROOT__/guides/$guide" grep -qF "__PLUGIN_ROOT__/guides/$guide" "$agents_md"
 done
-check "rules/AGENTS.md keeps \$OWO_HOME/ machine-local paths" grep -qF '$OWO_HOME/credentials/' "$agents_md"
-check "rules/AGENTS.md notes zero-token hooks for RULE-036, RULE-039, RULE-021, RULE-047" bash -c '
-    grep -q "RULE-036" "$1" && grep -q "RULE-039" "$1" && grep -q "RULE-021" "$1" && grep -q "RULE-047" "$1"
+check "rules/AGENTS.md keeps \$OWO_HOME/credentials/ pointer in RULE-037" grep -qF '$OWO_HOME/credentials/' "$agents_md"
+check "rules/AGENTS.md drops zero-token hook recap (RULE-036/039/021 emitted just-in-time by hooks)" bash -c '
+    ! grep -q "RULE-036" "$1" && ! grep -q "RULE-039" "$1" && ! grep -q "RULE-021" "$1"
 ' _ "$agents_md"
-check "rules/AGENTS.md keeps RULE-036 secret-access scoped script reference" bash -c '
-    grep -qF "\$OWO_HOME/secret-access/" "$1" && grep -qF "__PLUGIN_ROOT__/tools/secret-access/README.md" "$1"
+check "rules/AGENTS.md moves machine-local secret-access and repos pull lookup out of always-on prose" bash -c '
+    ! grep -qF "\$OWO_HOME/secret-access/" "$1" && ! grep -qF "pull -q --ff-only" "$1"
 ' _ "$agents_md"
-check "rules/AGENTS.md keeps RULE-039 pull-first command beside \$OWO_HOME/repos/" bash -c '
-    grep -qF "\$OWO_HOME/repos/" "$1" && grep -qF "pull -q --ff-only" "$1"
-' _ "$agents_md"
-check "rules/AGENTS.md clarifies RULE-047 native auto-open vs standalone HTML artifact skill" bash -c '
-    grep -q "native artifact auto-open" "$1" && grep -q "standalone HTML" "$1" && grep -q "artifact skill" "$1"
+check "rules/AGENTS.md keeps RULE-025 judgment-focused without linter token list" bash -c '
+    grep -q "PROG-068" "$1" && ! grep -q "unwrap()" "$1" && ! grep -q "expect()" "$1" && ! grep -q "bare \`except:\`" "$1"
 ' _ "$agents_md"
 check "rules/AGENTS.md defaults substantive output to artifacts and auto-opens without being asked" bash -c '
     grep -q "RULE-045" "$1" && grep -qi "automatically open" "$1" && grep -qi "without being asked" "$1"
@@ -144,6 +141,15 @@ check "guides/workflow.md makes clean slate the standing goal and points to driv
     grep -qi "standing goal" "$1" && grep -q "drive-to-clean-slate" "$1"
 ' _ "$workflow_md"
 check "guides/workflow.md defines <scratchpad>" bash -c '[ -f "$1" ] && grep -qF "<scratchpad>" "$1"' _ "$workflow_md"
+check "guides/workflow.md holds relocated \$OWO_HOME machine-local paths and repos pull command" bash -c '
+    [ -f "$1" ] &&
+    grep -qF "\$OWO_HOME/credentials/" "$1" &&
+    grep -qF "\$OWO_HOME/secret-access/" "$1" &&
+    grep -qF "tools/secret-access/README.md" "$1" &&
+    grep -qF "\$OWO_HOME/repos/" "$1" &&
+    grep -qF "pull -q --ff-only" "$1" &&
+    grep -qF "\$OWO_HOME/extensions/" "$1"
+' _ "$workflow_md"
 
 # 5b. guides/audits.md
 for rule_id in RULE-020 RULE-022 RULE-023 RULE-046; do
@@ -238,6 +244,129 @@ check "tools/artifact/README.md points RULE-045 to skills/artifact/SKILL.md" bas
 check "docs/DESIGN-PLUGIN.md removes deleted guides/extensions.md from tree and fixes secret-guard.sh args" bash -c '
     ! grep -q "└── extensions.md" "$1" && ! grep -q -- "--format claude" "$1"
 ' _ "$design_doc"
+
+# 9. Visible skill frontmatter description: byte ceiling (writing-for-agents)
+check_skill_descriptions() {
+    python3 - "$repo_root" <<'PY'
+import glob
+import os
+import sys
+
+root = sys.argv[1]
+MAX_TOTAL_BYTES = 1050
+MAX_PER_SKILL_BYTES = 160
+
+skill_files = sorted(glob.glob(os.path.join(root, "skills", "*", "SKILL.md")))
+if not skill_files:
+    sys.stderr.write("      no skills/*/SKILL.md files found\n")
+    sys.exit(1)
+
+total_bytes = 0
+visible_count = 0
+errors = []
+
+for path in skill_files:
+    rel = os.path.relpath(path, root)
+    with open(path, "r", encoding="utf-8") as fh:
+        lines = fh.readlines()
+    if not lines or lines[0].strip() != "---":
+        errors.append(f"{rel}: missing YAML frontmatter")
+        continue
+    fm = []
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        fm.append(line.rstrip("\n"))
+    hidden = any(
+        line.startswith("disable-model-invocation:") and line.split(":", 1)[1].strip().lower() == "true"
+        for line in fm
+    )
+    if hidden:
+        continue
+    visible_count += 1
+    desc_lines = [line for line in fm if line.startswith("description:")]
+    if len(desc_lines) != 1:
+        errors.append(f"{rel}: expected 1 description: line, found {len(desc_lines)}")
+        continue
+    val = desc_lines[0].split(":", 1)[1].strip()
+    if not val:
+        errors.append(f"{rel}: empty description:")
+        continue
+    val_bytes = len(val.encode("utf-8"))
+    total_bytes += val_bytes
+    if val_bytes > MAX_PER_SKILL_BYTES:
+        errors.append(f"{rel}: description is {val_bytes} B (ceiling: {MAX_PER_SKILL_BYTES} B)")
+
+if visible_count == 0:
+    errors.append("no visible skills found")
+if total_bytes > MAX_TOTAL_BYTES:
+    errors.append(f"total visible skill description bytes is {total_bytes} B (ceiling: {MAX_TOTAL_BYTES} B)")
+
+if errors:
+    for err in errors:
+        sys.stderr.write(f"      {err}\n")
+    sys.exit(1)
+PY
+}
+check "visible skills/*/SKILL.md descriptions stay <= 1050 B total and <= 160 B each" check_skill_descriptions
+
+# 10. scripts/inject-rules.sh differentiates SessionStart (driver) vs SubagentStart (leaner)
+check_inject_rules_split() {
+    python3 - "$repo_root" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+root = sys.argv[1]
+script = os.path.join(root, "scripts", "inject-rules.sh")
+
+def run_inject(event_name, plugin_root=root):
+    env = dict(os.environ, CLAUDE_PLUGIN_ROOT=plugin_root)
+    proc = subprocess.run(
+        ["bash", script, event_name],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    data = json.loads(proc.stdout)
+    out = data["hookSpecificOutput"]
+    assert out["hookEventName"] == event_name, out
+    return out["additionalContext"]
+
+session_ctx = run_inject("SessionStart")
+subagent_ctx = run_inject("SubagentStart")
+
+assert "__PLUGIN_ROOT__" not in session_ctx, "SessionStart left __PLUGIN_ROOT__ unexpanded"
+assert "__PLUGIN_ROOT__" not in subagent_ctx, "SubagentStart left __PLUGIN_ROOT__ unexpanded"
+
+# SessionStart (driver) keeps ## Workflow orchestration
+for token in ("## Workflow", "**RULE-003 - ", "**RULE-009 - ", "**RULE-052 - ", "**RULE-053 - "):
+    assert token in session_ctx, f"SessionStart missing {token}"
+
+# SubagentStart skips driver-only ## Workflow orchestration
+for token in ("## Workflow", "**RULE-003 - ", "**RULE-009 - ", "**RULE-052 - ", "**RULE-053 - "):
+    assert token not in subagent_ctx, f"SubagentStart must omit driver-only {token}"
+
+# SubagentStart retains non-driver sections
+for token in ("## Paths & On-Demand Guides", "## Code", "**RULE-025 - ", "**RULE-030 - ", "## Git", "**RULE-033 - ", "**RULE-035 - ", "## Outside systems", "## Reporting & cleanup"):
+    assert token in subagent_ctx, f"SubagentStart missing {token}"
+
+saved = len(session_ctx.encode("utf-8")) - len(subagent_ctx.encode("utf-8"))
+assert saved >= 800, f"SubagentStart saved only {saved} B (expected >= 800 B)"
+
+# Fixture without ## Workflow passes cleanly through SubagentStart
+with tempfile.TemporaryDirectory() as td:
+    os.makedirs(os.path.join(td, "rules"))
+    with open(os.path.join(td, "rules", "AGENTS.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Fixture\nPath: __PLUGIN_ROOT__/guides/voice.md\n")
+    fixture_ctx = run_inject("SubagentStart", plugin_root=td)
+    assert f"{td}/guides/voice.md" in fixture_ctx, fixture_ctx
+PY
+}
+check "inject-rules.sh omits driver-only ## Workflow on SubagentStart and keeps full payload on SessionStart" check_inject_rules_split
 
 echo ""
 if [ "$failure_count" -eq 0 ]; then

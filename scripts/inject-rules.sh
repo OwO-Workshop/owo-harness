@@ -28,9 +28,17 @@ done
 exec python3 - "$event_name" "$plugin_root" <<'PY'
 import json
 import os
+import re
 import sys
 
 MAX_EXPANDED_CHARS = 9800
+WORKFLOW_SECTION_RE = re.compile(r"(?m)^## Workflow\n.*?(?=^## |\Z)", re.DOTALL)
+
+
+def strip_driver_workflow(text: str) -> str:
+    stripped = WORKFLOW_SECTION_RE.sub("", text)
+    return re.sub(r"\n{3,}", "\n\n", stripped)
+
 
 event_name = sys.argv[1]
 plugin_root = sys.argv[2]
@@ -43,7 +51,8 @@ except OSError as exc:
     sys.stderr.write(f"inject-rules.sh: failed to read {rules_path}: {exc}\n")
     sys.exit(1)
 
-expanded_rules = raw_rules.replace("__PLUGIN_ROOT__", plugin_root)
+selected_rules = strip_driver_workflow(raw_rules) if event_name == "SubagentStart" else raw_rules
+expanded_rules = selected_rules.replace("__PLUGIN_ROOT__", plugin_root)
 if len(expanded_rules) >= MAX_EXPANDED_CHARS:
     sys.stderr.write(
         f"inject-rules.sh: expanded {rules_path} is {len(expanded_rules)} chars "

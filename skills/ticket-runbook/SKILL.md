@@ -1,6 +1,6 @@
 ---
 name: ticket-runbook
-description: "Ticket runbook: the 13 steps every ticket (a GitHub issue or a local ticket file) runs, sized by tier, under the golden rules for code. Use whenever you work a ticket, or need to know how cleanup is done."
+description: "Ticket runbook: 13-step lifecycle (tiered) and golden rules for working any GitHub or local ticket end to end."
 ---
 
 # Ticket runbook

@@ -1,6 +1,6 @@
 ---
 name: agent-fuzzing
-description: "Agent fuzzing: a team of subagents tries to break a system, with a fresh random draw of techniques, surfaces and layout each run; a separate subagent researches each finding into a suggested ticket, and a reviewer per ticket decides whether it is worth fixing. Use for an agent fuzzing audit, daily or manual, before a release, or when asked to fuzz or break a system."
+description: "Agent fuzzing: adversarial subagent team probes a system and files reviewed findings. Use for fuzz audits or pre-release."
 ---
 
 # Agent fuzzing
