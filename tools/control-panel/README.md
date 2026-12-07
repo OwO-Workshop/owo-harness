@@ -10,7 +10,7 @@ Every command takes `--state DIR`, the state folder, which defaults to `$OWO_HOM
 
 | Command | Does |
 |---|---|
-| `serve [--port N] [--web DIR] [--route panel\|doctor\|update\|install] [--no-browser]` | Runs the server in the foreground and opens the page, unless `--no-browser`. Refuses if a server already runs on this state folder. Starts with an empty event log, `answers/` and `inbox/`. `--port` defaults to a free one, `--web` to `$OWO_HOME/harness/tools/control-panel/web`, `--route` to `panel` (the URL's `#` part). Its first line is `{"url", "port", "state"}` |
+| `serve [--port N] [--web DIR] [--route panel\|doctor\|update\|install] [--no-browser]` | Runs the server in the foreground and opens the panel as an OwO Mux webview session (`owo-mux ctl ui open --surface harness`) when Mux is live, else in the default browser, unless `--no-browser`. Refuses if a server already runs on this state folder. Starts with an empty event log, `answers/` and `inbox/`. `--port` defaults to a free one, `--web` to `$OWO_HOME/harness/tools/control-panel/web`, `--route` to `panel` (the URL's `#` part). Its first line is `{"url", "port", "state"}` |
 | `say '<event json>'` | Appends one event to the log. Prints `{"ok": true, "seq": N}`, the event's place in the log |
 | `ask <id> '<question json>' [--timeout SECONDS]` | Appends the question unchanged, waits for its answer and prints it. The JSON is the whole event and must hold `"id":"<id>"` exactly |
 | `inbox [--timeout SECONDS]` | Waits for the next instruction from the page, prints it and moves it to `inbox/done/` |
