@@ -1,6 +1,6 @@
 # ticket-close
 
-Closes a ticket at step 13 of `ticket-runbook`, the one checked way to close it. It refuses while any Rollout step from 1 to 12 is unticked, or ticked with no `step N:` log comment; a step marked `- [-]` (n/a) needs no log. Once every step passes, it closes the issue and removes its `runbook:` labels. Other labels stay.
+Closes a ticket at step 13 of `ticket-runbook`, the one checked way to close it. It refuses while any Rollout step from 1 to 12 is unticked, or ticked with no `step N:` log comment; a step marked `- [-]` (n/a) needs no log. Once every step passes, it harvests unique `ratchet-candidate:` and `step 6: back to step 3` lines into `## Ratchet queue` in `$OWO_HOME/audits/<project>.md`, closes the issue, and removes its `runbook:` labels. Other labels stay.
 
 ```
 "$OWO_HOME/harness/tools/ticket-close/ticket-close.sh" <issue> [--repo <owner/repo>] [--dry-run]

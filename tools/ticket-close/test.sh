@@ -16,7 +16,7 @@ case "$*" in
 esac
 EOF
 chmod +x "$tmp/bin/gh"
-export PATH="$tmp/bin:$PATH" FIXTURE="$tmp" FAKE_LOG="$tmp/gh.log"
+export PATH="$tmp/bin:$PATH" FIXTURE="$tmp" FAKE_LOG="$tmp/gh.log" OWO_HOME="$tmp/owo"
 sep='<<<end-of-comment>>>'
 failures=0
 
@@ -88,5 +88,139 @@ expect "unknown flag" 2 "usage" -- 7 --force
 
 fixture
 FAKE_FAIL=1 expect "gh failure" 2 "couldn't read" -- 7
+
+# --- Ratchet harvesting tests ---
+assert_file_contains() {
+  local name=$1 file=$2 needle=$3
+  if [ ! -f "$file" ] || ! grep -qF -- "$needle" "$file"; then
+    echo "FAIL $name: '$needle' not found in $file"; failures=$((failures + 1))
+  fi
+}
+
+assert_file_lacks() {
+  local name=$1 file=$2 needle=$3
+  if [ -f "$file" ] && grep -qF -- "$needle" "$file"; then
+    echo "FAIL $name: unexpected '$needle' in $file"; failures=$((failures + 1))
+  fi
+}
+
+# 1. No ratchet lines -> audit file is not created
+rm -rf "$OWO_HOME"
+fixture
+expect "no ratchet lines leaves audits untouched" 0 "closed #7" -- 7 --repo o/r
+if [ -e "$OWO_HOME/audits/o-r.md" ]; then
+  echo "FAIL no ratchet lines: unexpectedly created $OWO_HOME/audits/o-r.md"; failures=$((failures + 1))
+fi
+
+# 2. Extracts ratchet-candidate: (bare, bulleted, CRLF) and step 6 bounce; ignores fences, prose, and ratchet: none
+rm -rf "$OWO_HOME"
+fixture
+{
+  printf '2026-12-07 step 4: fixed review findings\r\n'
+  printf 'ratchet-candidate: missing CRLF strip -> add awk CRLF fixture\r\n'
+  printf '  - ratchet-candidate: duplicate candidate -> dedupe in awk\n'
+  printf '  - ratchet-candidate: duplicate candidate -> dedupe in awk\n'
+  printf 'ratchet: none (one-off typo)\n'
+  printf 'prose mentioning `ratchet-candidate:` should not trigger\n'
+  printf '```\nratchet-candidate: inside fenced code -> ignore me\n```\n'
+  printf '%s\n' "$sep"
+  printf '2026-12-07 step 6: back to step 3, round 1 (lint failed on trailing space)\n'
+  printf 'ratchet-candidate: trailing space -> enable whitespace lint\n'
+  printf '%s\n' "$sep"
+} >> "$tmp/comments.txt"
+expect "harvests ratchet-candidate and step 6 bounce" 0 "closed #7" -- 7 --repo o/r
+audit_file="$OWO_HOME/audits/o-r.md"
+assert_file_contains "has Ratchet queue header" "$audit_file" "## Ratchet queue"
+assert_file_contains "harvested CRLF candidate" "$audit_file" "- #7 | ratchet-candidate: missing CRLF strip -> add awk CRLF fixture"
+assert_file_contains "harvested bulleted candidate" "$audit_file" "- #7 | ratchet-candidate: duplicate candidate -> dedupe in awk"
+assert_file_contains "harvested step 6 bounce without date" "$audit_file" "- #7 | step 6: back to step 3, round 1 (lint failed on trailing space)"
+assert_file_contains "harvested second candidate" "$audit_file" "- #7 | ratchet-candidate: trailing space -> enable whitespace lint"
+assert_file_lacks "omits date prefix (RULE-021 safety)" "$audit_file" "2026-12-07"
+assert_file_lacks "ignores ratchet: none" "$audit_file" "ratchet: none"
+assert_file_lacks "ignores prose mention" "$audit_file" "prose mentioning"
+assert_file_lacks "ignores fenced code block" "$audit_file" "inside fenced code"
+dup_count=$(grep -cF -- "- #7 | ratchet-candidate: duplicate candidate -> dedupe in awk" "$audit_file")
+if [ "$dup_count" != "1" ]; then
+  echo "FAIL in-batch dedupe: expected 1 occurrence, got $dup_count"; failures=$((failures + 1))
+fi
+
+# 3. Re-running with same + new candidate deduplicates existing and inserts inside ## Ratchet queue before later sections
+cat > "$audit_file" <<'EOF'
+# o-r
+
+## Ratchet queue
+
+- #7 | ratchet-candidate: missing CRLF strip -> add awk CRLF fixture
+
+## Audit log
+
+- 2026-12-01 | clean-slate-audit | daily | 0 open issues
+EOF
+fixture
+{
+  printf 'ratchet-candidate: missing CRLF strip -> add awk CRLF fixture\n'
+  printf 'ratchet-candidate: new class -> new lint\n'
+  printf '%s\n' "$sep"
+} >> "$tmp/comments.txt"
+expect "idempotent insert before next section" 0 "closed #7" -- 7 --repo o/r
+dup_count=$(grep -cF -- "- #7 | ratchet-candidate: missing CRLF strip -> add awk CRLF fixture" "$audit_file")
+if [ "$dup_count" != "1" ]; then
+  echo "FAIL cross-run dedupe: expected 1 occurrence, got $dup_count"; failures=$((failures + 1))
+fi
+assert_file_contains "appended new entry" "$audit_file" "- #7 | ratchet-candidate: new class -> new lint"
+assert_file_contains "preserved Audit log section" "$audit_file" "- 2026-12-01 | clean-slate-audit | daily | 0 open issues"
+# Verify new entry sits before ## Audit log
+new_line=$(grep -nF -- "- #7 | ratchet-candidate: new class -> new lint" "$audit_file" | cut -d: -f1)
+log_line=$(grep -nF -- "## Audit log" "$audit_file" | cut -d: -f1)
+if [ "$new_line" -ge "$log_line" ]; then
+  echo "FAIL section placement: new entry (line $new_line) must precede ## Audit log (line $log_line)"; failures=$((failures + 1))
+fi
+
+# 4. Existing audit file without ## Ratchet queue appends section cleanly
+cat > "$audit_file" <<'EOF'
+# o-r
+
+- 2026-12-01 | clean-slate-audit | daily | 0 open issues
+EOF
+fixture
+printf 'ratchet-candidate: bare except -> AST gate\n%s\n' "$sep" >> "$tmp/comments.txt"
+expect "appends Ratchet queue to existing log" 0 "closed #7" -- 7 --repo o/r
+assert_file_contains "kept prior log line" "$audit_file" "- 2026-12-01 | clean-slate-audit | daily | 0 open issues"
+assert_file_contains "added Ratchet queue" "$audit_file" "## Ratchet queue"
+assert_file_contains "added entry under Ratchet queue" "$audit_file" "- #7 | ratchet-candidate: bare except -> AST gate"
+
+# 5. --dry-run does not write to audit file
+rm -rf "$OWO_HOME"
+fixture
+printf 'ratchet-candidate: dry-run check -> never write\n%s\n' "$sep" >> "$tmp/comments.txt"
+expect "dry run skips audit write" 0 "would harvest 1 ratchet" -- 7 --repo o/r --dry-run
+if [ -e "$OWO_HOME/audits/o-r.md" ]; then
+  echo "FAIL dry run wrote audit file"; failures=$((failures + 1))
+fi
+
+# 6. Failed Rollout check does not write to audit file (PROG-064)
+rm -rf "$OWO_HOME"
+fixture 9=" "
+printf 'ratchet-candidate: unticked step -> must not write\n%s\n' "$sep" >> "$tmp/comments.txt"
+expect "failed rollout skips audit write" 1 "step 9: not ticked" -- 7 --repo o/r
+if [ -e "$OWO_HOME/audits/o-r.md" ]; then
+  echo "FAIL failed rollout wrote audit file"; failures=$((failures + 1))
+fi
+
+# 7. Without --repo, derives <owner>-<repo>.md from git origin remote
+rm -rf "$OWO_HOME"
+mkdir -p "$tmp/fake-repo"
+git -C "$tmp/fake-repo" init -q
+git -C "$tmp/fake-repo" remote add origin "https://github.com/Acme-Org/widget.git"
+fixture
+printf 'ratchet-candidate: remote slug -> Acme-Org-widget.md\n%s\n' "$sep" >> "$tmp/comments.txt"
+(cd "$tmp/fake-repo" && bash "$here/ticket-close.sh" 7 >/dev/null)
+assert_file_contains "git remote derived audit file" "$OWO_HOME/audits/Acme-Org-widget.md" "- #7 | ratchet-candidate: remote slug -> Acme-Org-widget.md"
+
+# 8. Unsafe --repo slug rejected (fail closed)
+rm -rf "$OWO_HOME"
+fixture
+printf 'ratchet-candidate: traversal -> reject\n%s\n' "$sep" >> "$tmp/comments.txt"
+expect "unsafe repo slug rejected" 2 "invalid" -- 7 --repo ../evil/repo
 
 [ "$failures" = 0 ] && echo "all checks passed" || { echo "$failures failed"; exit 1; }
