@@ -838,7 +838,7 @@ for required in (
     "owo_maker_*",
     "owo_print_*",
     "owo_harness_*",
-    "owo ui mcp",
+    "owo ui config",
     "owo config",
     "owo mcp",
     "owo ui <surface>[/<path>]",

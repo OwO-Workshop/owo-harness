@@ -5,7 +5,7 @@ description: "OwO Helper (/owo): bootstrap all installed OwO MCP services and dr
 
 # OwO Helper (`/owo`)
 
-Interactive helper for The OwO Line across any coding agent (Claude Code, Codex, Antigravity, OpenCode, Goose, Cursor, Aider, or plain shell). Canonical specs live in `.owo-spec/CHARTER.md`, `.owo-spec/products/owo-control.md`, and `.owo-spec/ui-kit/README.md`.
+Interactive helper for The OwO Line. Canonical specs live in `.owo-spec/CHARTER.md`, `.owo-spec/products/owo-control.md`, and `.owo-spec/ui-kit/README.md`.
 
 ## 1. Bootstrap (Run First on Activation)
 
@@ -13,8 +13,8 @@ Before acting on the user's request, build a live picture of the suite:
 
 1. Call `owo_control_get_status`, `owo_control_list_services`, and `owo_config_status`.
 2. Inspect the `owo_*` MCP tools currently available in your session.
-3. **CLI fallback:** If `owo` MCP is absent, check `command -v owo` and run `owo status --json` and `owo mcp doctor --json` via shell.
-4. **When `owo` is not installed:** Report that `owo` (`OwO-Workshop/owo-control` / `Formula/owo.rb`) is missing, keep inspection read-only against `.owo-spec/schemas/v1/`, or use the `control-panel` skill for `OwO Harness` setup. Always honor Pillar 5 gates rather than hand-editing `~/.config/owo/`.
+3. **CLI fallback:** If those bootstrap MCP tools are absent or disabled (e.g., under `--profile maker|hardware`), check `command -v owo` and run `owo status --json` and `owo mcp doctor --json` via shell.
+4. **When `owo` is not installed:** Report that `owo` (`OwO-Workshop/owo-control` / `Formula/owo.rb`) is missing, keep inspection read-only against `.owo-spec/schemas/v1/`, or use the `control-panel` skill for `OwO Harness` setup.
 
 **Done when** you know every installed/running OwO service, its `mcp-policy.toml` tier (`allow` / `read-only` / `prompt-user` / `off`), and which `owo_*` tools are live.
 
@@ -33,7 +33,7 @@ Route natural-language requests (e.g., *"spin up 3 sessions in mux and rename th
 | OwO Print | `owo_print_*` | `read-only` — starting prints, FTPS uploads, heating/motion, plate-clear confirmation & `print.toml` writes -> `prompt-user` |
 | OwO Harness & Monitor | `owo_harness_*` | `read-only` — Zone A mutations/executors -> `prompt-user` |
 
-- **Build verification (Zone B3, `OwO-Workshop/owo-control#35`):**
+- **Build verification (Zone B3):**
   - Call `owo_control_verify_installed` to verify all installed OwO builds on demand (SHA-256 + `codesign` / `stapler` + offline `.sigstore.json` verification).
   - Call `owo_control_verify_build` to verify any downloaded release artifact on demand against `SHA256SUMS.txt` and its `.sigstore.json` bundle.
 - **Declarative config:** Non-secret config lives in `~/.config/owo/{owo,mux,speak,hardware,macros,maker,print,harness,mcp-policy}.toml` (`0700` dir, `0600` files, validated against `.owo-spec/schemas/v1/*.schema.json`; shell consumers read `owo config export-env`).
@@ -45,7 +45,7 @@ Route natural-language requests (e.g., *"spin up 3 sessions in mux and rename th
 When a requested service is stopped, missing, or set to `off` in `mcp-policy.toml`:
 
 1. Report its exact status and policy tier from bootstrap.
-2. Offer to start the service or open `owo ui mcp` (or `owo ui <surface>`) so the user can adjust `mcp-policy.toml` or launch it.
+2. Offer to start the service or open `owo ui config` (MCP policy view) or `owo ui <surface>` so the user can adjust `mcp-policy.toml` or launch it.
 
 ## 4. Pillar 5 Micro-Approval Cards & Physical Safety
 
@@ -71,7 +71,7 @@ owo ui hardware/setup --detach --json
 owo ui print/jobs --detach --json
 ```
 
-- **Canonical surfaces:** `config` (shared `owo.toml`, themes, profiles, MCP policy view), `mcp` (MCP policy & service tiers), `mux`, `speak`, `hardware` (Terminal & Pad configurator via `owo-hw-broker`), `macros` (OwO Macros hotkeys, keypad profiles, actions, permissions), `maker` (OwO Maker local CAD/ECAD/Blender/DFM), `harness`, `install` (3-zone add-on installer), `approve` (Micro-Approval Cards), and `print` (OwO Print). Unknown surfaces and invalid subpaths (`..`, control chars, segments starting with `-`, > 128 bytes) fail closed.
+- **Canonical surfaces:** `config` (shared `owo.toml`, themes, profiles, MCP policy view), `mux`, `speak`, `hardware` (Terminal & Pad configurator via `owo-hw-broker`), `macros` (OwO Macros hotkeys, keypad profiles, actions, permissions), `maker` (OwO Maker local CAD/ECAD/Blender/DFM), `harness`, `install` (3-zone add-on installer), `approve` (Micro-Approval Cards), and `print` (OwO Print). Unknown surfaces and invalid subpaths (`..`, control chars, segments starting with `-`, > 128 bytes) fail closed.
 - **Launcher flags:**
   - `--detach`: return once the surface is open (Mux handoff complete or loopback server up and browser tab launched); daemons always pass `--detach`.
   - `--json`: print one JSON object `{"opened_in": "mux" | "browser" | "none", "url"?: "<loopback url>"}` (`"none"` with `--no-open`; `url` is present for `"browser"` and `"none"`).
@@ -79,7 +79,7 @@ owo ui print/jobs --detach --json
 - **Dual zero-lock-in transport:**
   1. **Inside `OwO Mux.app` (primary):** opens as a **webview session** (a persisted sidebar session/tab — several surfaces can stay open at once) in `OwO Mux`'s `WKWebView` via `owo-ui://` -> `0600` `AF_UNIX` (`getpeereid()` + `LOCAL_PEERTOKEN`), **0 TCP ports**.
   2. **Outside `OwO Mux` (browser fallback):** binds ephemeral `127.0.0.1` loopback hardened by `ui_guard.rs` (`Origin`/`Host` loopback allowlist + 32-hex `X-OwO-Token`), opens a browser tab, and auto-exits on close or idle.
-- **Security & CSP:** Every WebView enforces `.owo-spec/ui-kit/README.md`'s zero-network CSP (`default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`). Keep the loopback `X-OwO-Token` secret (`RULE-036`), and treat a denied/closed approval card as final.
+- **Security & CSP:** Every WebView enforces `.owo-spec/ui-kit/README.md`'s zero-network CSP (`default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`). Keep the loopback `X-OwO-Token` secret (`RULE-036`).
 
 ## 6. OwO Mux Sessions, Sidebar States & Shell Helpers
 
