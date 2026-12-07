@@ -108,6 +108,12 @@ run_check() {
     section "Python AST bare-except gate"
     check_python_bare_except
 
+    section "Dependency pins and single lockfile gate (PROG-030, PROG-034)"
+    python3 templates/repo/check-pins-and-lockfiles.py
+
+    section "Dependency pins and lockfile checker tests"
+    bash templates/repo/test-check-pins-and-lockfiles.sh
+
     section "CI script regression tests"
     bash scripts/test-ci.sh
 
