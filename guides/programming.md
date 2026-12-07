@@ -160,7 +160,9 @@ A unit - a crate, package or module - has one job. A few thousand lines at most,
 
 **PROG-037 - Dependencies point one way**
 
-A unit depends on the shared core only - no siblings, no cycles. Units talk across a seam (an API, a table), so pulling one out breaks no build.
+A unit depends on the shared core only - no siblings, no cycles. Units talk across a seam (an API, a table), so pulling one out breaks no build. Enforce this in CI with a unit-graph check that goes red on any sibling-unit import or cycle (ratchet per PROG-100):
+- Rust workspaces and Python repos: `templates/repo/check-unit-graph.py`
+- ESLint JS/TS repos: `templates/repo/eslint-boundaries.mjs`
 
 **PROG-099 - The critical path is one module in its crate**
 
@@ -261,6 +263,7 @@ Which comments stay, and what every docstring states, live in `skills/cleanup-co
 **PROG-084 - One CI script**
 
 One CI script, run locally and in CI. It runs the formatter, the linter with warnings as errors, and the tests, over every part of the repo. Local mode fixes, CI mode checks. Green locally means green in CI.
+It also runs the unit-graph dependency check (PROG-037) so sibling-unit imports and cycles fail CI.
 
 **PROG-100 - Ratchet corrections into code**
 
