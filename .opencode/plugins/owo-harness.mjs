@@ -3,6 +3,7 @@
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,21 +15,23 @@ const secretGuardPath = path.join(pluginRoot, 'scripts', 'secret-guard.sh');
 const gitGuardPath = path.join(pluginRoot, 'scripts', 'git-guard.sh');
 const GUARD_TIMEOUT_MS = 5000;
 
-const OPENCODE_TOOL_MAP = Object.freeze({
-  bash: 'Bash',
-  shell: 'Bash',
-  read: 'Read',
-  write: 'Write',
-  edit: 'Edit',
-  multiedit: 'MultiEdit',
-  notebookedit: 'NotebookEdit',
-  grep: 'Grep',
-  glob: 'Glob',
-  list: 'Glob',
-  ls: 'Glob',
-  patch: 'apply_patch',
-  apply_patch: 'apply_patch',
-});
+const OPENCODE_TOOL_MAP = Object.freeze(
+  Object.assign(Object.create(null), {
+    bash: 'Bash',
+    shell: 'Bash',
+    read: 'Read',
+    write: 'Write',
+    edit: 'Edit',
+    multiedit: 'MultiEdit',
+    notebookedit: 'NotebookEdit',
+    grep: 'Grep',
+    glob: 'Glob',
+    list: 'Glob',
+    ls: 'Glob',
+    patch: 'apply_patch',
+    apply_patch: 'apply_patch',
+  }),
+);
 
 function loadExpandedRules(rootPath, rulesPath) {
   let rawRules;
@@ -44,13 +47,34 @@ function loadExpandedRules(rootPath, rulesPath) {
   return `${expanded}\n`;
 }
 
+function resolveWorkdir(rawWorkdir, baseCwd) {
+  const homeDir = process.env.HOME || os.homedir();
+  let expanded = rawWorkdir;
+  if (expanded === '~') {
+    expanded = homeDir;
+  } else if (expanded.startsWith('~/')) {
+    expanded = path.join(homeDir, expanded.slice(2));
+  } else if (expanded.startsWith('~')) {
+    return expanded;
+  }
+  return path.isAbsolute(expanded)
+    ? path.normalize(expanded)
+    : path.resolve(baseCwd, expanded);
+}
+
+function copyAliasKey(toolInput, rawArgs, camelKey, snakeKey) {
+  if (rawArgs[camelKey] === undefined) return;
+  if (toolInput[snakeKey] !== undefined && toolInput[snakeKey] !== rawArgs[camelKey]) {
+    throw new Error(
+      `owo-harness: conflicting tool arguments '${camelKey}' and '${snakeKey}' (fail-closed)`,
+    );
+  }
+  toolInput[snakeKey] = rawArgs[camelKey];
+}
+
 function buildGuardPayload(first, second, defaultCwd) {
   const rawTool = first?.tool ?? first?.name ?? '';
-  const hasOutputArgs =
-    second !== undefined &&
-    second !== null &&
-    Object.prototype.hasOwnProperty.call(second, 'args');
-  const rawArgs = hasOutputArgs ? second.args : (first?.args ?? first?.input);
+  const rawArgs = second?.args !== undefined ? second.args : (first?.args ?? first?.input);
 
   const toolName =
     typeof rawTool === 'string'
@@ -66,22 +90,25 @@ function buildGuardPayload(first, second, defaultCwd) {
   let toolInput;
   if (rawArgs === undefined || rawArgs === null) {
     toolInput = {};
-  } else if (typeof rawArgs === 'string') {
-    toolInput = { input: rawArgs };
   } else if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
     toolInput = { ...rawArgs };
-    if (rawArgs.filePath !== undefined) {
-      toolInput.file_path = rawArgs.filePath;
-    }
-    if (rawArgs.include !== undefined) {
-      toolInput.glob = rawArgs.include;
-    }
+    copyAliasKey(toolInput, rawArgs, 'filePath', 'file_path');
+    copyAliasKey(toolInput, rawArgs, 'notebookPath', 'notebook_path');
+    copyAliasKey(toolInput, rawArgs, 'include', 'glob');
+    copyAliasKey(toolInput, rawArgs, 'patchText', 'input');
     if (typeof rawArgs.workdir === 'string' && rawArgs.workdir) {
-      cwd = rawArgs.workdir;
-      toolInput.Cwd = rawArgs.workdir;
-    }
-    if (rawArgs.patchText !== undefined) {
-      toolInput.input = rawArgs.patchText;
+      const resolvedWorkdir = resolveWorkdir(rawArgs.workdir, cwd);
+      if (
+        toolInput.Cwd !== undefined &&
+        toolInput.Cwd !== rawArgs.workdir &&
+        toolInput.Cwd !== resolvedWorkdir
+      ) {
+        throw new Error(
+          "owo-harness: conflicting tool arguments 'workdir' and 'Cwd' (fail-closed)",
+        );
+      }
+      cwd = resolvedWorkdir;
+      toolInput.Cwd = resolvedWorkdir;
     }
   } else {
     toolInput = rawArgs;
@@ -121,9 +148,9 @@ function parseGuardResponse(scriptName, stdout, allowEmptyStdout) {
 
   if (decision === 'deny') {
     const reason =
-      (hookOut && typeof hookOut === 'object' ? hookOut.permissionDecisionReason : undefined) ??
-      parsed.permissionDecisionReason ??
-      parsed.reason ??
+      (hookOut && typeof hookOut === 'object' ? hookOut.permissionDecisionReason : '') ||
+      parsed.permissionDecisionReason ||
+      parsed.reason ||
       `${scriptName} denied tool call`;
     throw new Error(String(reason));
   }
@@ -146,11 +173,16 @@ function terminateChild(child) {
   child.kill('SIGKILL');
 }
 
+function destroyStreams(child) {
+  child.stdin.destroy();
+  child.stdout.destroy();
+  child.stderr.destroy();
+}
+
 function runGuardScript(scriptPath, payloadJson, { allowEmptyStdout }) {
   const scriptName = path.basename(scriptPath);
   return new Promise((resolve, reject) => {
     let settled = false;
-    let timedOut = false;
 
     const child = spawn('bash', [scriptPath, 'claude'], {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -172,8 +204,8 @@ function runGuardScript(scriptPath, payloadJson, { allowEmptyStdout }) {
     };
 
     const timer = setTimeout(() => {
-      timedOut = true;
       terminateChild(child);
+      destroyStreams(child);
       finish(
         new Error(
           `owo-harness: ${scriptName} timed out after ${GUARD_TIMEOUT_MS}ms (fail-closed)`,
@@ -185,6 +217,8 @@ function runGuardScript(scriptPath, payloadJson, { allowEmptyStdout }) {
     child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
     child.stdin.on('error', (error) => {
       if (error && error.code === 'EPIPE') return;
+      terminateChild(child);
+      destroyStreams(child);
       finish(
         new Error(
           `owo-harness: ${scriptName} stdin error: ${error.message} (fail-closed)`,
@@ -203,7 +237,7 @@ function runGuardScript(scriptPath, payloadJson, { allowEmptyStdout }) {
     });
 
     child.on('close', (code, signal) => {
-      if (timedOut) return;
+      if (settled) return;
       const stdout = Buffer.concat(stdoutChunks).toString('utf8');
       const stderr = Buffer.concat(stderrChunks).toString('utf8').trim();
       if (code !== 0) {

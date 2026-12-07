@@ -433,6 +433,27 @@ try {
       `${label}: shell git switch outside handle must reject`,
     );
 
+    await assert.rejects(
+      () => invoke('notebookedit', { notebookPath: '~/.ssh/id_rsa' }),
+      /RULE-036/,
+      `${label}: notebookedit notebookPath secret must reject`,
+    );
+    await assert.rejects(
+      () => invoke('read', { file_path: '~/.ssh/id_rsa', filePath: path.join(ocProj, 'src', 'app.js') }),
+      /conflicting tool arguments/,
+      `${label}: conflicting filePath/file_path must fail closed`,
+    );
+    await assert.rejects(
+      () => invoke('bash', 'cat ~/.ssh/id_rsa'),
+      /fail-closed/,
+      `${label}: non-object string args on bash must fail closed`,
+    );
+    await assert.rejects(
+      () => invoke('bash', { command: 'cat id_rsa', workdir: '~/.ssh' }),
+      /RULE-036/,
+      `${label}: bash tilde workdir ~/.ssh must reject`,
+    );
+
     // Allowed calls across all translated tools
     await invoke('read', { filePath: path.join(ocProj, 'src', 'app.js') });
     await invoke('write', { filePath: path.join(ocProj, 'src', 'app.js') });
@@ -452,6 +473,19 @@ try {
     await invoke('bash', { command: 'git status', workdir: ocProj });
     await invoke('shell', { command: 'git switch -c cde/ok-branch', workdir: ocProj });
   }
+
+  // Regression: relative workdir resolves against prior cwd, undefined second.args falls back to first.args, prototype tool name safe
+  await assert.rejects(
+    () => toolHooks['execute.before']({ tool: 'glob', cwd: ocHome, args: { pattern: '*', workdir: '.ssh' } }),
+    /RULE-036/,
+    'relative workdir .ssh under HOME must reject',
+  );
+  await assert.rejects(
+    () => toolHooks['execute.before']({ tool: 'read', args: { filePath: '~/.ssh/id_rsa' } }, { args: undefined }),
+    /RULE-036/,
+    'second.args === undefined must not discard first.args',
+  );
+  await toolHooks['execute.before']({ tool: 'constructor', args: { filePath: path.join(ocProj, 'src', 'app.js') } });
 } finally {
   if (prevEnv.HOME === undefined) delete process.env.HOME;
   else process.env.HOME = prevEnv.HOME;
@@ -461,7 +495,7 @@ try {
   else process.env.PLUGIN_ROOT = prevEnv.PLUGIN_ROOT;
 }
 
-// Fail-closed tests: missing guard, nonzero exit, malformed JSON, timeout
+// Fail-closed tests: missing guard, nonzero exit, empty secret stdout, malformed JSON, timeout
 const makeGuardFixture = (name, secretBody, gitBody) => {
   const dir = path.join(scratchRoot, `opencode-fail-${name}`);
   fs.mkdirSync(path.join(dir, 'rules'), { recursive: true });
@@ -487,6 +521,7 @@ for (const [name, secretBody, gitBody, tool, args] of [
   ['missing-git', '#!/bin/bash\nprintf "{}\\n"\n', null, 'bash', { command: 'echo hi' }],
   ['nonzero-secret', '#!/bin/bash\necho boom >&2\nexit 1\n', '#!/bin/bash\nexit 0\n', 'read', { filePath: 'a.txt' }],
   ['nonzero-git', '#!/bin/bash\nprintf "{}\\n"\n', '#!/bin/bash\necho boom >&2\nexit 2\n', 'bash', { command: 'echo hi' }],
+  ['empty-secret', '#!/bin/bash\nexit 0\n', '#!/bin/bash\nexit 0\n', 'read', { filePath: 'a.txt' }],
   ['malformed-secret', '#!/bin/bash\nprintf "not-json\\n"\n', '#!/bin/bash\nexit 0\n', 'read', { filePath: 'a.txt' }],
   ['malformed-git', '#!/bin/bash\nprintf "{}\\n"\n', '#!/bin/bash\nprintf "not-json\\n"\n', 'bash', { command: 'echo hi' }],
   ['timeout-secret', '#!/bin/bash\nsleep 10\n', '#!/bin/bash\nexit 0\n', 'read', { filePath: 'a.txt' }],
@@ -500,16 +535,18 @@ for (const [name, secretBody, gitBody, tool, args] of [
     tool: { hook: async (hookName, fn) => { fixToolHooks[hookName] = fn; } },
   });
   const fixV1 = await fixMod.default.server();
-  await assert.rejects(
-    () => fixToolHooks['execute.before']({ tool, args }),
-    Error,
-    `V2 fail-closed expected for ${name}`,
-  );
-  await assert.rejects(
-    () => fixV1['tool.execute.before']({ tool }, { args }),
-    Error,
-    `V1 fail-closed expected for ${name}`,
-  );
+  await Promise.all([
+    assert.rejects(
+      () => fixToolHooks['execute.before']({ tool, args }),
+      Error,
+      `V2 fail-closed expected for ${name}`,
+    ),
+    assert.rejects(
+      () => fixV1['tool.execute.before']({ tool }, { args }),
+      Error,
+      `V1 fail-closed expected for ${name}`,
+    ),
+  ]);
 }
 
 // Verify frontmatter parser handles trailing spaces on closing fence and body-less skills.
