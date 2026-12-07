@@ -169,25 +169,71 @@ assert_log_contains "ensure-labels creates 01-plan" "label create runbook:01-pla
 assert_log_contains "ensure-labels creates 13-human-review" "label create runbook:13-human-review -R o/r --force"
 assert_log_contains "ensure-labels creates ready-for-human" "label create ready-for-human -R o/r --force"
 
-# 11. Fail-closed input validation (exit 2, zero gh calls)
+# 11. Regression tests for review findings: fences, suffixed Rollout, --na overwrite/un-tick, malformed JSON, trailing newline
+reset_fixture
+cat > "$tmp/comments.json" <<'JSON'
+[
+  {
+    "id": 9000,
+    "body": "Example:\n```\n## Rollout\n- [ ] 2. Fake\n```\n"
+  },
+  {
+    "id": 9001,
+    "body": "## Plan\nFix.\n\n## Rollout (Standard)\n- [-] 2. Workspace (n/a: old reason)\n"
+  }
+]
+JSON
+expect "tick ignores fenced Rollout and updates --na reason" 0 "ticked #78 step 2 (n/a)" -- tick 78 2 --na "new reason"
+assert_log_contains "tick patched real comment 9001" "comments/9001"
+assert_file_contains "tick replaced old n/a reason" "$tmp/patched_body.txt" "- [-] 2. Workspace (n/a: new reason)"
+if grep -qF "old reason" "$tmp/patched_body.txt"; then
+  echo "FAIL tick kept stale n/a reason"; failures=$((failures + 1))
+fi
+if [ "$(tail -c 1 "$tmp/patched_body.txt" | wc -l | tr -d '[:space:]')" != "1" ]; then
+  echo "FAIL tick stripped trailing newline"; failures=$((failures + 1))
+fi
+
+# Un-ticking a prior [-] step removes stale (n/a: ...) suffix
+expect "tick without --na strips stale n/a suffix" 0 "ticked #78 step 2" -- tick 78 2
+assert_file_contains "tick marked [x] without n/a" "$tmp/patched_body.txt" "- [x] 2. Workspace"
+if grep -qF "(n/a:" "$tmp/patched_body.txt"; then
+  echo "FAIL tick left stale (n/a:) suffix"; failures=$((failures + 1))
+fi
+
+# Malformed JSON object / non-string body fails closed with exit 2
+reset_fixture
+printf '{"error": "bad"}\n' > "$tmp/comments.json"
+expect "rejects non-list comments JSON" 2 "expected JSON list" -- tick 78 2
+printf '[{"id": 9001, "body": 123}]\n' > "$tmp/comments.json"
+expect "rejects non-string comment body" 2 "non-string comment body" -- tick 78 2
+
+# 12. Fail-closed input validation (exit 2, zero gh calls)
 reset_fixture
 expect "rejects missing subcommand" 2 "usage:" --
 expect "rejects unknown subcommand" 2 "usage:" -- bogus 78
 expect "rejects non-numeric issue" 2 "must be a positive integer" -- claim abc
 expect "rejects zero issue" 2 "must be a positive integer" -- claim 0
+expect "rejects leading-zero issue 00" 2 "must be a positive integer" -- claim 00
+expect "rejects leading-zero blocker 078" 2 "must be a positive integer" -- block 78 078
 expect "rejects out-of-range step 0" 2 "step must be 1..13" -- step 78 0
 expect "rejects out-of-range step 14" 2 "step must be 1..13" -- step 78 14
 expect "rejects self-block" 2 "cannot block itself" -- block 78 78
 expect "rejects traversal --repo" 2 "invalid --repo" -- claim 78 --repo ../evil/repo
 expect "rejects empty --na" 2 "non-empty" -- tick 78 2 --na ""
+expect "rejects multiline --na" 2 "single-line" -- tick 78 2 --na $'line1\nline2'
 expect "rejects empty needs-human message" 2 "non-empty" -- needs-human 78 ""
 if [ -s "$FAKE_LOG" ]; then
   echo "FAIL validation made unexpected gh calls: $(cat "$FAKE_LOG")"
   failures=$((failures + 1))
 fi
 
-# 12. Propagates gh failure
+# 13. Propagates gh failure
 reset_fixture
 FAKE_FAIL=1 expect "propagates gh failure on claim" 2 "couldn't claim" -- claim 78
 
-[ "$failures" = 0 ] && echo "all checks passed" || { echo "$failures failed"; exit 1; }
+if [ "$failures" = 0 ]; then
+  echo "all checks passed"
+else
+  echo "$failures failed"
+  exit 1
+fi
