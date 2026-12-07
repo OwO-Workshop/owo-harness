@@ -859,8 +859,26 @@ for required in (
     "owo_mux_set_status",
     "owo_mux_stage_rect",
     "owo_mux_release_app",
+    "macros.toml",
+    "maker.toml",
+    "owo mcp --profile dev|maker|hardware",
+    "OwO Macros",
+    "owo_macros_*",
+    "OwO Maker",
+    "owo_maker_*",
+    "Terminal & Pad configurator",
 ):
     assert required in body, f"skills/owo-ui/SKILL.md missing required contract term: {required}"
+
+assert re.search(r"~/.config/owo/\{[^}]*\bmacros\b[^}]*\}\.toml", body), "§2 config list must include macros"
+assert re.search(r"~/.config/owo/\{[^}]*\bmaker\b[^}]*\}\.toml", body), "§2 config list must include maker"
+assert re.search(r"owo mcp --service [^\s`]*\bmacros\b", body), "§2 --service list must include macros"
+assert re.search(r"owo mcp --service [^\s`]*\bmaker\b", body), "§2 --service list must include maker"
+assert not re.search(r"hardware studio", text, re.IGNORECASE), "must not reference retired 'Hardware Studio' name"
+sec3 = re.search(r"^## 3\.[\s\S]*?(?=^## 4\.|\Z)", body, re.MULTILINE)
+assert sec3, "missing §3 section"
+assert "`macros`" in sec3.group(0), "§3 surface list must include macros"
+assert "`maker`" in sec3.group(0), "§3 surface list must include maker"
 PY
 
 # 9. cleanup-comments ratchet: only a new keep raises the ceiling, by one, in the commit that adds it.
