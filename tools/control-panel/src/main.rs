@@ -12,8 +12,9 @@ use std::fmt::Display;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -43,6 +44,12 @@ const STOP_WAIT: Duration = Duration::from_secs(5);
 
 /// Random bytes in a token: 16 bytes make the contract's 32 hex characters.
 const TOKEN_BYTES: usize = 16;
+
+/// How long `open_ui` waits for `owo-mux ctl ui open` before falling back to the browser.
+const MUX_OPEN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How often `try_open_in_mux` checks whether `owo-mux` has exited.
+const MUX_OPEN_POLL: Duration = Duration::from_millis(15);
 
 const USAGE: &str = "usage: control-panel [--state DIR] <command>
   serve [--port N] [--web DIR] [--route panel|doctor|update|install] [--no-browser]
@@ -340,7 +347,7 @@ fn serve(options: &Options, rest: &[String]) -> Result<(), Failure> {
         json_string(&state.root().to_string_lossy())
     ))?;
     if open_browser {
-        open_in_browser(url);
+        open_ui(url);
     }
     server::run(
         listener,
@@ -360,18 +367,199 @@ fn random_token() -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// Opens the URL in the default browser, off the main thread. A failure is logged, never fatal: the URL is printed.
-fn open_in_browser(url: String) {
+/// Where `serve` opens the control panel UI.
+#[derive(Debug, PartialEq, Eq)]
+enum OpenTarget {
+    Mux { bin: PathBuf, socket: PathBuf },
+    Browser,
+}
+
+fn mux_socket_path_from(
+    socket_override: Option<&OsStr>,
+    home: Option<&OsStr>,
+    xdg_runtime_dir: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(explicit) = socket_override.filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(explicit));
+    }
+    if cfg!(target_os = "macos") {
+        home.filter(|value| !value.is_empty())
+            .map(|dir| Path::new(dir).join("Library/Application Support/owo-mux/control.sock"))
+    } else {
+        xdg_runtime_dir
+            .filter(|value| !value.is_empty())
+            .map(|dir| Path::new(dir).join("owo-mux/control.sock"))
+            .or_else(|| {
+                home.filter(|value| !value.is_empty())
+                    .map(|dir| Path::new(dir).join(".local/share/owo-mux/control.sock"))
+            })
+    }
+}
+
+/// Fail-closed check that `path` is a non-symlink `0600` Unix socket in a non-symlink,
+/// non-group/other-writable directory owned by the same UID.
+fn is_safe_mux_socket(path: &Path) -> bool {
+    let Ok(sock_meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if sock_meta.file_type().is_symlink()
+        || !sock_meta.file_type().is_socket()
+        || sock_meta.mode() & 0o077 != 0
+    {
+        return false;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(parent_meta) = fs::symlink_metadata(parent) else {
+        return false;
+    };
+    !parent_meta.file_type().is_symlink()
+        && parent_meta.file_type().is_dir()
+        && parent_meta.mode() & 0o022 == 0
+        && parent_meta.uid() == sock_meta.uid()
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
+}
+
+/// Resolves `owo-mux` from explicit `OWO_MUX_BIN` (fail-closed) or known local install locations,
+/// avoiding untrusted `$PATH` lookup.
+fn resolve_owo_mux_binary_from(
+    bin_override: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(explicit) = bin_override {
+        return (!explicit.is_empty())
+            .then(|| PathBuf::from(explicit))
+            .filter(|path| is_executable_file(path));
+    }
+    let home_candidates = home
+        .filter(|value| !value.is_empty())
+        .into_iter()
+        .flat_map(|dir| {
+            let base = Path::new(dir);
+            [
+                base.join(".local/bin/owo-mux"),
+                base.join(".cargo/bin/owo-mux"),
+                base.join("Applications/OwO Mux.app/Contents/MacOS/owo-mux"),
+            ]
+        });
+    let system_candidates = [
+        PathBuf::from("/opt/homebrew/bin/owo-mux"),
+        PathBuf::from("/usr/local/bin/owo-mux"),
+        PathBuf::from("/Applications/OwO Mux.app/Contents/MacOS/owo-mux"),
+    ];
+    home_candidates
+        .chain(system_candidates)
+        .find(|path| is_executable_file(path))
+}
+
+fn select_open_target(
+    socket_override: Option<&OsStr>,
+    bin_override: Option<&OsStr>,
+    home: Option<&OsStr>,
+    xdg_runtime_dir: Option<&OsStr>,
+) -> OpenTarget {
+    let Some(socket) = mux_socket_path_from(socket_override, home, xdg_runtime_dir)
+        .filter(|path| is_safe_mux_socket(path))
+    else {
+        return OpenTarget::Browser;
+    };
+    let Some(bin) = resolve_owo_mux_binary_from(bin_override, home) else {
+        return OpenTarget::Browser;
+    };
+    OpenTarget::Mux { bin, socket }
+}
+
+/// Invokes `owo-mux ctl --socket <socket> ui open --surface harness` with null stdio and a timeout.
+fn try_open_in_mux(bin: &Path, socket: &Path, timeout: Duration) -> bool {
+    let mut child = match Command::new(bin)
+        .args(["ctl", "--socket"])
+        .arg(socket)
+        .args(["ui", "open", "--surface", "harness"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            log_error("open mux", &error);
+            return false;
+        }
+    };
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    if let Err(error) = child.kill()
+                        && error.kind() != io::ErrorKind::InvalidInput
+                    {
+                        log_error("kill mux", &error);
+                    }
+                    if let Err(error) = child.wait() {
+                        log_error("wait mux", &error);
+                    }
+                    return false;
+                }
+                thread::sleep(MUX_OPEN_POLL);
+            }
+            Err(error) => {
+                log_error("wait mux", &error);
+                return false;
+            }
+        }
+    }
+}
+
+fn open_ui_with(
+    target: OpenTarget,
+    url: &str,
+    timeout: Duration,
+    open_browser: impl FnOnce(&str),
+) {
+    if let OpenTarget::Mux { bin, socket } = target
+        && try_open_in_mux(&bin, &socket, timeout)
+    {
+        return;
+    }
+    open_browser(url);
+}
+
+/// Opens the panel as an OwO Mux webview session when Mux is live, else in the default browser,
+/// off the main thread. A failure is logged, never fatal: the URL is already printed.
+fn open_ui(url: String) {
+    let target = select_open_target(
+        env::var_os("OWO_MUX_SOCKET").as_deref(),
+        env::var_os("OWO_MUX_BIN").as_deref(),
+        env::var_os("HOME").as_deref(),
+        env::var_os("XDG_RUNTIME_DIR").as_deref(),
+    );
+    thread::spawn(move || open_ui_with(target, &url, MUX_OPEN_TIMEOUT, open_in_browser));
+}
+
+/// Opens the URL in the default browser. A failure is logged, never fatal: the URL is printed.
+fn open_in_browser(url: &str) {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
         "xdg-open"
     };
-    thread::spawn(move || match Command::new(opener).arg(&url).status() {
+    match Command::new(opener)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
         Ok(status) if status.success() => {}
         Ok(status) => log_error("open browser", &format!("{opener} exited with {status}")),
         Err(error) => log_error("open browser", &error),
-    });
+    }
 }
 
 fn say(options: &Options, rest: &[String]) -> Result<(), Failure> {
@@ -601,18 +789,10 @@ mod tests {
     impl TestDir {
         fn new(label: &str) -> Result<TestDir, String> {
             use std::sync::atomic::{AtomicUsize, Ordering};
-            use std::time::{SystemTime, UNIX_EPOCH};
 
             static COUNTER: AtomicUsize = AtomicUsize::new(0);
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|error| error.to_string())?
-                .as_nanos();
             let seq = COUNTER.fetch_add(1, Ordering::SeqCst);
-            let path = env::temp_dir().join(format!(
-                "control-panel-owo-home-{}-{nanos}-{seq}-{label}",
-                std::process::id()
-            ));
+            let path = env::temp_dir().join(format!("cp-{}-{seq}-{label}", std::process::id()));
             fs::create_dir_all(&path).map_err(|error| error.to_string())?;
             Ok(TestDir(path))
         }
@@ -689,6 +869,194 @@ mod tests {
         assert_eq!(resolved.as_os_str(), home.join("context").as_os_str());
 
         assert!(matches!(resolve_owo_home_from(None, None), Err(Failure::Usage(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn select_open_target_picks_mux_when_socket_and_bin_are_safe() -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        let base = TestDir::new("mux-live")?;
+        let sock_dir = base.0.join("mux");
+        fs::create_dir_all(&sock_dir).map_err(|error| error.to_string())?;
+        fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+        let sock_path = sock_dir.join("control.sock");
+        let _listener = UnixListener::bind(&sock_path).map_err(|error| error.to_string())?;
+        fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
+
+        let bin_path = base.0.join("owo-mux");
+        fs::write(&bin_path, "#!/bin/sh\nexit 0\n").map_err(|error| error.to_string())?;
+        fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+
+        assert_eq!(
+            select_open_target(
+                Some(sock_path.as_os_str()),
+                Some(bin_path.as_os_str()),
+                Some(base.0.as_os_str()),
+                None,
+            ),
+            OpenTarget::Mux {
+                bin: bin_path,
+                socket: sock_path,
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn select_open_target_falls_back_to_browser_when_mux_absent_or_unsafe() -> Result<(), String> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::net::UnixListener;
+
+        let base = TestDir::new("mux-absent")?;
+        let bin_path = base.0.join("owo-mux");
+        fs::write(&bin_path, "#!/bin/sh\nexit 0\n").map_err(|error| error.to_string())?;
+        fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+
+        // Absent socket -> Browser.
+        let missing_sock = base.0.join("missing.sock");
+        assert_eq!(
+            select_open_target(
+                Some(missing_sock.as_os_str()),
+                Some(bin_path.as_os_str()),
+                Some(base.0.as_os_str()),
+                None,
+            ),
+            OpenTarget::Browser
+        );
+
+        // Unsafe socket permissions (0644) -> Browser (fail-closed).
+        let sock_dir = base.0.join("mux");
+        fs::create_dir_all(&sock_dir).map_err(|error| error.to_string())?;
+        fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+        let sock_path = sock_dir.join("control.sock");
+        let _listener = UnixListener::bind(&sock_path).map_err(|error| error.to_string())?;
+        fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o644))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            select_open_target(
+                Some(sock_path.as_os_str()),
+                Some(bin_path.as_os_str()),
+                Some(base.0.as_os_str()),
+                None,
+            ),
+            OpenTarget::Browser
+        );
+
+        // Symlink to a safe socket -> Browser (fail-closed).
+        fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
+        let link_path = sock_dir.join("link.sock");
+        symlink(&sock_path, &link_path).map_err(|error| error.to_string())?;
+        assert_eq!(
+            select_open_target(
+                Some(link_path.as_os_str()),
+                Some(bin_path.as_os_str()),
+                Some(base.0.as_os_str()),
+                None,
+            ),
+            OpenTarget::Browser
+        );
+
+        // Missing or non-executable binary -> Browser.
+        let non_exec = base.0.join("not-exec");
+        fs::write(&non_exec, "#!/bin/sh\nexit 0\n").map_err(|error| error.to_string())?;
+        fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(
+            select_open_target(
+                Some(sock_path.as_os_str()),
+                Some(non_exec.as_os_str()),
+                Some(base.0.as_os_str()),
+                None,
+            ),
+            OpenTarget::Browser
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn open_ui_with_invokes_mux_ctl_and_falls_back_on_failure() -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = TestDir::new("mux-open")?;
+        let argv_file = base.0.join("argv.txt");
+        let ok_bin = base.0.join("mux-ok");
+        fs::write(
+            &ok_bin,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nexit 0\n",
+                argv_file.display()
+            ),
+        )
+        .map_err(|error| error.to_string())?;
+        fs::set_permissions(&ok_bin, fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+
+        let sock_path = base.0.join("control.sock");
+        let mut browser_url = None;
+        open_ui_with(
+            OpenTarget::Mux {
+                bin: ok_bin,
+                socket: sock_path.clone(),
+            },
+            "http://127.0.0.1:1234/?t=abc#panel",
+            MUX_OPEN_TIMEOUT,
+            |url| browser_url = Some(url.to_string()),
+        );
+        assert_eq!(browser_url, None);
+        let recorded = fs::read_to_string(&argv_file).map_err(|error| error.to_string())?;
+        assert_eq!(
+            recorded.lines().collect::<Vec<_>>(),
+            vec![
+                "ctl",
+                "--socket",
+                sock_path.to_string_lossy().as_ref(),
+                "ui",
+                "open",
+                "--surface",
+                "harness",
+            ]
+        );
+
+        // Failing owo-mux falls back to the browser with the URL.
+        let fail_bin = base.0.join("mux-fail");
+        fs::write(&fail_bin, "#!/bin/sh\nexit 1\n").map_err(|error| error.to_string())?;
+        fs::set_permissions(&fail_bin, fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())?;
+        let mut fallback_url = None;
+        open_ui_with(
+            OpenTarget::Mux {
+                bin: fail_bin,
+                socket: sock_path,
+            },
+            "http://127.0.0.1:1234/?t=abc#panel",
+            MUX_OPEN_TIMEOUT,
+            |url| fallback_url = Some(url.to_string()),
+        );
+        assert_eq!(
+            fallback_url.as_deref(),
+            Some("http://127.0.0.1:1234/?t=abc#panel")
+        );
+
+        // Browser target calls browser directly.
+        let mut direct_url = None;
+        open_ui_with(
+            OpenTarget::Browser,
+            "http://127.0.0.1:1234/?t=abc#doctor",
+            MUX_OPEN_TIMEOUT,
+            |url| direct_url = Some(url.to_string()),
+        );
+        assert_eq!(
+            direct_url.as_deref(),
+            Some("http://127.0.0.1:1234/?t=abc#doctor")
+        );
         Ok(())
     }
 }
