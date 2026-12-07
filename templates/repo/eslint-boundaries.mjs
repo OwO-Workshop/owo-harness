@@ -1,4 +1,4 @@
-// Starter ESLint v9 flat-config boundary rules (PROG-037, PROG-099).
+// Starter ESLint v9 flat-config boundary and confined-wrapper rules (PROG-037, PROG-099, PROG-102).
 // Spread into your repo's `eslint.config.mjs` and adjust directory globs to match your layout.
 
 export default [
@@ -20,7 +20,7 @@ export default [
                 "**/ui/**",
               ],
               message:
-                "Keep src/core dependency-free; pass data or callbacks in from the caller across a seam (PROG-037).",
+                "Use plain inputs or a `CorePorts` seam wrapper passed into src/core instead of importing outer modules (PROG-037, PROG-102).",
             },
           ],
         },
@@ -38,7 +38,7 @@ export default [
             {
               group: ["**/features", "**/features/**", "**/adapters", "**/adapters/**"],
               message:
-                "Depend only on src/core or a shared seam interface; route cross-unit calls through the boundary (PROG-037).",
+                "Use `src/core` or the shared `CoreSeams` wrapper instead of importing sibling features or adapters directly (PROG-037, PROG-102).",
             },
           ],
         },
@@ -68,7 +68,7 @@ export default [
           ].map((name) => ({
             name,
             message:
-              "Move I/O to the outer shell and pass plain values into src/critical-path (PROG-099).",
+              "Use an outer `IoAdapter` wrapper and pass plain values into src/critical-path instead of importing raw I/O modules (PROG-099, PROG-102).",
           })),
         },
       ],
@@ -77,27 +77,27 @@ export default [
         {
           selector: "CallExpression[callee.object.name='Date'][callee.property.name='now']",
           message:
-            "Pass wall-clock time (`nowMs`) in as an argument so the critical path stays deterministic (PROG-038, PROG-099).",
+            "Use the `Clock` wrapper (or pass `nowMs` across a seam) so the critical path stays deterministic (PROG-038, PROG-099, PROG-102).",
         },
         {
           selector: "NewExpression[callee.name='Date'][arguments.length=0]",
           message:
-            "Pass wall-clock time (`nowMs`) in as an argument instead of reading the system clock (PROG-038, PROG-099).",
+            "Use the `Clock` wrapper (or pass `nowMs` across a seam) instead of reading the system clock (PROG-038, PROG-099, PROG-102).",
         },
         {
           selector: "CallExpression[callee.object.name='Math'][callee.property.name='random']",
           message:
-            "Pass a seeded PRNG or random value across a seam so tests replay deterministically (PROG-038, PROG-099).",
+            "Use the seeded `Rng` wrapper across a seam so tests replay deterministically (PROG-038, PROG-099, PROG-102).",
         },
         {
           selector: "CallExpression[callee.name='fetch']",
           message:
-            "Perform network requests in an outer adapter and pass parsed inputs into src/critical-path (PROG-099).",
+            "Use the outer `HttpClient` wrapper and pass parsed inputs into src/critical-path (PROG-099, PROG-102).",
         },
         {
           selector: "MemberExpression[object.name='console']",
           message:
-            "Return structured results or errors to the outer shell and log from there (PROG-076, PROG-099).",
+            "Use the outer `Logger` wrapper and return structured results or errors from src/critical-path (PROG-076, PROG-099, PROG-102).",
         },
       ],
     },

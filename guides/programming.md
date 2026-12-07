@@ -176,6 +176,15 @@ Make each unit's seam readable from its file path by naming directories as *boun
 
 The critical path is code that must never break: anything that moves money, handles sensitive data (keys, credentials, personal data), or enforces a hard limit - the checks and the math that decide what happens before an effect leaves the system. Each crate or package that has one keeps it as one module inside that crate, of pure functions behind one entry point. It stays in the crate whose job it serves - never pull it out into a crate or package of its own. The rest of the crate does the I/O, reads the clock and logs (RULE-024). A test in the crate holds the module there: it fails when the module imports anything outside a short allowlist, or calls I/O, the clock or logging. Isolation without that test erodes. In existing code, the move to one module is its own ticket; until then, log it as a finding (PROG-096).
 
+**PROG-102 - Confine raw footgun APIs to one confined wrapper**
+
+Raw APIs whose safe use depends on caller discipline (system clocks, raw HTTP/DB clients, unchecked arithmetic `PROG-072`, panicking unwraps `RULE-025`, raw SQL/shell builders, low-level concurrency primitives) live behind one *confined wrapper* that encodes the safe default.
+- **Greenfield:** Product code calls only the *confined wrapper*; enforce in CI with a positive replacement message (`"Use <wrapper> instead (<why>)."`) via branch-triggered starters: Rust -> `templates/repo/clippy.toml`; JS/TS -> `templates/repo/eslint-boundaries.mjs`; other stacks -> scoped CI grep.
+- **Sole allow:** Only the *confined wrapper* module holds the single scoped lint allow (`// PROG-102: sole confined wrapper`), pairing with the suppression ratchet; recurring bypasses escalate under `PROG-100`.
+- **Existing repos (`RULE-048`/`PROG-096`):** Introduce the *confined wrapper* incrementally on touched call sites or in a dedicated ratchet ticket (`PROG-100`) instead of forcing an immediate repo-wide rewrite.
+
+Confinement holds when the *confined wrapper* exists, all product callers use it, and CI goes **red** on any raw call naming the *confined wrapper* to use instead.
+
 **PROG-039 - Sim ships with its seam**
 
 The sim lands in the same PR as its seam. Take the smallest seam that works: a value (`now_ms: u64`), then a closure, then a trait. A value's sim is just the value a test passes in.

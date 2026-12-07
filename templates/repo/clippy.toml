@@ -1,15 +1,15 @@
-# Starter Clippy config for downstream repos (copy to repo root as `clippy.toml`).
-# Every entry carries a positive, agent-steering reason pointing to the approved seam or wrapper.
+# Starter Clippy config for downstream repos (copy to repo root as `clippy.toml`; PROG-102).
+# Every entry carries a positive replacement reason naming the confined wrapper to use instead.
 
 disallowed-methods = [
-    { path = "std::time::SystemTime::now", reason = "Pass wall-clock time across a seam (`now_ms: u64` or a `Clock` trait) so unit and sim tests stay deterministic (PROG-038, PROG-039)." },
-    { path = "std::time::Instant::now", reason = "Pass monotonic time across a seam (`Clock` trait or parameter) so tests stay deterministic (PROG-038, PROG-039)." },
-    { path = "std::env::var", reason = "Read environment variables once in startup config validation (PROG-075) and pass a typed config struct to callers." },
-    { path = "std::env::var_os", reason = "Read environment variables once in startup config validation (PROG-075) and pass a typed config struct to callers." },
-    { path = "std::process::exit", reason = "Return a typed error from `main` or the entry point so destructors run and callers can test failure paths (RULE-025)." },
+    { path = "std::time::SystemTime::now", reason = "Use the `Clock` wrapper (or pass `now_ms: u64` across a seam) so unit and sim tests stay deterministic (PROG-038, PROG-039, PROG-102)." },
+    { path = "std::time::Instant::now", reason = "Use the `Clock` wrapper (or pass monotonic time across a seam) so tests stay deterministic (PROG-038, PROG-039, PROG-102)." },
+    { path = "std::env::var", reason = "Use the typed startup `Config` wrapper (PROG-075) instead of reading raw env vars at call sites (PROG-102)." },
+    { path = "std::env::var_os", reason = "Use the typed startup `Config` wrapper (PROG-075) instead of reading raw env vars at call sites (PROG-102)." },
+    { path = "std::process::exit", reason = "Use the entry-point `AppResult` wrapper to return a typed error so destructors run and failure paths stay testable (RULE-025, PROG-102)." },
 ]
 
 disallowed-types = [
-    { path = "std::collections::HashMap", reason = "Use `std::collections::BTreeMap` (or a seeded hasher wrapper) in deterministic core and sim modules so iteration order never drifts." },
-    { path = "std::collections::HashSet", reason = "Use `std::collections::BTreeSet` (or a seeded hasher wrapper) in deterministic core and sim modules so iteration order never drifts." },
+    { path = "std::collections::HashMap", reason = "Use `std::collections::BTreeMap` (or a `DeterministicMap` seeded-hasher wrapper) in deterministic core and sim modules so iteration order never drifts (PROG-102)." },
+    { path = "std::collections::HashSet", reason = "Use `std::collections::BTreeSet` (or a `DeterministicSet` seeded-hasher wrapper) in deterministic core and sim modules so iteration order never drifts (PROG-102)." },
 ]
