@@ -11,7 +11,14 @@ export default [
         {
           patterns: [
             {
-              group: ["../features/**", "../adapters/**", "../ui/**"],
+              group: [
+                "**/features",
+                "**/features/**",
+                "**/adapters",
+                "**/adapters/**",
+                "**/ui",
+                "**/ui/**",
+              ],
               message:
                 "Keep src/core dependency-free; pass data or callbacks in from the caller across a seam (PROG-037).",
             },
@@ -29,7 +36,7 @@ export default [
         {
           patterns: [
             {
-              group: ["../features/**", "../adapters/**"],
+              group: ["**/features", "**/features/**", "**/adapters", "**/adapters/**"],
               message:
                 "Depend only on src/core or a shared seam interface; route cross-unit calls through the boundary (PROG-037).",
             },
@@ -48,6 +55,8 @@ export default [
           paths: [
             "fs",
             "node:fs",
+            "fs/promises",
+            "node:fs/promises",
             "net",
             "node:net",
             "http",

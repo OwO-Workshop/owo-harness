@@ -50,6 +50,10 @@ const FORBIDDEN_TOKENS: &[(&str, &str)] = &[
         "Pass monotonic time across a seam so the critical path stays deterministic (PROG-038, PROG-099).",
     ),
     (
+        "rand::",
+        "Pass a seeded PRNG or random value across a seam so tests replay deterministically (PROG-038, PROG-099).",
+    ),
+    (
         "println!",
         "Return structured data to the outer shell and log from there (PROG-076, PROG-099).",
     ),
@@ -71,7 +75,7 @@ const FORBIDDEN_TOKENS: &[(&str, &str)] = &[
     ),
 ];
 
-/// Recursively collects `.rs` files under `dir`, returning a sorted list for deterministic output.
+/// Recursively collects `.rs` files under `dir`.
 fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = fs::read_dir(dir)
         .map_err(|err| format!("failed to read {}: {err}", dir.display()))?;
@@ -85,19 +89,30 @@ fn collect_rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> 
             out.push(path);
         }
     }
-    out.sort();
     Ok(())
 }
 
-/// Strips a `//` line comment outside double-quoted string literals so prose comments do not false-positive.
-fn strip_line_comment(line: &str) -> &str {
+/// Strips `//` and `/* ... */` comments outside double-quoted strings, carrying block-comment state across lines.
+fn strip_comments(line: &str, in_block_comment: &mut bool) -> String {
     let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
     let mut in_string = false;
     let mut escaped = false;
     let mut idx = 0;
+
     while idx < bytes.len() {
+        if *in_block_comment {
+            if bytes[idx] == b'*' && idx + 1 < bytes.len() && bytes[idx + 1] == b'/' {
+                *in_block_comment = false;
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+            continue;
+        }
         let byte = bytes[idx];
         if in_string {
+            out.push(byte as char);
             if escaped {
                 escaped = false;
             } else if byte == b'\\' {
@@ -105,40 +120,79 @@ fn strip_line_comment(line: &str) -> &str {
             } else if byte == b'"' {
                 in_string = false;
             }
-        } else if byte == b'"' {
-            in_string = true;
-        } else if byte == b'/' && idx + 1 < bytes.len() && bytes[idx + 1] == b'/' {
-            return &line[..idx];
+            idx += 1;
+            continue;
         }
+        if byte == b'"' {
+            in_string = true;
+            out.push('"');
+            idx += 1;
+            continue;
+        }
+        if byte == b'/' && idx + 1 < bytes.len() && bytes[idx + 1] == b'/' {
+            break;
+        }
+        if byte == b'/' && idx + 1 < bytes.len() && bytes[idx + 1] == b'*' {
+            *in_block_comment = true;
+            idx += 2;
+            continue;
+        }
+        out.push(byte as char);
         idx += 1;
     }
-    line
+    out
 }
 
-/// Extracts the imported path from a `use` statement, returning `None` for non-`use` lines.
+/// Extracts the imported path from a `use` statement, stripping optional `pub(...)` visibility.
 fn extract_use_path(code: &str) -> Option<&str> {
-    let trimmed = code.trim_start();
-    let after_vis = trimmed
-        .strip_prefix("pub(crate) ")
-        .or_else(|| trimmed.strip_prefix("pub(super) "))
-        .or_else(|| trimmed.strip_prefix("pub "))
-        .unwrap_or(trimmed);
-    let after_use = after_vis.strip_prefix("use ")?;
+    let mut rest = code.trim_start();
+    if let Some(after_pub) = rest.strip_prefix("pub") {
+        let after_pub = after_pub.trim_start();
+        if let Some(after_paren) = after_pub.strip_prefix('(') {
+            if let Some(close) = after_paren.find(')') {
+                rest = after_paren[close + 1..].trim_start();
+            }
+        } else if rest.starts_with("pub ") || rest.starts_with("pub\t") {
+            rest = after_pub;
+        }
+    }
+    let after_use = rest.strip_prefix("use ")?;
     Some(after_use.trim().trim_end_matches(';').trim())
 }
 
-/// Checks one `.rs` file for disallowed imports and forbidden I/O, clock, or logging calls.
+/// Checks one `.rs` file for disallowed imports and forbidden I/O, clock, randomness, or logging calls.
 fn check_file(path: &Path) -> Result<Vec<String>, String> {
     let contents = fs::read_to_string(path)
         .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
     let mut violations = Vec::new();
+    let mut in_block_comment = false;
+    let mut pending_use = false;
+
     for (idx, raw_line) in contents.lines().enumerate() {
         let line_no = idx + 1;
-        let code = strip_line_comment(raw_line).trim();
+        let stripped = strip_comments(raw_line, &mut in_block_comment);
+        let code = stripped.trim();
+
+        // shortcut: assumes #[cfg(test)] sits at the bottom of the file, upgrade to a syn AST check if inline test items sit above prod code.
         if code.starts_with("#[cfg(test)]") {
             break;
         }
-        if let Some(import_path) = extract_use_path(code) {
+
+        let import_path = if pending_use {
+            if code.is_empty() {
+                None
+            } else {
+                pending_use = false;
+                Some(code.trim_end_matches(';').trim())
+            }
+        } else if code == "use" || code.ends_with(" use") {
+            pending_use = true;
+            None
+        } else {
+            extract_use_path(code)
+        };
+
+        if let Some(import_path) = import_path {
             let allowed = ALLOWED_IMPORTS
                 .iter()
                 .any(|prefix| import_path.starts_with(prefix));
@@ -172,6 +226,7 @@ fn critical_path_stays_isolated() -> Result<(), String> {
     let root = Path::new(&manifest_dir).join(CRITICAL_PATH_DIR);
     let mut files = Vec::new();
     collect_rust_files(&root, &mut files)?;
+    files.sort();
     if files.is_empty() {
         return Err(format!(
             "no .rs files found under {}; update CRITICAL_PATH_DIR to point at your critical-path module (PROG-099).",

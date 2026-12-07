@@ -248,7 +248,7 @@ Check: every table in both credentials files has a row, or a `?` listed under Le
 
 Nothing runs here at install - it goes under Left for you. Before a repo's first ticket, the human invokes `setup-matt-pocock-skills` in a session in it, spelled the way their harness calls a skill **(human)** - it's user-invoked (`disable-model-invocation: true` in its `SKILL.md` frontmatter). It sets up the repo's tracker and labels - step 0 of the Workflow (`RULE-004` in `guides/workflow.md`).
 
-Starter repo guardrails live in `templates/repo/` — copy the ones matching the repo's stack during `RULE-004` setup to enforce architectural boundaries (`PROG-037`, `PROG-099`), disallowed APIs, and comment ratchets.
+Starter repo guardrails live in `templates/repo/` - copy the ones matching the repo's stack during `RULE-004` setup to enforce architectural boundaries (`PROG-037`, `PROG-099`), disallowed APIs, and comment ratchets.
 
 Check: the repo has `docs/agents/`.
 
