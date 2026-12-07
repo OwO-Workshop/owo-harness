@@ -44,7 +44,7 @@ If the repo has `docs/agents/issue-tracker.md` or `docs/agents/triage-labels.md`
 
 Step 1 names the tier with a one-line reason. The PR body (for Research, the findings comment) repeats it.
 
-- **Small:** clear cause, about one file, no shared code.
+- **Small:** clear cause, about one file, or a single-concern CI/workflow/docs/config-only change with no shared production code.
 - **Standard:** everything else with a diff. Touching the shared code the project settings name always makes it Standard.
 - **Operational:** no code change: a config change, DB write, one-off job, restart or backfill. If it turns out to need code, it becomes Small or Standard and restarts at step 2.
 - **Research:** the ticket answers a question and changes nothing. It is read-only on prod; a hypothesis test that needs a prod write or one-off job is its own Operational ticket. It ends at findings, and the follow-up tickets they suggest open only on my go-ahead (golden rule 1). The step 4 reviewer is briefed to break the conclusion, since a research agent handed a hypothesis tends to confirm it.
@@ -83,7 +83,7 @@ Done when every plan section is filled, the cause is proven by evidence or marke
 
 ### 2. Workspace - `runbook:02-workspace`
 
-Make a fresh worktree on `<prefix>/<NN-slug>` off a freshly fetched `origin/main` of the repo the fix lands in. Keep its folder out of the repo's tracked files.
+Make a fresh worktree on `<prefix>/<NN-slug>` off a freshly fetched `origin/main` of the repo the fix lands in. Keep its folder out of the repo's tracked files. For Rust repos running parallel worktrees, prefer `sccache` (`rustc-wrapper = "sccache"` with `SCCACHE_DIR` on scratch storage) over a shared `CARGO_TARGET_DIR` so concurrent builds share compiled crate caches without serializing on Cargo's global build-directory lock.
 
 Done when a log comment names the new worktree.
 
