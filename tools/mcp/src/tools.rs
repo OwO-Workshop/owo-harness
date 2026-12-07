@@ -448,7 +448,9 @@ impl HarnessContext {
     }
 
     fn tool_monitor_snapshot(&self) -> Result<ToolCallResult, String> {
-        if let Some(bin) = self.resolve_monitor_bin()
+        let monitor_bin = self.resolve_monitor_bin();
+        let bin_found = monitor_bin.is_some();
+        if let Some(bin) = monitor_bin
             && let Ok(output) = Command::new(&bin)
                 .arg("--snapshot")
                 .env("OWO_HOME", &self.owo_home)
@@ -462,7 +464,7 @@ impl HarnessContext {
             return json_ok(&parsed);
         }
 
-        // Fallback when `owo-monitor` binary is not installed: return cached usage TSV + host info.
+        // Fallback when `owo-monitor` binary is not installed or snapshot failed: return cached usage TSV + host info.
         let usage = read_usage_tsv(&self.owo_home.join("cache").join("usage.txt"));
         let now_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -470,7 +472,7 @@ impl HarnessContext {
             .unwrap_or(0);
         let fallback = json!({
             "source": "owo-harness-mcp-fallback",
-            "monitor_binary_found": false,
+            "monitor_binary_found": bin_found,
             "timestamp_epoch": now_epoch,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
@@ -487,10 +489,13 @@ impl HarnessContext {
         let value = args
             .get("value")
             .ok_or_else(|| "missing required argument 'value'".to_string())?;
-        let reason = args
-            .get("reason")
-            .and_then(Value::as_str)
-            .unwrap_or("Agent proposed harness.toml configuration update");
+        if !matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_)) {
+            return Err("'value' must be a non-null JSON scalar (boolean, number, or string)".to_string());
+        }
+        let reason = validate_optional_reason(
+            args,
+            "Agent proposed harness.toml configuration update",
+        )?;
 
         if !ALLOWED_CONFIG_KEYS.contains(&key) {
             return Err(format!(
@@ -563,10 +568,10 @@ impl HarnessContext {
             }
         }
 
-        let reason = args
-            .get("reason")
-            .and_then(Value::as_str)
-            .unwrap_or("Agent requested Zone A harness script execution");
+        let reason = validate_optional_reason(
+            args,
+            "Agent requested Zone A harness script execution",
+        )?;
 
         let approval_id = next_approval_id("harness-act");
         let card = json!({
@@ -665,6 +670,24 @@ fn reject_extra_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+fn validate_optional_reason<'a>(
+    args: &'a Map<String, Value>,
+    default: &'a str,
+) -> Result<&'a str, String> {
+    match args.get("reason") {
+        None => Ok(default),
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "'reason' must be a string".to_string())?;
+            if s.len() > 256 {
+                return Err("'reason' exceeds 256-byte limit".to_string());
+            }
+            Ok(s)
+        }
+    }
 }
 
 fn json_ok(payload: &Value) -> Result<ToolCallResult, String> {

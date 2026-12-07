@@ -23,13 +23,17 @@ enum Mode {
 }
 
 fn parse_args() -> Result<Mode, String> {
-    let mut args = env::args().skip(1);
+    let mut args = env::args().skip(1).peekable();
     let mut mode = Mode::Stdio;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--stdio" => mode = Mode::Stdio,
             "--serve-socket" => {
-                let maybe_path = args.next().map(PathBuf::from);
+                let maybe_path = if args.peek().is_some_and(|next| !next.starts_with('-')) {
+                    args.next().map(PathBuf::from)
+                } else {
+                    None
+                };
                 mode = Mode::ServeSocket(maybe_path);
             }
             "--socket" => {
@@ -125,11 +129,16 @@ fn main() {
                 match incoming {
                     Ok(stream) => {
                         let handler = Arc::clone(&ctx);
-                        let _ = thread::Builder::new()
+                        if let Err(e) = thread::Builder::new()
                             .name("owo-harness-rpc".to_string())
                             .spawn(move || {
-                                let _ = serve_rpc_connection(stream, handler.as_ref());
-                            });
+                                if let Err(err) = serve_rpc_connection(stream, handler.as_ref()) {
+                                    eprintln!("owo-harness-mcp: rpc connection error: {err}");
+                                }
+                            })
+                        {
+                            eprintln!("owo-harness-mcp: failed to spawn rpc worker: {e}");
+                        }
                     }
                     Err(e) => {
                         eprintln!("owo-harness-mcp: accept error: {e}");

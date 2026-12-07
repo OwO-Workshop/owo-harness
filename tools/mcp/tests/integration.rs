@@ -318,9 +318,19 @@ fn rule_036_refuses_secret_paths_symlinks_traversal_and_oversized_files() -> Res
     assert!(summary.zone_b_policy_violation);
     assert!(!summary.auto_execute_in_zone_b);
 
-    fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o622))?;
+    fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o644))?;
     let insecure = inspect_harness_toml(&config_dir);
     assert!(!insecure.valid);
+
+    // Top-level dotted key with non-false value also fails closed.
+    fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o600))?;
+    fs::write(
+        &toml_path,
+        "schema_version = 1\nworkspace.auto_execute_in_zone_b = 1\n",
+    )?;
+    let dotted = inspect_harness_toml(&config_dir);
+    assert!(!dotted.valid);
+    assert!(dotted.zone_b_policy_violation);
     Ok(())
 }
 
@@ -385,6 +395,26 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
     assert_eq!(
         act_json.get("auto_execute_in_zone_b"),
         Some(&Value::Bool(false))
+    );
+
+    // Non-scalar values and oversized/non-string reasons are rejected.
+    assert!(
+        ctx.execute_tool(
+            "owo_harness_propose_config_edit",
+            &json!({ "key": "monitor.refresh_interval_ms", "value": { "nested": 1 } }),
+        )
+        .is_err()
+    );
+    assert!(
+        ctx.execute_tool(
+            "owo_harness_propose_config_edit",
+            &json!({
+                "key": "monitor.refresh_interval_ms",
+                "value": 500,
+                "reason": "r".repeat(257)
+            }),
+        )
+        .is_err()
     );
 
     // Shell metacharacters and non-allowlisted actions are rejected.

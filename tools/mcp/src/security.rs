@@ -312,7 +312,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
     }
 
     let mode = meta.permissions().mode() & 0o777;
-    if mode & 0o022 != 0 {
+    if mode & 0o077 != 0 {
         return HarnessTomlSummary {
             path: path_str,
             exists: true,
@@ -378,7 +378,9 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
         let val = v.trim();
         match (section.as_str(), key) {
             ("", "schema_version") if val == "1" => schema_ok = true,
-            ("workspace", "auto_execute_in_zone_b") if val == "true" => {
+            ("workspace", "auto_execute_in_zone_b") | ("", "workspace.auto_execute_in_zone_b")
+                if val != "false" =>
+            {
                 zone_b_violation = true;
             }
             ("workspace", "default_merge_level") => {

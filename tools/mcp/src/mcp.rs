@@ -5,7 +5,9 @@ use std::io::{BufRead, Write};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ipc::{ToolCallParams, ToolCallResult, ToolContent, read_frame_bytes, write_frame};
+use crate::ipc::{
+    FrameReadError, ToolCallParams, ToolCallResult, ToolContent, read_frame_bytes, write_frame,
+};
 use crate::tools::HarnessContext;
 
 /// MCP protocol version advertised during `initialize`.
@@ -31,11 +33,12 @@ pub fn serve_stdio<R: BufRead, W: Write>(
         let raw = match read_frame_bytes(&mut reader) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => break,
-            Err(err) => {
+            Err(FrameReadError::TooLarge(err)) => {
                 let resp = jsonrpc_error(Value::Null, -32700, &err);
                 write_frame(&mut writer, &resp)?;
                 continue;
             }
+            Err(FrameReadError::Io(err)) => return Err(err),
         };
 
         if raw.iter().all(|b| b.is_ascii_whitespace()) {
