@@ -124,7 +124,7 @@ The sweep stays inside the ticket (golden rule 1): anything stale beyond its rea
 1. **API, type, or boundary:** make the invalid state unrepresentable.
 2. **Lint or hook:** add a deterministic check with a positive remediation hint naming the safe abstraction.
 3. **Regression or property test:** add a test that fails on the mistake and passes on the fix.
-4. **Prose (judgment only):** document in the existing home (code comment, unit README, ADR, glossary) only when rungs 1-3 cannot express the rule; otherwise log one line.
+4. **Prose (judgment only):** only when rungs 1-3 cannot express the rule, document it with a checkable criterion in the existing home (code comment, unit README, ADR, glossary), or log one line if no home holds it.
 
 Done when comments, docs, and context are swept and every lesson is ratcheted at its highest applicable `PROG-100` rung or logged as a `ratchet-candidate:` line, with a log line naming what went or "nothing stale".
 

@@ -8,6 +8,10 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/owo-home.sh
 . "$script_dir/../lib/owo-home.sh"
 
+tmp_ratchet=""
+cleanup_tmp() { if [ -n "$tmp_ratchet" ]; then rm -f "$tmp_ratchet"; fi; }
+trap cleanup_tmp EXIT
+
 usage() { echo "usage: ticket-close.sh <issue> [--repo <owner/repo>] [--dry-run]" >&2; exit 2; }
 
 [ $# -ge 1 ] || usage
@@ -19,13 +23,9 @@ while [ $# -gt 0 ]; do
     --repo)
       [ $# -ge 2 ] || usage
       repo_slug_input=$2
-      case "$repo_slug_input" in
-        */*/*|*..*|.*|*/.*|*/|*[^A-Za-z0-9._/-]*)
-          echo "ticket-close: invalid --repo '$repo_slug_input' (expected owner/repo)" >&2; exit 2 ;;
-        */*) ;;
-        *)
-          echo "ticket-close: invalid --repo '$repo_slug_input' (expected owner/repo)" >&2; exit 2 ;;
-      esac
+      if [[ ! "$repo_slug_input" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*/[A-Za-z0-9_][A-Za-z0-9._-]*$ || "$repo_slug_input" == *..* ]]; then
+        echo "ticket-close: invalid --repo '$repo_slug_input' (expected owner/repo)" >&2; exit 2
+      fi
       repo_args=(-R "$repo_slug_input")
       shift 2
       ;;
@@ -41,6 +41,7 @@ resolve_project_slug() {
   else
     origin_url=$(git config --get remote.origin.url 2>/dev/null || true)
     if [ -n "$origin_url" ]; then
+      origin_url="${origin_url%/}"
       origin_url="${origin_url%.git}"
       slug=$(printf '%s' "$origin_url" | LC_ALL=C sed -nE 's#.*github\.com[:/]([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)$#\1-\2#p')
     fi
@@ -57,62 +58,74 @@ resolve_project_slug() {
 
 append_ratchet_entries() {
   local audit_file=$1 project_slug=$2 entries=$3
-  local audit_dir entries_file unique_file out_file
+  local audit_dir
   audit_dir=$(dirname "$audit_file")
   mkdir -p "$audit_dir"
 
-  if [ ! -f "$audit_file" ]; then
-    out_file=$(mktemp "$audit_dir/.ratchet.XXXXXX")
-    printf '# %s\n\n## Ratchet queue\n\n%s\n' "$project_slug" "$entries" > "$out_file"
-    mv "$out_file" "$audit_file"
+  if [ ! -s "$audit_file" ]; then
+    tmp_ratchet=$(mktemp "$audit_dir/.ratchet.XXXXXX")
+    printf '# %s\n\n## Ratchet queue\n\n%s\n' "$project_slug" "$entries" > "$tmp_ratchet"
+    mv "$tmp_ratchet" "$audit_file"
+    tmp_ratchet=""
     return 0
   fi
 
-  entries_file=$(mktemp "$audit_dir/.ratchet-in.XXXXXX")
-  unique_file=$(mktemp "$audit_dir/.ratchet-uniq.XXXXXX")
-  out_file=$(mktemp "$audit_dir/.ratchet-out.XXXXXX")
-  printf '%s\n' "$entries" > "$entries_file"
-
-  awk 'NR == FNR { existing[$0] = 1; next } !($0 in existing) { print }' "$audit_file" "$entries_file" > "$unique_file"
-  if [ ! -s "$unique_file" ]; then
-    rm -f "$entries_file" "$unique_file" "$out_file"
-    return 0
-  fi
-
-  if grep -qE '^## Ratchet queue[[:space:]]*$' "$audit_file"; then
-    awk '
-      NR == FNR { add[++n] = $0; next }
-      /^## Ratchet queue[ \t]*$/ { in_q = 1; blanks = 0; seen_item = 0; print; next }
-      in_q && /^[ \t]*$/ { blanks++; next }
-      in_q && /^## / {
-        if (seen_item == 0) print ""
-        for (i = 1; i <= n; i++) print add[i]
-        print ""
-        in_q = 0; inserted = 1
-        print; next
-      }
-      in_q {
-        for (b = 0; b < blanks; b++) print ""
-        blanks = 0; seen_item = 1
-        print; next
-      }
-      { print }
-      END {
-        if (in_q && !inserted) {
-          if (seen_item == 0) print ""
-          for (i = 1; i <= n; i++) print add[i]
-        }
-      }' "$unique_file" "$audit_file" > "$out_file"
-  else
+  tmp_ratchet=$(mktemp "$audit_dir/.ratchet.XXXXXX")
+  printf '%s\n' "$entries" | awk '
+    NR == FNR {
+      sub(/\r$/, "")
+      lines[++total] = $0
+      existing[$0] = 1
+      next
+    }
     {
-      cat "$audit_file"
-      printf '\n## Ratchet queue\n\n'
-      cat "$unique_file"
-    } > "$out_file"
-  fi
+      sub(/\r$/, "")
+      if (!($0 in existing) && !($0 in queued)) {
+        queued[$0] = 1
+        add[++n] = $0
+      }
+    }
+    END {
+      if (n == 0) exit
+      in_q = 0; inserted = 0; blanks = 0; seen_item = 0
+      for (i = 1; i <= total; i++) {
+        line = lines[i]
+        if (!in_q && line ~ /^## Ratchet queue[ \t]*$/) {
+          in_q = 1; blanks = 0; seen_item = 0
+          print line
+        } else if (in_q && line ~ /^[ \t]*$/) {
+          blanks++
+        } else if (in_q && line ~ /^## /) {
+          if (seen_item == 0) print ""
+          for (j = 1; j <= n; j++) print add[j]
+          print ""
+          in_q = 0; inserted = 1
+          print line
+        } else if (in_q) {
+          for (b = 0; b < blanks; b++) print ""
+          blanks = 0; seen_item = 1
+          print line
+        } else {
+          print line
+        }
+      }
+      if (in_q && !inserted) {
+        if (seen_item == 0) print ""
+        for (j = 1; j <= n; j++) print add[j]
+      } else if (!inserted) {
+        print ""
+        print "## Ratchet queue"
+        print ""
+        for (j = 1; j <= n; j++) print add[j]
+      }
+    }' "$audit_file" - > "$tmp_ratchet"
 
-  mv "$out_file" "$audit_file"
-  rm -f "$entries_file" "$unique_file"
+  if [ -s "$tmp_ratchet" ]; then
+    mv "$tmp_ratchet" "$audit_file"
+  else
+    rm -f "$tmp_ratchet"
+  fi
+  tmp_ratchet=""
 }
 
 sep='<<<end-of-comment>>>'
@@ -155,18 +168,19 @@ ratchet_entries=$(printf '%s\n' "$comments" | awk -v sep="$sep" -v issue="$issue
   in_fence { next }
   {
     line = $0
+    sub(/^[ \t]*([-*][ \t]+)?/, "", line)
     sub(/[ \t]+$/, "", line)
-    if (line ~ /^[ \t]*([-*][ \t]+)?ratchet-candidate:[ \t]*[^ \t]/) {
-      sub(/^[ \t]*([-*][ \t]+)?/, "", line)
-      entry = "- #" issue " | " line
-      if (!(entry in seen)) { seen[entry] = 1; print entry }
-      next
+    if (line ~ /^ratchet-candidate:[ \t]*[^ \t]/) {
+      matched = 1
+    } else if (line ~ /^([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][ \t]+)?step 6: back to step 3/) {
+      sub(/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][ \t]+/, "", line)
+      matched = 1
+    } else {
+      matched = 0
     }
-    if (line ~ /^[ \t]*([-*][ \t]+)?([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][ \t]+)?step 6: back to step 3/) {
-      sub(/^[ \t]*([-*][ \t]+)?([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][ \t]+)?/, "", line)
+    if (matched) {
       entry = "- #" issue " | " line
       if (!(entry in seen)) { seen[entry] = 1; print entry }
-      next
     }
   }')
 
@@ -189,7 +203,8 @@ if [ "$dry_run" = yes ]; then
 fi
 
 if [ "$ratchet_count" -gt 0 ]; then
-  append_ratchet_entries "$OWO_HOME/audits/${project_slug}.md" "$project_slug" "$ratchet_entries"
+  append_ratchet_entries "$OWO_HOME/audits/${project_slug}.md" "$project_slug" "$ratchet_entries" \
+    || { echo "ticket-close: couldn't update $OWO_HOME/audits/${project_slug}.md" >&2; exit 2; }
 fi
 
 gh issue close "$issue" ${repo_args[@]+"${repo_args[@]}"} >/dev/null || { echo "ticket-close: couldn't close #$issue" >&2; exit 2; }

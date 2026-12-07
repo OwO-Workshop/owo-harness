@@ -217,10 +217,43 @@ printf 'ratchet-candidate: remote slug -> Acme-Org-widget.md\n%s\n' "$sep" >> "$
 (cd "$tmp/fake-repo" && bash "$here/ticket-close.sh" 7 >/dev/null)
 assert_file_contains "git remote derived audit file" "$OWO_HOME/audits/Acme-Org-widget.md" "- #7 | ratchet-candidate: remote slug -> Acme-Org-widget.md"
 
-# 8. Unsafe --repo slug rejected (fail closed)
+# 8. Unsafe --repo slugs rejected (fail closed)
 rm -rf "$OWO_HOME"
 fixture
 printf 'ratchet-candidate: traversal -> reject\n%s\n' "$sep" >> "$tmp/comments.txt"
-expect "unsafe repo slug rejected" 2 "invalid" -- 7 --repo ../evil/repo
+expect "unsafe repo traversal rejected" 2 "invalid" -- 7 --repo ../evil/repo
+expect "leading slash repo rejected" 2 "invalid" -- 7 --repo /repo
+expect "leading dash repo rejected" 2 "invalid" -- 7 --repo -owner/repo
+
+# 9. Empty (0-byte) existing audit file still receives ratchet entries
+rm -rf "$OWO_HOME"
+mkdir -p "$OWO_HOME/audits"
+: > "$OWO_HOME/audits/o-r.md"
+fixture
+printf 'ratchet-candidate: empty file -> write queue\n%s\n' "$sep" >> "$tmp/comments.txt"
+expect "empty existing audit file writes entries" 0 "closed #7" -- 7 --repo o/r
+assert_file_contains "0-byte file got header" "$OWO_HOME/audits/o-r.md" "## Ratchet queue"
+assert_file_contains "0-byte file got entry" "$OWO_HOME/audits/o-r.md" "- #7 | ratchet-candidate: empty file -> write queue"
+
+# 10. Existing audit file with CRLF line endings deduplicates and inserts cleanly
+rm -rf "$OWO_HOME"
+mkdir -p "$OWO_HOME/audits"
+printf '# o-r\r\n\r\n## Ratchet queue\r\n\r\n- #7 | ratchet-candidate: crlf existing -> dedupe\r\n' > "$OWO_HOME/audits/o-r.md"
+fixture
+printf 'ratchet-candidate: crlf existing -> dedupe\nratchet-candidate: crlf new -> append\n%s\n' "$sep" >> "$tmp/comments.txt"
+expect "CRLF audit file inserts cleanly" 0 "closed #7" -- 7 --repo o/r
+assert_file_contains "CRLF file appended new entry" "$OWO_HOME/audits/o-r.md" "- #7 | ratchet-candidate: crlf new -> append"
+dup_count=$(grep -cF -- "- #7 | ratchet-candidate: crlf existing -> dedupe" "$OWO_HOME/audits/o-r.md")
+if [ "$dup_count" != "1" ]; then
+  echo "FAIL CRLF dedupe: expected 1 occurrence, got $dup_count"; failures=$((failures + 1))
+fi
+
+# 11. Trailing slash on GitHub remote URL still derives <owner>-<repo>.md
+rm -rf "$OWO_HOME"
+git -C "$tmp/fake-repo" remote set-url origin "https://github.com/Acme-Org/widget/"
+fixture
+printf 'ratchet-candidate: trailing slash remote -> Acme-Org-widget.md\n%s\n' "$sep" >> "$tmp/comments.txt"
+(cd "$tmp/fake-repo" && bash "$here/ticket-close.sh" 7 >/dev/null)
+assert_file_contains "trailing-slash remote derived audit file" "$OWO_HOME/audits/Acme-Org-widget.md" "- #7 | ratchet-candidate: trailing slash remote -> Acme-Org-widget.md"
 
 [ "$failures" = 0 ] && echo "all checks passed" || { echo "$failures failed"; exit 1; }
