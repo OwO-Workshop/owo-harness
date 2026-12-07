@@ -1587,13 +1587,15 @@ fn draw_memtop(frame: &mut Frame, area: Rect, sys: &System, no_color: bool) {
     frame.render_widget(block, area);
 
     let mut by_name: HashMap<String, u64> = HashMap::new();
-    for (_pid, proc_info) in sys.processes() {
-        #[cfg(target_os = "macos")]
-        let rss = macos::mach_proc_task_info(_pid.as_u32())
+    #[cfg(target_os = "macos")]
+    for (pid, proc_info) in sys.processes() {
+        let rss = macos::mach_proc_task_info(pid.as_u32())
             .map_or_else(|| proc_info.memory(), |ti| ti.resident_bytes);
-        #[cfg(not(target_os = "macos"))]
-        let rss = proc_info.memory();
         *by_name.entry(name_of(proc_info)).or_default() += rss;
+    }
+    #[cfg(not(target_os = "macos"))]
+    for proc_info in sys.processes().values() {
+        *by_name.entry(name_of(proc_info)).or_default() += proc_info.memory();
     }
     let mut top: Vec<_> = by_name.into_iter().collect();
     top.sort_by_key(|(_, mem_bytes)| std::cmp::Reverse(*mem_bytes));
