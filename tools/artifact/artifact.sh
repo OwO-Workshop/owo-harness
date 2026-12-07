@@ -11,19 +11,304 @@ while [ -L "$_owo_script" ]; do
     case "$_owo_script" in /*) ;; *) _owo_script="$_owo_dir/$_owo_script" ;; esac
 done
 _owo_lib_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")/.." && pwd)/lib"
+_owo_env_home="${OWO_HOME:-}"
+_owo_env_history_dir="${OWO_ARTIFACT_HISTORY_DIR:-}"
+_owo_env_dedup="${OWO_ARTIFACT_DEDUP_WINDOW_SECS:-}"
+_owo_env_strict_csp="${OWO_ARTIFACT_STRICT_CSP:-}"
 source "$_owo_lib_dir/owo-home.sh"
 source "$_owo_lib_dir/owo-mux.sh"
 unset _owo_script _owo_dir _owo_lib_dir
 
-# Every artifact lives here, so each one has a short path that survives scratch cleanup
-ARTIFACT_FOLDER="$OWO_HOME/artifacts"
+_artifact_file_mode() {
+    stat -c '%a' -- "$1" 2>/dev/null || stat -f '%Mp%Lp' -- "$1" 2>/dev/null || true
+}
+
+_artifact_file_size() {
+    stat -c '%s' -- "$1" 2>/dev/null || stat -f '%z' -- "$1" 2>/dev/null || true
+}
+
+# True when path is non-empty, <= 512 bytes, has no control chars and no '..' segment.
+_artifact_path_is_valid() {
+    local candidate="${1:-}"
+    [ -n "$candidate" ] || return 1
+    [ "${#candidate}" -le 512 ] || return 1
+    case "$candidate" in
+        *[[:cntrl:]]*) return 1 ;;
+    esac
+    case "/$candidate/" in
+        *"/../"*) return 1 ;;
+    esac
+    return 0
+}
+
+# Expands ${OWO_HOME}, $OWO_HOME, and leading ~ / ~/ against HOME, stripping trailing slashes.
+_artifact_expand_path() {
+    local raw="$1"
+    local expanded="$raw"
+    if [ -n "${OWO_HOME:-}" ]; then
+        expanded="${expanded//\$\{OWO_HOME\}/$OWO_HOME}"
+        expanded="${expanded//\$OWO_HOME/$OWO_HOME}"
+    fi
+    if [ -n "${HOME:-}" ]; then
+        local home_prefix="${HOME%/}"
+        case "$expanded" in
+            '~') expanded="${home_prefix:-/}" ;;
+            '~/'*) expanded="${home_prefix}/${expanded#'~/'}" ;;
+        esac
+    fi
+    while [ "${#expanded}" -gt 1 ] && [ "${expanded%"/"}" != "$expanded" ]; do
+        expanded="${expanded%/}"
+    done
+    printf '%s' "$expanded"
+}
+
+_artifact_is_valid_opener() {
+    case "${1:-}" in
+        default | owo-mux | browser) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_artifact_is_valid_dedup() {
+    local val="${1:-}"
+    case "$val" in
+        '' | *[!0-9]*) return 1 ;;
+    esac
+    [ "$((10#$val))" -ge 0 ] && [ "$((10#$val))" -le 300 ]
+}
+
+_artifact_is_valid_bool() {
+    case "${1:-}" in
+        true | false) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# True when ~/.config/owo/harness.toml is a regular, caller-owned, non-symlink file <= 64 KiB
+# inside a caller-owned, non-symlink directory, with neither group- nor world-writable (policies/security.md §3).
+_artifact_harness_toml_is_safe() {
+    [ -n "${HOME:-}" ] || return 1
+    local cfg_dir="${HOME%/}/.config/owo"
+    local cfg_file="$cfg_dir/harness.toml"
+    [ ! -L "$cfg_dir" ] && [ -d "$cfg_dir" ] && [ -O "$cfg_dir" ] || return 1
+    [ ! -L "$cfg_file" ] && [ -f "$cfg_file" ] && [ -O "$cfg_file" ] || return 1
+    local dir_mode file_mode file_size
+    dir_mode="$(_artifact_file_mode "$cfg_dir")"
+    file_mode="$(_artifact_file_mode "$cfg_file")"
+    file_size="$(_artifact_file_size "$cfg_file")"
+    case "$dir_mode" in '' | *[!0-7]*) return 1 ;; esac
+    case "$file_mode" in '' | *[!0-7]*) return 1 ;; esac
+    case "$file_size" in '' | *[!0-9]*) return 1 ;; esac
+    [ $(( (8#$dir_mode) & 8#22 )) -eq 0 ] || return 1
+    [ $(( (8#$file_mode) & 8#22 )) -eq 0 ] || return 1
+    [ "$file_size" -le 65536 ] || return 1
+    return 0
+}
+
+# Parses [workspace].owo_home and [artifact] keys from ~/.config/owo/harness.toml when schema_version = 1.
+# Emits allowlisted KEY=VALUE lines; never evaluated as shell code.
+_artifact_parse_harness_toml() {
+    local cfg_file="$1"
+    awk '
+    function trim(s) {
+        sub(/^[ \t\r\n]+/, "", s)
+        sub(/[ \t\r\n]+$/, "", s)
+        return s
+    }
+    function strip_comment(s,    i, c, in_d, in_s, esc) {
+        in_d = 0; in_s = 0; esc = 0
+        for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1)
+            if (in_d) {
+                if (esc) { esc = 0 }
+                else if (c == "\\") { esc = 1 }
+                else if (c == "\"") { in_d = 0 }
+            } else if (in_s) {
+                if (c == "\x27") { in_s = 0 }
+            } else {
+                if (c == "\"") { in_d = 1 }
+                else if (c == "\x27") { in_s = 1 }
+                else if (c == "#") { return trim(substr(s, 1, i - 1)) }
+            }
+        }
+        return trim(s)
+    }
+    function unquote(s,    inner, i, c, nxt, out) {
+        s = trim(s)
+        if (length(s) >= 2 && substr(s, 1, 1) == "\x27" && substr(s, length(s), 1) == "\x27") {
+            inner = substr(s, 2, length(s) - 2)
+            if (index(inner, "\x27") > 0) return ""
+            return "\x01" inner
+        }
+        if (length(s) >= 2 && substr(s, 1, 1) == "\"" && substr(s, length(s), 1) == "\"") {
+            inner = substr(s, 2, length(s) - 2)
+            out = ""
+            for (i = 1; i <= length(inner); i++) {
+                c = substr(inner, i, 1)
+                if (c == "\\") {
+                    if (i == length(inner)) return ""
+                    i++
+                    nxt = substr(inner, i, 1)
+                    if (nxt == "\"" || nxt == "\\") out = out nxt
+                    else if (nxt == "t") out = out "\t"
+                    else return ""
+                } else if (c == "\"") {
+                    return ""
+                } else {
+                    out = out c
+                }
+            }
+            return "\x01" out
+        }
+        return ""
+    }
+    BEGIN { section = ""; schema_ver = ""; schema_bad = 0 }
+    {
+        line = strip_comment($0)
+        if (line == "") next
+        if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]" && substr(line, 1, 2) != "[[") {
+            section = trim(substr(line, 2, length(line) - 2))
+            next
+        }
+        eq = index(line, "=")
+        if (eq == 0) next
+        key = trim(substr(line, 1, eq - 1))
+        val = trim(substr(line, eq + 1))
+        sec = section
+        field = key
+        if (sec == "") {
+            dot = index(key, ".")
+            if (dot > 0) {
+                sec = trim(substr(key, 1, dot - 1))
+                field = trim(substr(key, dot + 1))
+            }
+        }
+        if (sec == "" && field == "schema_version") {
+            if (val == "1") schema_ver = "1"
+            else schema_bad = 1
+        } else if (sec == "workspace" && field == "owo_home") {
+            q = unquote(val)
+            if (q != "") vals["OWO_HOME"] = substr(q, 2)
+        } else if (sec == "artifact" && field == "opener") {
+            q = unquote(val)
+            if (q != "") vals["OPENER"] = substr(q, 2)
+        } else if (sec == "artifact" && field == "history_dir") {
+            q = unquote(val)
+            if (q != "") vals["HISTORY_DIR"] = substr(q, 2)
+        } else if (sec == "artifact" && field == "dedup_window_secs") {
+            vals["DEDUP"] = val
+        } else if (sec == "artifact" && field == "strict_csp") {
+            vals["STRICT_CSP"] = val
+        }
+    }
+    END {
+        if (schema_ver != "1" || schema_bad == 1) exit 0
+        for (k in vals) {
+            printf "%s=%s\n", k, vals[k]
+        }
+    }
+    ' "$cfg_file"
+}
+
+# Loads declarative config with precedence: explicit runtime env > owo config export-env > harness.toml > defaults.
+_artifact_load_config() {
+    local toml_owo_home="" toml_opener="" toml_history_dir="" toml_dedup="" toml_strict_csp=""
+    local exp_owo_home="" exp_opener="" exp_history_dir="" exp_dedup="" exp_strict_csp=""
+    local k v
+
+    if _artifact_harness_toml_is_safe; then
+        while IFS='=' read -r k v; do
+            v="${v%$'\r'}"
+            case "$k" in
+                OWO_HOME) toml_owo_home="$v" ;;
+                OPENER) toml_opener="$v" ;;
+                HISTORY_DIR) toml_history_dir="$v" ;;
+                DEDUP) toml_dedup="$v" ;;
+                STRICT_CSP) toml_strict_csp="$v" ;;
+            esac
+        done <<EOF
+$(_artifact_parse_harness_toml "${HOME%/}/.config/owo/harness.toml" 2>/dev/null || true)
+EOF
+    fi
+
+    if command -v owo > /dev/null 2>&1; then
+        local export_out=""
+        export_out="$(owo config export-env 2>/dev/null || true)"
+        if [ -n "$export_out" ]; then
+            while IFS='=' read -r k v; do
+                v="${v%$'\r'}"
+                case "$k" in
+                    OWO_HOME) exp_owo_home="$v" ;;
+                    OWO_ARTIFACT_OPENER) exp_opener="$v" ;;
+                    OWO_ARTIFACT_HISTORY_DIR) exp_history_dir="$v" ;;
+                    OWO_ARTIFACT_DEDUP_WINDOW_SECS) exp_dedup="$v" ;;
+                    OWO_ARTIFACT_STRICT_CSP) exp_strict_csp="$v" ;;
+                esac
+            done <<EOF
+$export_out
+EOF
+        fi
+    fi
+
+    # Resolve OWO_HOME: explicit env > owo config export-env > harness.toml > owo-home.sh default.
+    if [ -z "$_owo_env_home" ]; then
+        if _artifact_path_is_valid "$exp_owo_home"; then
+            OWO_HOME="$(_artifact_expand_path "$exp_owo_home")"
+            export OWO_HOME
+        elif _artifact_path_is_valid "$toml_owo_home"; then
+            OWO_HOME="$(_artifact_expand_path "$toml_owo_home")"
+            export OWO_HOME
+        fi
+    fi
+
+    # Resolve [artifact].opener (default|owo-mux|browser). Explicit ARTIFACT_OPENER env overrides in open_target.
+    ARTIFACT_CONFIG_OPENER="default"
+    if _artifact_is_valid_opener "$exp_opener"; then
+        ARTIFACT_CONFIG_OPENER="$exp_opener"
+    elif _artifact_is_valid_opener "$toml_opener"; then
+        ARTIFACT_CONFIG_OPENER="$toml_opener"
+    fi
+
+    # Resolve [artifact].history_dir -> ARTIFACT_FOLDER.
+    ARTIFACT_FOLDER="$OWO_HOME/artifacts"
+    if _artifact_path_is_valid "$_owo_env_history_dir"; then
+        ARTIFACT_FOLDER="$(_artifact_expand_path "$_owo_env_history_dir")"
+    elif _artifact_path_is_valid "$exp_history_dir"; then
+        ARTIFACT_FOLDER="$(_artifact_expand_path "$exp_history_dir")"
+    elif _artifact_path_is_valid "$toml_history_dir"; then
+        ARTIFACT_FOLDER="$(_artifact_expand_path "$toml_history_dir")"
+    fi
+
+    # Resolve [artifact].dedup_window_secs (0..=300) -> QUIET_SECONDS.
+    QUIET_SECONDS=30
+    if _artifact_is_valid_dedup "$_owo_env_dedup"; then
+        QUIET_SECONDS="$((10#$_owo_env_dedup))"
+    elif _artifact_is_valid_dedup "$exp_dedup"; then
+        QUIET_SECONDS="$((10#$exp_dedup))"
+    elif _artifact_is_valid_dedup "$toml_dedup"; then
+        QUIET_SECONDS="$((10#$toml_dedup))"
+    fi
+
+    # Resolve [artifact].strict_csp (true|false).
+    ARTIFACT_STRICT_CSP="true"
+    if _artifact_is_valid_bool "$_owo_env_strict_csp"; then
+        ARTIFACT_STRICT_CSP="$_owo_env_strict_csp"
+    elif _artifact_is_valid_bool "$exp_strict_csp"; then
+        ARTIFACT_STRICT_CSP="$exp_strict_csp"
+    elif _artifact_is_valid_bool "$toml_strict_csp"; then
+        ARTIFACT_STRICT_CSP="$toml_strict_csp"
+    fi
+}
+
+_artifact_load_config
+unset _owo_env_home _owo_env_history_dir _owo_env_dedup _owo_env_strict_csp
+
 # One line per open or pull: ISO date, title, target - the list of what exists, newest last
 ARTIFACT_LOG="$ARTIFACT_FOLDER/log.tsv"
 # Always the HTML file opened last, so a laptop can fetch it with one short command
 LATEST_POINTER="$ARTIFACT_FOLDER/latest.html"
 # The last target opened here and when: a hook and the agent both open each new artifact, and the second open stays quiet
 OPENED_STAMP="$ARTIFACT_FOLDER/.last-opened"
-QUIET_SECONDS=30
 # How many artifacts list prints
 LIST_LENGTH=10
 # Whether a terminal reads our output - tested once here, since inside a $( ) stdout is always a pipe
@@ -138,13 +423,15 @@ write_opened_stamp() {
 }
 
 # Opens a local HTML artifact inside OwO Mux's docked Artifact panel when active.
-# ARTIFACT_OPENER always takes precedence; unsafe or stale sockets fail closed and fall back.
+# ARTIFACT_OPENER env always takes precedence; artifact.opener = "browser" skips Mux;
+# artifact.opener = "owo-mux" probes Mux even outside TERM_PROGRAM=OwOMux; unsafe/stale sockets fail closed.
 open_in_owo_mux() {
     local title="$1"
     local target="$2"
     [ -z "${ARTIFACT_OPENER:-}" ] || return 1
+    [ "$ARTIFACT_CONFIG_OPENER" != "browser" ] || return 1
     ! is_url "$target" || return 1
-    if [ "${TERM_PROGRAM:-}" != "OwOMux" ] && [ -z "${OWO_MUX_SOCKET:-}" ]; then
+    if [ "$ARTIFACT_CONFIG_OPENER" != "owo-mux" ] && [ "${TERM_PROGRAM:-}" != "OwOMux" ] && [ -z "${OWO_MUX_SOCKET:-}" ]; then
         return 1
     fi
     can_use_owo_mux || return 1
@@ -222,6 +509,18 @@ open_target() {
     print_block "$title" "$block_line"
 }
 
+# Rejects local HTML files that initiate external network resource fetches when strict_csp is true.
+# Regular <a href="https://..."> navigation links are allowed.
+check_strict_csp() {
+    local html_file="$1"
+    [ "$ARTIFACT_STRICT_CSP" = "true" ] || return 0
+    if grep -iEq \
+        '(src[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|<link[^>]*href[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|@import[[:space:]]+(url\()?["'\'']?(https?:)?//|url\([[:space:]]*["'\'']?(https?:)?//)' \
+        -- "$html_file"; then
+        fail "artifact violates strict_csp: external network resource fetch detected in $html_file - inline assets or set artifact.strict_csp = false"
+    fi
+}
+
 # Stores an HTML file under its safe name, logs the artifact, and opens it
 # The same title again overwrites the same file - that's an update, and it keeps the path the human already has
 register_and_open() {
@@ -240,6 +539,7 @@ register_and_open() {
             *.html | *.htm) ;;
             *) fail "not an HTML file or a URL: $target - an artifact is a self-contained .html file or a link" ;;
         esac
+        check_strict_csp "$target"
         local stored_path
         stored_path="$ARTIFACT_FOLDER/$(safe_name "$title").html"
         if [ ! "$target" -ef "$stored_path" ]; then
