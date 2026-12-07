@@ -97,6 +97,7 @@ run_fix() {
     section "Clippy auto-fix (Rust crates)"
     cargo clippy --manifest-path tools/monitor/Cargo.toml --locked --all-targets --fix --allow-dirty --allow-staged
     cargo clippy --manifest-path tools/control-panel/Cargo.toml --locked --all-targets --fix --allow-dirty --allow-staged
+    cargo clippy --manifest-path tools/mcp/Cargo.toml --locked --all-targets --fix --allow-dirty --allow-staged
 }
 
 run_check() {
@@ -190,6 +191,12 @@ run_check() {
 
     section "Control panel web bridge tests"
     node --test tools/control-panel/web/test/bridge.test.mjs
+
+    section "OwO Harness MCP Rust tests"
+    cargo test --manifest-path tools/mcp/Cargo.toml --locked
+
+    section "OwO Harness MCP Clippy"
+    cargo clippy --manifest-path tools/mcp/Cargo.toml --locked --all-targets -- -D warnings
 
     section "Privacy leak gate"
     run_privacy_leak_gate
