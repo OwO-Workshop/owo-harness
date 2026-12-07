@@ -196,7 +196,7 @@ fi
 # 4. OpenCode plugin checks (static + live Node behavioral tests when node exists)
 # ---------------------------------------------------------------------------
 
-check "OpenCode plugin defines index.js entry, V2 setup, V1 server, guard note, frontmatter regex, and no empty catch" python3 - "$repo_root/.opencode/plugins/owo-harness.mjs" "$repo_root/.opencode/plugins/index.js" <<'PY'
+check "OpenCode plugin defines index.js entry, V2 setup, V1 server, PreToolUse hooks, frontmatter regex, and no empty catch" python3 - "$repo_root/.opencode/plugins/owo-harness.mjs" "$repo_root/.opencode/plugins/index.js" <<'PY'
 import re
 import sys
 
@@ -213,26 +213,33 @@ for token in (
     "setup(ctx)",
     "ctx.skill.transform",
     "ctx.session.hook",
+    "ctx.tool.hook",
+    "execute.before",
     "'context'",
     "'compaction'",
     "server(",
     "experimental.chat.system.transform",
+    "tool.execute.before",
     "output.system.push(rulesText)",
     "__PLUGIN_ROOT__",
     "AGENTS.md",
-    "RULE-036",
-    "RULE-039",
+    "secret-guard.sh",
+    "git-guard.sh",
     r"/^---\n([\s\S]*?)\n---[^\S\n]*(?:\n|$)([\s\S]*)$/",
 ):
     assert token in src, f"missing expected token: {token}"
+
+for forbidden in ("OPENCODE_GUARD_NOTE", "self-enforced", "no PreToolUse hook"):
+    assert forbidden not in src, f"forbidden prose fallback token still present: {forbidden}"
 
 assert "output.system[output.system.length - 1] +=" not in src, "V1 transform must push, not mutate"
 assert not re.search(r"catch\s*(?:\([^)]*\))?\s*\{\s*\}", src), "empty catch block violates RULE-025"
 PY
 
 if command -v node >/dev/null 2>&1; then
-    check "OpenCode plugin V2 setup, V1 server, index.js entry, and guard note run cleanly under Node" node --input-type=module - "$repo_root/.opencode/plugins/owo-harness.mjs" "$repo_root" "$scratch_dir" <<'JS'
+    check "OpenCode plugin V2 setup, V1 server, index.js entry, and PreToolUse hooks run cleanly under Node" node --input-type=module - "$repo_root/.opencode/plugins/owo-harness.mjs" "$repo_root" "$scratch_dir" <<'JS'
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -253,6 +260,7 @@ assert.equal(typeof plugin.server, 'function');
 
 const addedSkills = [];
 const sessionHooks = {};
+const toolHooks = {};
 const ctx = {
   skill: {
     transform: async (fn) => fn({ add: (s) => addedSkills.push(s) }),
@@ -262,6 +270,11 @@ const ctx = {
       sessionHooks[name] = fn;
     },
   },
+  tool: {
+    hook: async (name, fn) => {
+      toolHooks[name] = fn;
+    },
+  },
 };
 await plugin.setup(ctx);
 assert.ok(addedSkills.length >= 8, `expected >= 8 skills, got ${addedSkills.length}`);
@@ -269,20 +282,23 @@ assert.ok(addedSkills.some((s) => s.name === 'owo'), 'OpenCode plugin must load 
 assert.ok(!addedSkills.some((s) => s.name === 'owo-ui'), 'OpenCode plugin must not load removed owo-ui skill');
 assert.equal(typeof sessionHooks.context, 'function');
 assert.equal(typeof sessionHooks.compaction, 'function');
+assert.equal(typeof toolHooks['execute.before'], 'function');
 
 const ctxEvent = { system: [] };
 sessionHooks.context(ctxEvent);
 assert.equal(ctxEvent.system.length, 1);
 assert.equal(ctxEvent.system[0].type, 'text');
 assert.ok(!ctxEvent.system[0].text.includes('__PLUGIN_ROOT__'));
-assert.ok(ctxEvent.system[0].text.includes('RULE-036'));
-assert.ok(ctxEvent.system[0].text.includes('RULE-039'));
+assert.ok(!ctxEvent.system[0].text.includes('OPENCODE_GUARD_NOTE'));
+assert.ok(!ctxEvent.system[0].text.includes('self-enforced'));
+assert.ok(!ctxEvent.system[0].text.includes('no PreToolUse hook'));
 
 const compactEvent = { system: [] };
 sessionHooks.compaction(compactEvent);
 assert.equal(compactEvent.system.length, 1);
 
 const v1 = await plugin.server();
+assert.equal(typeof v1['tool.execute.before'], 'function');
 const cfg = {};
 await v1.config(cfg);
 assert.ok(cfg.skills.paths.some((p) => p.endsWith('/skills')));
@@ -292,9 +308,246 @@ await v1['experimental.chat.system.transform']({}, out);
 assert.equal(out.system.length, 2, 'V1 transform must push rules instead of mutating out.system[0]');
 assert.equal(out.system[0], 'base');
 assert.ok(!out.system[1].includes('__PLUGIN_ROOT__'));
-assert.ok(out.system[1].includes('RULE-036'));
-assert.ok(out.system[1].includes('RULE-039'));
+assert.ok(!out.system[1].includes('OPENCODE_GUARD_NOTE'));
+assert.ok(!out.system[1].includes('self-enforced'));
+assert.ok(!out.system[1].includes('no PreToolUse hook'));
 assert.ok(expectedRoot.length > 0);
+
+// Behavioral PreToolUse tests (V2 execute.before and V1 tool.execute.before)
+const ocHome = path.join(scratchRoot, 'opencode-guard-home');
+const ocOwo = path.join(ocHome, '.owo');
+const ocProj = path.join(scratchRoot, 'opencode-guard-proj');
+const ocRefRepo = path.join(ocOwo, 'repos', 'ref-repo');
+fs.mkdirSync(path.join(ocHome, '.ssh'), { recursive: true });
+fs.mkdirSync(path.join(ocHome, '.aws'), { recursive: true });
+fs.mkdirSync(ocRefRepo, { recursive: true });
+fs.mkdirSync(path.join(ocProj, 'src'), { recursive: true });
+fs.writeFileSync(path.join(ocHome, '.ssh', 'id_rsa'), 'PRIVATE\n');
+fs.writeFileSync(path.join(ocHome, '.aws', 'credentials'), 'KEY\n');
+fs.writeFileSync(path.join(ocRefRepo, 'README.md'), '# ref\n');
+fs.writeFileSync(path.join(ocProj, 'src', 'app.js'), 'export const ok = 1;\n');
+fs.writeFileSync(path.join(ocOwo, 'machine.env'), 'BRANCH_HANDLE=cde\n');
+
+execFileSync('git', ['init', '-q', '-b', 'main', ocProj]);
+execFileSync('git', ['-C', ocProj, 'config', 'user.email', 'test@example.com']);
+execFileSync('git', ['-C', ocProj, 'config', 'user.name', 'Test']);
+execFileSync('git', ['-C', ocProj, 'add', '.']);
+execFileSync('git', ['-C', ocProj, 'commit', '-q', '-m', 'init']);
+
+const prevEnv = {
+  HOME: process.env.HOME,
+  OWO_HOME: process.env.OWO_HOME,
+  PLUGIN_ROOT: process.env.PLUGIN_ROOT,
+};
+process.env.HOME = ocHome;
+process.env.OWO_HOME = ocOwo;
+delete process.env.PLUGIN_ROOT;
+
+try {
+  const runV2 = async (tool, args) => {
+    const snap = structuredClone(args);
+    try {
+      await toolHooks['execute.before']({ tool, args, cwd: ocProj });
+    } finally {
+      assert.deepEqual(args, snap, `V2 hook must not mutate args for ${tool}`);
+    }
+  };
+
+  const runV1 = async (tool, args) => {
+    const snap = structuredClone(args);
+    try {
+      await v1['tool.execute.before']({ tool, cwd: ocProj }, { args });
+    } finally {
+      assert.deepEqual(args, snap, `V1 hook must not mutate args for ${tool}`);
+    }
+  };
+
+  for (const [label, invoke] of [['V2', runV2], ['V1', runV1]]) {
+    // RULE-036 blocked calls across translated tool names and camelCase args
+    await assert.rejects(
+      () => invoke('read', { filePath: '~/.ssh/id_rsa' }),
+      /RULE-036/,
+      `${label}: read ~/.ssh/id_rsa must reject`,
+    );
+    await assert.rejects(
+      () => invoke('grep', { pattern: 'SECRET', include: '**/.env', path: ocProj }),
+      /RULE-036/,
+      `${label}: grep include **/.env must reject`,
+    );
+    await assert.rejects(
+      () => invoke('glob', { pattern: '*', workdir: path.join(ocHome, '.aws') }),
+      /RULE-036/,
+      `${label}: glob workdir ~/.aws must reject`,
+    );
+    await assert.rejects(
+      () => invoke('list', { workdir: path.join(ocHome, '.ssh') }),
+      /RULE-036/,
+      `${label}: list workdir ~/.ssh must reject`,
+    );
+    await assert.rejects(
+      () => invoke('ls', { workdir: path.join(ocHome, '.aws') }),
+      /RULE-036/,
+      `${label}: ls workdir ~/.aws must reject`,
+    );
+    await assert.rejects(
+      () => invoke('bash', { command: 'cat .env', workdir: ocProj }),
+      /RULE-036/,
+      `${label}: bash cat .env must reject`,
+    );
+    await assert.rejects(
+      () => invoke('shell', { command: 'cat ~/.ssh/id_rsa', workdir: ocProj }),
+      /RULE-036/,
+      `${label}: shell cat ~/.ssh/id_rsa must reject`,
+    );
+    await assert.rejects(
+      () => invoke('patch', { patchText: '*** Begin Patch\n*** Add File: .env\n+K=V\n*** End Patch\n' }),
+      /RULE-036/,
+      `${label}: patch adding .env must reject`,
+    );
+
+    // RULE-039 blocked write calls across translated write tools
+    for (const writeTool of ['write', 'edit', 'multiedit', 'notebookedit']) {
+      await assert.rejects(
+        () => invoke(writeTool, { filePath: path.join(ocRefRepo, 'README.md') }),
+        /RULE-039/,
+        `${label}: ${writeTool} into $OWO_HOME/repos must reject`,
+      );
+    }
+    await assert.rejects(
+      () => invoke('apply_patch', {
+        patchText: `*** Begin Patch\n*** Update File: ${path.join(ocRefRepo, 'README.md')}\n@@\n-a\n+b\n*** End Patch\n`,
+      }),
+      /RULE-039/,
+      `${label}: apply_patch into $OWO_HOME/repos must reject`,
+    );
+
+    // #70 git-guard blocked calls (bash and shell)
+    await assert.rejects(
+      () => invoke('bash', { command: 'git commit --allow-empty -m "nope"', workdir: ocProj }),
+      /RULE-035/,
+      `${label}: bash git commit on main must reject`,
+    );
+    await assert.rejects(
+      () => invoke('shell', { command: 'git switch -c wrong-branch', workdir: ocProj }),
+      /RULE-033/,
+      `${label}: shell git switch outside handle must reject`,
+    );
+
+    await assert.rejects(
+      () => invoke('notebookedit', { notebookPath: '~/.ssh/id_rsa' }),
+      /RULE-036/,
+      `${label}: notebookedit notebookPath secret must reject`,
+    );
+    await assert.rejects(
+      () => invoke('read', { file_path: '~/.ssh/id_rsa', filePath: path.join(ocProj, 'src', 'app.js') }),
+      /conflicting tool arguments/,
+      `${label}: conflicting filePath/file_path must fail closed`,
+    );
+    await assert.rejects(
+      () => invoke('bash', 'cat ~/.ssh/id_rsa'),
+      /fail-closed/,
+      `${label}: non-object string args on bash must fail closed`,
+    );
+    await assert.rejects(
+      () => invoke('bash', { command: 'cat id_rsa', workdir: '~/.ssh' }),
+      /RULE-036/,
+      `${label}: bash tilde workdir ~/.ssh must reject`,
+    );
+
+    // Allowed calls across all translated tools
+    await invoke('read', { filePath: path.join(ocProj, 'src', 'app.js') });
+    await invoke('write', { filePath: path.join(ocProj, 'src', 'app.js') });
+    await invoke('edit', { filePath: path.join(ocProj, 'src', 'app.js') });
+    await invoke('multiedit', { filePath: path.join(ocProj, 'src', 'app.js') });
+    await invoke('notebookedit', { filePath: path.join(ocProj, 'src', 'nb.ipynb') });
+    await invoke('grep', { pattern: 'ok', include: '*.js', path: ocProj });
+    await invoke('glob', { pattern: '*.js', workdir: ocProj });
+    await invoke('list', { workdir: ocProj });
+    await invoke('ls', { workdir: ocProj });
+    await invoke('patch', {
+      patchText: '*** Begin Patch\n*** Update File: src/app.js\n@@\n-1\n+2\n*** End Patch\n',
+    });
+    await invoke('apply_patch', {
+      patchText: '*** Begin Patch\n*** Update File: src/app.js\n@@\n-1\n+2\n*** End Patch\n',
+    });
+    await invoke('bash', { command: 'git status', workdir: ocProj });
+    await invoke('shell', { command: 'git switch -c cde/ok-branch', workdir: ocProj });
+  }
+
+  // Regression: relative workdir resolves against prior cwd, undefined second.args falls back to first.args, prototype tool name safe
+  await assert.rejects(
+    () => toolHooks['execute.before']({ tool: 'glob', cwd: ocHome, args: { pattern: '*', workdir: '.ssh' } }),
+    /RULE-036/,
+    'relative workdir .ssh under HOME must reject',
+  );
+  await assert.rejects(
+    () => toolHooks['execute.before']({ tool: 'read', args: { filePath: '~/.ssh/id_rsa' } }, { args: undefined }),
+    /RULE-036/,
+    'second.args === undefined must not discard first.args',
+  );
+  await toolHooks['execute.before']({ tool: 'constructor', args: { filePath: path.join(ocProj, 'src', 'app.js') } });
+} finally {
+  if (prevEnv.HOME === undefined) delete process.env.HOME;
+  else process.env.HOME = prevEnv.HOME;
+  if (prevEnv.OWO_HOME === undefined) delete process.env.OWO_HOME;
+  else process.env.OWO_HOME = prevEnv.OWO_HOME;
+  if (prevEnv.PLUGIN_ROOT === undefined) delete process.env.PLUGIN_ROOT;
+  else process.env.PLUGIN_ROOT = prevEnv.PLUGIN_ROOT;
+}
+
+// Fail-closed tests: missing guard, nonzero exit, empty secret stdout, malformed JSON, timeout
+const makeGuardFixture = (name, secretBody, gitBody) => {
+  const dir = path.join(scratchRoot, `opencode-fail-${name}`);
+  fs.mkdirSync(path.join(dir, 'rules'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'skills'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(dir, '.opencode', 'plugins'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'rules', 'AGENTS.md'), '# Rules\n');
+  fs.copyFileSync(
+    path.join(expectedRoot, '.opencode', 'plugins', 'owo-harness.mjs'),
+    path.join(dir, '.opencode', 'plugins', 'owo-harness.mjs'),
+  );
+  if (secretBody !== null) {
+    fs.writeFileSync(path.join(dir, 'scripts', 'secret-guard.sh'), secretBody, { mode: 0o755 });
+  }
+  if (gitBody !== null) {
+    fs.writeFileSync(path.join(dir, 'scripts', 'git-guard.sh'), gitBody, { mode: 0o755 });
+  }
+  return path.join(dir, '.opencode', 'plugins', 'owo-harness.mjs');
+};
+
+for (const [name, secretBody, gitBody, tool, args] of [
+  ['missing-secret', null, '#!/bin/bash\nexit 0\n', 'read', { filePath: 'a.txt' }],
+  ['missing-git', '#!/bin/bash\nprintf "{}\\n"\n', null, 'bash', { command: 'echo hi' }],
+  ['nonzero-secret', '#!/bin/bash\necho boom >&2\nexit 1\n', '#!/bin/bash\nexit 0\n', 'read', { filePath: 'a.txt' }],
+  ['nonzero-git', '#!/bin/bash\nprintf "{}\\n"\n', '#!/bin/bash\necho boom >&2\nexit 2\n', 'bash', { command: 'echo hi' }],
+  ['empty-secret', '#!/bin/bash\nexit 0\n', '#!/bin/bash\nexit 0\n', 'read', { filePath: 'a.txt' }],
+  ['malformed-secret', '#!/bin/bash\nprintf "not-json\\n"\n', '#!/bin/bash\nexit 0\n', 'read', { filePath: 'a.txt' }],
+  ['malformed-git', '#!/bin/bash\nprintf "{}\\n"\n', '#!/bin/bash\nprintf "not-json\\n"\n', 'bash', { command: 'echo hi' }],
+  ['timeout-secret', '#!/bin/bash\nsleep 10\n', '#!/bin/bash\nexit 0\n', 'read', { filePath: 'a.txt' }],
+]) {
+  const fixPath = makeGuardFixture(name, secretBody, gitBody);
+  const fixMod = await import(pathToFileURL(fixPath).href);
+  const fixToolHooks = {};
+  await fixMod.default.setup({
+    skill: { transform: async () => {} },
+    session: { hook: async () => {} },
+    tool: { hook: async (hookName, fn) => { fixToolHooks[hookName] = fn; } },
+  });
+  const fixV1 = await fixMod.default.server();
+  await Promise.all([
+    assert.rejects(
+      () => fixToolHooks['execute.before']({ tool, args }),
+      Error,
+      `V2 fail-closed expected for ${name}`,
+    ),
+    assert.rejects(
+      () => fixV1['tool.execute.before']({ tool }, { args }),
+      Error,
+      `V1 fail-closed expected for ${name}`,
+    ),
+  ]);
+}
 
 // Verify frontmatter parser handles trailing spaces on closing fence and body-less skills.
 const fixtureRoot = path.join(scratchRoot, 'opencode-fm-fixture');
@@ -322,6 +575,7 @@ const parsedSkills = [];
 await fixtureMod.default.setup({
   skill: { transform: async (fn) => fn({ add: (s) => parsedSkills.push(s) }) },
   session: { hook: async () => {} },
+  tool: { hook: async () => {} },
 });
 const byName = Object.fromEntries(parsedSkills.map((s) => [s.name, s]));
 assert.equal(byName['trailing-space'].description, 'with spaces');
