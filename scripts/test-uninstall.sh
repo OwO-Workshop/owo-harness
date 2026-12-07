@@ -104,7 +104,6 @@ populate_fake_home() {
     "${fake_home}/.owo/cache" \
     "${fake_home}/Library/LaunchAgents" \
     "${fake_home}/Library/Application Support/owo/harness" \
-    "${fake_home}/Library/Logs/owo" \
     "${fake_home}/Library/Caches/owo-harness" \
     "${fake_home}/.config/owo" \
     "${fake_darwin_tmp}/owo-harness-stage"
@@ -258,7 +257,9 @@ setup_mock_bin "$T6_BIN" "$T6_LOG" "${T6_HOME}/Library/Application Support/owo/h
 HOME="$T6_HOME" OWO_HOME="" DARWIN_USER_TEMP_DIR="$T6_TMP" PATH="${T6_BIN}:${PATH}" \
   /bin/bash "$UNINSTALL_SCRIPT" --purge-data --yes >/dev/null
 
-grep -q 'security delete-generic-password' "$T6_LOG" || fail "Tier-2 did not delete Keychain items"
+grep -q 'security delete-generic-password -s dev.constdecimalserrno.owo-harness' "$T6_LOG" || fail "Tier-2 did not delete dev.constdecimalserrno.owo-harness Keychain item"
+grep -q 'security delete-generic-password -s owo-harness' "$T6_LOG" || fail "Tier-2 did not delete owo-harness Keychain item"
+head -n 1 "$T6_LOG" | grep -q '^security delete-generic-password' || fail "Tier-2 must call security BEFORE launchctl/pkill/tccutil"
 grep -q 'tccutil reset All dev.constdecimalserrno.owo-harness' "$T6_LOG" || fail "Tier-2 did not run tccutil reset"
 
 assert_absent "${T6_HOME}/Library/Application Support/owo/harness"
@@ -283,7 +284,6 @@ HOME="$T7_HOME" OWO_HOME="" DARWIN_USER_TEMP_DIR="$T7_TMP" PATH="${T7_BIN}:${PAT
 
 assert_absent "${T7_HOME}/.config/owo"
 assert_absent "${T7_HOME}/Library/Application Support/owo"
-assert_absent "${T7_HOME}/Library/Logs/owo"
 assert_absent "${T7_HOME}/.owo"
 
 echo "==> Test 8: Symlink targets and unsafe OWO_HOME are refused in preflight before any mutation"
@@ -340,7 +340,55 @@ if HOME="$T8C_HOME" OWO_HOME="$T8C_HOME" DARWIN_USER_TEMP_DIR="$T8C_TMP" PATH="$
    /bin/bash "$UNINSTALL_SCRIPT" --purge-data --yes >/dev/null 2>&1; then
   fail "OWO_HOME equal to HOME should fail closed"
 fi
+if HOME="$T8C_HOME" OWO_HOME="//${T8C_HOME#/}" DARWIN_USER_TEMP_DIR="$T8C_TMP" PATH="${T8C_BIN}:${PATH}" \
+   /bin/bash "$UNINSTALL_SCRIPT" --purge-data --yes >/dev/null 2>&1; then
+  fail "OWO_HOME with leading // should fail closed"
+fi
+if HOME="$T8C_HOME" OWO_HOME="/./${T8C_HOME#/}" DARWIN_USER_TEMP_DIR="$T8C_TMP" PATH="${T8C_BIN}:${PATH}" \
+   /bin/bash "$UNINSTALL_SCRIPT" --purge-data --yes >/dev/null 2>&1; then
+  fail "OWO_HOME with /./ segment should fail closed"
+fi
+if HOME="$T8C_HOME" OWO_HOME="${T8C_HOME}/." DARWIN_USER_TEMP_DIR="$T8C_TMP" PATH="${T8C_BIN}:${PATH}" \
+   /bin/bash "$UNINSTALL_SCRIPT" --purge-data --yes >/dev/null 2>&1; then
+  fail "OWO_HOME with trailing /. should fail closed"
+fi
+if HOME="$T8C_HOME" OWO_HOME="/Users" DARWIN_USER_TEMP_DIR="$T8C_TMP" PATH="${T8C_BIN}:${PATH}" \
+   /bin/bash "$UNINSTALL_SCRIPT" --purge-data --yes >/dev/null 2>&1; then
+  fail "OWO_HOME set to top-level /Users should fail closed"
+fi
 assert_exists "${T8C_HOME}/.owo/extensions/rules.md"
+
+T8D_HOME="${WORK_DIR}/t8d-home"
+T8D_TMP="${WORK_DIR}/t8d-tmp"
+T8D_LOG="${WORK_DIR}/t8d-calls.log"
+T8D_BIN="${WORK_DIR}/t8d-bin"
+populate_fake_home "$T8D_HOME" "$T8D_TMP" 0
+setup_mock_bin "$T8D_BIN" "$T8D_LOG" ""
+rm -rf -- "${T8D_HOME}/.config"
+ln -s -- "$T8_DECOY" "${T8D_HOME}/.config"
+if HOME="$T8D_HOME" OWO_HOME="" DARWIN_USER_TEMP_DIR="$T8D_TMP" PATH="${T8D_BIN}:${PATH}" \
+   /bin/bash "$UNINSTALL_SCRIPT" --purge-data --yes >/dev/null 2>&1; then
+  fail "symlinked parent ~/.config should fail closed in preflight"
+fi
+if [ -s "$T8D_LOG" ]; then
+  fail "symlinked parent preflight must abort before Keychain mutations"
+fi
+
+T8E_HOME="${WORK_DIR}/t8e-home"
+T8E_TMP="${WORK_DIR}/t8e-tmp"
+T8E_LOG="${WORK_DIR}/t8e-calls.log"
+T8E_BIN="${WORK_DIR}/t8e-bin"
+populate_fake_home "$T8E_HOME" "$T8E_TMP" 0
+setup_mock_bin "$T8E_BIN" "$T8E_LOG" ""
+rm -f -- "${T8E_HOME}/.config/owo/harness.toml"
+mkdir -p -- "${T8E_HOME}/.config/owo/harness.toml"
+if HOME="$T8E_HOME" OWO_HOME="" DARWIN_USER_TEMP_DIR="$T8E_TMP" PATH="${T8E_BIN}:${PATH}" \
+   /bin/bash "$UNINSTALL_SCRIPT" --purge-data --yes >/dev/null 2>&1; then
+  fail "type mismatch (harness.toml as dir) should fail closed in preflight"
+fi
+if [ -s "$T8E_LOG" ]; then
+  fail "type mismatch preflight must abort before Keychain mutations"
+fi
 
 echo "==> Test 9: Keychain error during Tier-2 fails closed before deleting disk data"
 T9_HOME="${WORK_DIR}/t9-home"
@@ -357,5 +405,24 @@ fi
 assert_exists "${T9_HOME}/Library/Application Support/owo/harness/state.dat"
 assert_exists "${T9_HOME}/.config/owo/harness.toml"
 assert_exists "${T9_HOME}/.owo/extensions/rules.md"
+
+echo "==> Test 10: Legacy ~/context fallback and spaces in HOME"
+T10_HOME="${WORK_DIR}/t10 home with spaces"
+T10_TMP="${WORK_DIR}/t10 tmp"
+T10_BIN="${WORK_DIR}/t10-bin"
+T10_LOG="${WORK_DIR}/t10-calls.log"
+mkdir -p -- "${T10_HOME}/context/harness" "${T10_HOME}/context/extensions" "${T10_TMP}"
+printf '# legacy\n' > "${T10_HOME}/context/harness/AGENTS.md"
+printf '# personal\n' > "${T10_HOME}/context/extensions/rules.md"
+setup_mock_bin "$T10_BIN" "$T10_LOG" ""
+
+HOME="$T10_HOME" OWO_HOME="" DARWIN_USER_TEMP_DIR="$T10_TMP" PATH="${T10_BIN}:${PATH}" \
+  /bin/bash "$UNINSTALL_SCRIPT" --yes >/dev/null
+assert_absent "${T10_HOME}/context/harness"
+assert_exists "${T10_HOME}/context/extensions/rules.md"
+
+HOME="$T10_HOME" OWO_HOME="" DARWIN_USER_TEMP_DIR="$T10_TMP" PATH="${T10_BIN}:${PATH}" \
+  /bin/bash "$UNINSTALL_SCRIPT" --purge-data --yes >/dev/null
+assert_absent "${T10_HOME}/context"
 
 echo "==> All owo-harness uninstall.sh tests passed"

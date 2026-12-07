@@ -48,9 +48,7 @@ jobs:
         run: bash scripts/test-plugin.sh
 
       - name: Clean removal (uninstall.sh) tests
-        run: |
-          bash -n scripts/uninstall.sh
-          bash scripts/test-uninstall.sh
+        run: bash scripts/test-uninstall.sh
 
       - name: Build release tarball
         id: pack
@@ -61,7 +59,7 @@ jobs:
           mkdir -p dist
           ARTIFACT="owo-harness-${VERSION}.tar.gz"
           git archive --format=tar.gz --prefix="owo-harness-${VERSION}/" -o "dist/${ARTIFACT}" HEAD
-          tar -tzf "dist/${ARTIFACT}" | grep -qx "owo-harness-${VERSION}/scripts/uninstall.sh"
+          tar -tzf "dist/${ARTIFACT}" "owo-harness-${VERSION}/scripts/uninstall.sh" >/dev/null
           SHA256="$(shasum -a 256 "dist/${ARTIFACT}" | awk '{print $1}')"
           printf '%s  %s\n' "$SHA256" "$ARTIFACT"
           {

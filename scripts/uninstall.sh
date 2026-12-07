@@ -8,6 +8,9 @@ PURGE_DATA=0
 ASSUME_YES=0
 
 TCC_BUNDLE_ID="dev.constdecimalserrno.owo-harness"
+LAUNCH_AGENT_LABELS="dev.constdecimalserrno.owo-harness dev.constdecimalserrno.owo-control-panel dev.constdecimalserrno.owo-monitor"
+COMPANION_BINS="owo-monitor owo-statusline control-panel owo-harness-init owo-sync"
+DARWIN_TMP_PREFIXES="owo-harness owo-monitor owo-statusline owo-control-panel"
 
 usage() {
   cat <<'EOF'
@@ -59,11 +62,20 @@ strip_trailing_slashes() {
   printf '%s' "$p"
 }
 
+has_invalid_segments() {
+  local p="$1"
+  case "$p" in
+    *[[:cntrl:]]*|*"//"*|*"/./"*|*"/."|*"/.."|*"/../"*)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 if [ -z "${HOME:-}" ]; then
   printf 'ERROR: HOME environment variable is not set\n' >&2
   exit 1
 fi
-
 case "$HOME" in
   /*) ;;
   *)
@@ -71,62 +83,44 @@ case "$HOME" in
     exit 1
     ;;
 esac
-
+if has_invalid_segments "$HOME"; then
+  printf 'ERROR: refusing HOME with unsafe segments or control characters\n' >&2
+  exit 1
+fi
 HOME_DIR="$(strip_trailing_slashes "$HOME")"
 if [ "$HOME_DIR" = "/" ]; then
   printf 'ERROR: refusing to operate with HOME=/\n' >&2
   exit 1
 fi
-case "/${HOME_DIR}/" in
-  */../*)
-    printf 'ERROR: refusing HOME with .. traversal: %s\n' "$HOME_DIR" >&2
-    exit 1
-    ;;
-esac
-case "$HOME_DIR" in
-  *$'\n'*|*$'\r'*)
-    printf 'ERROR: refusing HOME containing control characters\n' >&2
-    exit 1
-    ;;
-esac
 
-validate_safe_path() {
+is_safe_path() {
   local p="$1"
   if [ -z "$p" ]; then
-    printf 'ERROR: refusing empty path\n' >&2
-    exit 1
+    return 1
   fi
   case "$p" in
     /*) ;;
-    *)
-      printf 'ERROR: refusing non-absolute path: %s\n' "$p" >&2
-      exit 1
-      ;;
+    *) return 1 ;;
   esac
+  if has_invalid_segments "$p"; then
+    return 1
+  fi
   local norm
   norm="$(strip_trailing_slashes "$p")"
-  if [ "$norm" = "/" ] || [ "$norm" = "$HOME_DIR" ]; then
-    printf 'ERROR: refusing protected root path: %s\n' "$p" >&2
+  case "$norm" in
+    "/"|"$HOME_DIR"|/Users|/home|/System|/Library|/Applications|/etc|/usr|/var|/bin|/sbin|/opt|/private|/tmp|/tmp/*|/private/tmp|/private/tmp/*)
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+validate_safe_path() {
+  local p="$1"
+  if ! is_safe_path "$p"; then
+    printf 'ERROR: refusing unsafe path: %s\n' "$p" >&2
     exit 1
   fi
-  case "$norm" in
-    /tmp|/tmp/*|/private/tmp|/private/tmp/*)
-      printf 'ERROR: refusing /tmp path: %s\n' "$p" >&2
-      exit 1
-      ;;
-  esac
-  case "/${norm}/" in
-    */../*)
-      printf 'ERROR: refusing path with .. traversal: %s\n' "$p" >&2
-      exit 1
-      ;;
-  esac
-  case "$norm" in
-    *$'\n'*|*$'\r'*)
-      printf 'ERROR: refusing path containing control characters\n' >&2
-      exit 1
-      ;;
-  esac
 }
 
 refuse_if_symlink() {
@@ -137,8 +131,32 @@ refuse_if_symlink() {
   fi
 }
 
+preflight_expect_file() {
+  local p="$1"
+  validate_safe_path "$p"
+  refuse_if_symlink "$p"
+  if [ -d "$p" ]; then
+    printf 'ERROR: expected file/socket but found directory: %s\n' "$p" >&2
+    exit 1
+  fi
+}
+
+preflight_expect_dir() {
+  local d="$1"
+  validate_safe_path "$d"
+  refuse_if_symlink "$d"
+  if [ -e "$d" ] && [ ! -d "$d" ]; then
+    printf 'ERROR: expected directory but found non-directory: %s\n' "$d" >&2
+    exit 1
+  fi
+}
+
 resolve_owo_home_dir() {
   if [ -n "${OWO_HOME:-}" ]; then
+    if has_invalid_segments "$OWO_HOME"; then
+      printf 'ERROR: refusing unsafe OWO_HOME: %s\n' "$OWO_HOME" >&2
+      exit 1
+    fi
     strip_trailing_slashes "$OWO_HOME"
     return 0
   fi
@@ -156,33 +174,21 @@ resolve_owo_home_dir() {
 OWO_HOME_DIR="$(resolve_owo_home_dir)"
 validate_safe_path "$OWO_HOME_DIR"
 
+APP_SUPPORT_OWO="${HOME_DIR}/Library/Application Support/owo"
+CONFIG_OWO="${HOME_DIR}/.config/owo"
+LAUNCH_AGENTS_DIR="${HOME_DIR}/Library/LaunchAgents"
+CACHES_HARNESS="${HOME_DIR}/Library/Caches/owo-harness"
+
 resolve_darwin_tmp_dir() {
   local raw="${DARWIN_USER_TEMP_DIR:-}"
   if [ -z "$raw" ]; then
     raw="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
   fi
-  if [ -z "$raw" ]; then
+  if ! is_safe_path "$raw"; then
     return 0
   fi
-  case "$raw" in
-    /*) ;;
-    *) return 0 ;;
-  esac
   local norm
   norm="$(strip_trailing_slashes "$raw")"
-  if [ "$norm" = "/" ] || [ "$norm" = "$HOME_DIR" ]; then
-    return 0
-  fi
-  case "$norm" in
-    /tmp|/tmp/*|/private/tmp|/private/tmp/*|*$'\n'*|*$'\r'*)
-      return 0
-      ;;
-  esac
-  case "/${norm}/" in
-    */../*)
-      return 0
-      ;;
-  esac
   if [ -d "$norm" ] && [ ! -L "$norm" ]; then
     printf '%s' "$norm"
   fi
@@ -190,14 +196,9 @@ resolve_darwin_tmp_dir() {
 
 safe_rm_file() {
   local p="$1"
-  validate_safe_path "$p"
-  refuse_if_symlink "$p"
+  preflight_expect_file "$p"
   if [ ! -e "$p" ]; then
     return 0
-  fi
-  if [ -d "$p" ]; then
-    printf 'ERROR: expected file/socket but found directory: %s\n' "$p" >&2
-    exit 1
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
     printf '[dry-run] rm -f -- %s\n' "$p"
@@ -209,14 +210,9 @@ safe_rm_file() {
 
 safe_rm_dir() {
   local d="$1"
-  validate_safe_path "$d"
-  refuse_if_symlink "$d"
+  preflight_expect_dir "$d"
   if [ ! -e "$d" ]; then
     return 0
-  fi
-  if [ ! -d "$d" ]; then
-    printf 'ERROR: expected directory but found non-directory: %s\n' "$d" >&2
-    exit 1
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
     printf '[dry-run] rm -rf -- %s\n' "$d"
@@ -228,8 +224,7 @@ safe_rm_dir() {
 
 safe_rmdir_if_empty() {
   local d="$1"
-  validate_safe_path "$d"
-  refuse_if_symlink "$d"
+  preflight_expect_dir "$d"
   if [ ! -d "$d" ]; then
     return 0
   fi
@@ -243,42 +238,39 @@ safe_rmdir_if_empty() {
 }
 
 preflight_validate() {
-  local launch_agents_dir="${HOME_DIR}/Library/LaunchAgents"
-  local app_support_owo="${HOME_DIR}/Library/Application Support/owo"
-  local config_owo="${HOME_DIR}/.config/owo"
-  local logs_owo="${HOME_DIR}/Library/Logs/owo"
-  local caches_harness="${HOME_DIR}/Library/Caches/owo-harness"
   local label
   local dir
   local bin_name
+  local prefix
 
-  refuse_if_symlink "$launch_agents_dir"
-  for label in \
-    "dev.constdecimalserrno.owo-harness" \
-    "dev.constdecimalserrno.owo-control-panel" \
-    "dev.constdecimalserrno.owo-monitor"; do
-    refuse_if_symlink "${launch_agents_dir}/${label}.plist"
+  refuse_if_symlink "${HOME_DIR}/Library"
+  refuse_if_symlink "$LAUNCH_AGENTS_DIR"
+  for label in $LAUNCH_AGENT_LABELS; do
+    preflight_expect_file "${LAUNCH_AGENTS_DIR}/${label}.plist"
   done
 
   refuse_if_symlink "${HOME_DIR}/.gemini"
   refuse_if_symlink "${HOME_DIR}/.gemini/config"
   refuse_if_symlink "${HOME_DIR}/.gemini/config/plugins"
-  refuse_if_symlink "${HOME_DIR}/.gemini/config/plugins/owo-harness"
+  preflight_expect_dir "${HOME_DIR}/.gemini/config/plugins/owo-harness"
 
-  refuse_if_symlink "$OWO_HOME_DIR"
-  refuse_if_symlink "${OWO_HOME_DIR}/harness"
-  refuse_if_symlink "${OWO_HOME_DIR}/cache"
+  preflight_expect_dir "$OWO_HOME_DIR"
+  preflight_expect_dir "${OWO_HOME_DIR}/harness"
+  preflight_expect_dir "${OWO_HOME_DIR}/cache"
 
-  refuse_if_symlink "$app_support_owo"
-  refuse_if_symlink "${app_support_owo}/harness"
-  refuse_if_symlink "${app_support_owo}/harness/control.sock"
-  refuse_if_symlink "$logs_owo"
-  refuse_if_symlink "$caches_harness"
+  refuse_if_symlink "${HOME_DIR}/Library/Application Support"
+  refuse_if_symlink "$APP_SUPPORT_OWO"
+  preflight_expect_dir "${APP_SUPPORT_OWO}/harness"
+  preflight_expect_file "${APP_SUPPORT_OWO}/harness/control.sock"
+  refuse_if_symlink "${HOME_DIR}/Library/Caches"
+  preflight_expect_dir "$CACHES_HARNESS"
 
+  refuse_if_symlink "${HOME_DIR}/.local"
+  refuse_if_symlink "${HOME_DIR}/.cargo"
   for dir in "${HOME_DIR}/.local/bin" "${HOME_DIR}/.cargo/bin"; do
     refuse_if_symlink "$dir"
-    for bin_name in owo-monitor owo-statusline control-panel owo-harness-init owo-sync; do
-      refuse_if_symlink "${dir}/${bin_name}"
+    for bin_name in $COMPANION_BINS; do
+      preflight_expect_file "${dir}/${bin_name}"
     done
   done
 
@@ -286,21 +278,20 @@ preflight_validate() {
   darwin_tmp="$(resolve_darwin_tmp_dir)"
   if [ -n "$darwin_tmp" ]; then
     local entry
-    for entry in \
-      "${darwin_tmp}"/owo-harness* \
-      "${darwin_tmp}"/owo-monitor* \
-      "${darwin_tmp}"/owo-statusline* \
-      "${darwin_tmp}"/control-panel*; do
-      if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then
-        continue
-      fi
-      refuse_if_symlink "$entry"
+    for prefix in $DARWIN_TMP_PREFIXES; do
+      for entry in "${darwin_tmp}/${prefix}"*; do
+        if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then
+          continue
+        fi
+        refuse_if_symlink "$entry"
+      done
     done
   fi
 
   if [ "$PURGE_DATA" -eq 1 ]; then
-    refuse_if_symlink "$config_owo"
-    refuse_if_symlink "${config_owo}/harness.toml"
+    refuse_if_symlink "${HOME_DIR}/.config"
+    refuse_if_symlink "$CONFIG_OWO"
+    preflight_expect_file "${CONFIG_OWO}/harness.toml"
   fi
 }
 
@@ -350,7 +341,8 @@ crypto_shred_keychain() {
     local drained=0
     while [ "$attempts" -lt 64 ]; do
       local rc=0
-      security delete-generic-password -s "$svc" >/dev/null 2>&1 || rc=$?
+      local sec_err=""
+      sec_err="$(security delete-generic-password -s "$svc" 2>&1 >/dev/null)" || rc=$?
       if [ "$rc" -eq 0 ]; then
         printf 'Deleted Keychain item for service: %s\n' "$svc"
         attempts=$((attempts + 1))
@@ -358,7 +350,7 @@ crypto_shred_keychain() {
         drained=1
         break
       else
-        printf 'ERROR: Keychain crypto-shred failed for service %s (security exit %s); aborting before deleting disk data\n' "$svc" "$rc" >&2
+        printf 'ERROR: Keychain crypto-shred failed for service %s (security exit %s): %s\n' "$svc" "$rc" "$sec_err" >&2
         exit 1
       fi
     done
@@ -373,11 +365,8 @@ stop_services_and_launch_agents() {
   local uid_num
   uid_num="$(id -u)"
   local label
-  for label in \
-    "dev.constdecimalserrno.owo-harness" \
-    "dev.constdecimalserrno.owo-control-panel" \
-    "dev.constdecimalserrno.owo-monitor"; do
-    local plist_path="${HOME_DIR}/Library/LaunchAgents/${label}.plist"
+  for label in $LAUNCH_AGENT_LABELS; do
+    local plist_path="${LAUNCH_AGENTS_DIR}/${label}.plist"
     if [ "$DRY_RUN" -eq 1 ]; then
       printf '[dry-run] launchctl bootout gui/%s/%s\n' "$uid_num" "$label"
     else
@@ -407,12 +396,12 @@ remove_staged_and_binaries() {
   local dir
   local bin_name
   for dir in "${HOME_DIR}/.local/bin" "${HOME_DIR}/.cargo/bin"; do
-    for bin_name in owo-monitor owo-statusline control-panel owo-harness-init owo-sync; do
+    for bin_name in $COMPANION_BINS; do
       safe_rm_file "${dir}/${bin_name}"
     done
   done
 
-  for bin_name in owo-harness-init owo-monitor owo-statusline control-panel; do
+  for bin_name in $COMPANION_BINS; do
     if [ -e "/opt/homebrew/bin/${bin_name}" ] || [ -L "/opt/homebrew/bin/${bin_name}" ]; then
       printf 'Note: Homebrew-managed binaries detected under /opt/homebrew/bin; run `brew uninstall owo-harness` (and companion formulas if installed).\n'
       break
@@ -421,46 +410,38 @@ remove_staged_and_binaries() {
 }
 
 remove_runtime_sockets_and_caches() {
-  local app_support_owo="${HOME_DIR}/Library/Application Support/owo"
-
-  safe_rm_file "${app_support_owo}/harness/control.sock"
-  safe_rm_dir "${HOME_DIR}/Library/Caches/owo-harness"
+  safe_rm_file "${APP_SUPPORT_OWO}/harness/control.sock"
+  safe_rm_dir "$CACHES_HARNESS"
   safe_rm_dir "${OWO_HOME_DIR}/cache"
 
   local darwin_tmp
   darwin_tmp="$(resolve_darwin_tmp_dir)"
   if [ -n "$darwin_tmp" ]; then
     # Scope strictly to owo-harness entries so sibling products (e.g. owo-ssh) are untouched.
+    local prefix
     local entry
-    for entry in \
-      "${darwin_tmp}"/owo-harness* \
-      "${darwin_tmp}"/owo-monitor* \
-      "${darwin_tmp}"/owo-statusline* \
-      "${darwin_tmp}"/control-panel*; do
-      if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then
-        continue
-      fi
-      if [ -d "$entry" ] && [ ! -L "$entry" ]; then
-        safe_rm_dir "$entry"
-      else
-        safe_rm_file "$entry"
-      fi
+    for prefix in $DARWIN_TMP_PREFIXES; do
+      for entry in "${darwin_tmp}/${prefix}"*; do
+        if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then
+          continue
+        fi
+        if [ -d "$entry" ] && [ ! -L "$entry" ]; then
+          safe_rm_dir "$entry"
+        else
+          safe_rm_file "$entry"
+        fi
+      done
     done
   fi
 }
 
 purge_harness_data_and_config() {
-  local app_support_owo="${HOME_DIR}/Library/Application Support/owo"
-  local config_owo="${HOME_DIR}/.config/owo"
-  local logs_owo="${HOME_DIR}/Library/Logs/owo"
-
-  safe_rm_dir "${app_support_owo}/harness"
-  safe_rm_file "${config_owo}/harness.toml"
+  safe_rm_dir "${APP_SUPPORT_OWO}/harness"
+  safe_rm_file "${CONFIG_OWO}/harness.toml"
   safe_rm_dir "$OWO_HOME_DIR"
 
-  safe_rmdir_if_empty "$config_owo"
-  safe_rmdir_if_empty "$logs_owo"
-  safe_rmdir_if_empty "$app_support_owo"
+  safe_rmdir_if_empty "$CONFIG_OWO"
+  safe_rmdir_if_empty "$APP_SUPPORT_OWO"
 }
 
 reset_tcc() {
@@ -473,8 +454,8 @@ reset_tcc() {
   fi
 }
 
-confirm_or_abort
 preflight_validate
+confirm_or_abort
 
 if [ "$PURGE_DATA" -eq 1 ]; then
   # Tier-2 crypto-shred order: delete Keychain keys FIRST before touching any data on disk.
