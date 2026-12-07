@@ -1,7 +1,8 @@
 name: Release companions
 
-# A companions-vX.Y.Z tag builds the Apple Silicon tarballs and Homebrew formulas and publishes
-# them as that tag's release. A manual run builds the same files as a workflow artifact only.
+# A companions-vX.Y.Z tag builds the Apple Silicon tarballs and Homebrew formulas, signs
+# them with SLSA Sigstore provenance + offline .sigstore.json bundles, and publishes them
+# as that tag's release. A manual run builds the same files as a workflow artifact only.
 on:
   push:
     tags: ["companions-v*"]
@@ -12,18 +13,31 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-companions-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build and publish
+  verify-version-sync:
+    if: github.event_name == 'push'
+    uses: OwO-Workshop/.github/.github/workflows/verify-version-sync.yml@main
+    with:
+      cargo_toml: tools/monitor/Cargo.toml,tools/control-panel/Cargo.toml
+      expected_tag: ${{ github.ref_name }}
+
+  build:
+    name: Build and package companions
+    needs: [verify-version-sync]
+    if: always() && (needs.verify-version-sync.result == 'success' || needs.verify-version-sync.result == 'skipped')
     runs-on: macos-15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: aarch64-apple-darwin
 
@@ -33,19 +47,28 @@ jobs:
       - name: Build, pack and render formulas
         env:
           VERSION: ${{ github.event_name == 'push' && github.ref_name || inputs.version }}
-        run: bash tools/homebrew/package-companions.sh --version "${VERSION#companions-v}" --out dist
+        run: |
+          set -euo pipefail
+          bash tools/homebrew/package-companions.sh --version "${VERSION#companions-v}" --out dist
+          mkdir -p dist/release-stage
+          cp dist/*.tar.gz dist/SHA256SUMS.txt dist/Formula/*.rb dist/release-stage/
 
       - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: companions
-          path: |
-            dist/*.tar.gz
-            dist/SHA256SUMS
-            dist/Formula/*.rb
+          path: dist/release-stage/*
 
-      - name: Publish release
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS dist/Formula/*.rb --title "$GITHUB_REF_NAME" --notes "Prebuilt Apple Silicon companions. Copy the attached *.rb files into OwO-Workshop/homebrew-tap Formula/ to publish them."
+  attest-and-verify:
+    if: github.event_name == 'push'
+    needs: [build]
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: OwO-Workshop/.github/.github/workflows/attest-and-verify-release.yml@main
+    with:
+      tag: ${{ github.ref_name }}
+      artifact_name: companions
+      create_release: true
+      prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}

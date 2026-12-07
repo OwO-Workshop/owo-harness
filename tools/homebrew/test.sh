@@ -52,8 +52,12 @@ for name in $names; do
     check "$name formula needs no Rust toolchain" bash -c '! grep -q "\"rust\"" "$1"' _ "$formula"
     check "$name formula pulls in no other OwO product" bash -c '! grep -qE "depends_on \"[^\"]*owo" "$1"' _ "$formula"
     check "$name formula is valid Ruby" bash -c 'ruby -c "$1" >/dev/null' _ "$formula"
-    check "SHA256SUMS lists $name" grep -qF "$sha  $name-1.2.3-aarch64-apple-darwin.tar.gz" "$out/SHA256SUMS"
+    check "SHA256SUMS.txt lists $name" grep -qF "$sha  $name-1.2.3-aarch64-apple-darwin.tar.gz" "$out/SHA256SUMS.txt"
 done
+
+check "SHA256SUMS.txt passes shasum -a 256 -c" bash -c 'cd "$1" && shasum -a 256 -c SHA256SUMS.txt >/dev/null' _ "$out"
+check "SHA256SUMS.txt is sorted by filename" bash -c 'awk "{print \$2}" "$1/SHA256SUMS.txt" | LC_ALL=C sort -c' _ "$out"
+check "legacy SHA256SUMS is not emitted" test ! -e "$out/SHA256SUMS"
 
 check "owo-monitor tarball holds the binary" \
     lists_tarball "$out/owo-monitor-1.2.3-aarch64-apple-darwin.tar.gz" "owo-monitor-1.2.3/bin/owo-monitor"
