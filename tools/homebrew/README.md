@@ -5,7 +5,7 @@ Packs the four optional companions as prebuilt Apple Silicon (`aarch64-apple-dar
     brew install OwO-Workshop/tap/owo-monitor     # tools/monitor
     brew install OwO-Workshop/tap/control-panel   # tools/control-panel, page in $(brew --prefix)/share/control-panel/web
     brew install OwO-Workshop/tap/owo-statusline  # tools/statusline/statusline.py as owo-statusline
-    brew install OwO-Workshop/tap/owo-macros      # tools/macros as new-ticket and new-chat
+    brew install OwO-Workshop/tap/owo-harness-macros # tools/macros as new-ticket and new-chat
 
 Each formula is standalone (no other `owo-*` formula, no `rust`), `arm64` and macOS only. They are prebuilt-binary formulas, not Homebrew `bottle do` bottles: real bottles must be built and committed by the tap's own CI, while these build next to the source.
 

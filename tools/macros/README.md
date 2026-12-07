@@ -19,7 +19,7 @@ Each script's header says the rest. `macro-helpers.sh` holds the code every macr
 
 ## Install
 
-No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/tap/owo-macros` installs it prebuilt (`tools/homebrew/README.md`) as `new-ticket` and `new-chat`; the steps below still apply.
+No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/tap/owo-harness-macros` installs it prebuilt (`tools/homebrew/README.md`) as `new-ticket` and `new-chat`; the steps below still apply.
 
 Needs a terminal (OwO Mux, iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
 

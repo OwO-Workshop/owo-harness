@@ -31,7 +31,7 @@ chmod 755 "$fake_bins/owo-monitor" "$fake_bins/control-panel"
 out="$scratch_folder/out"
 bash "$package_path" --version 1.2.3 --out "$out" --bin-dir "$fake_bins" > "$scratch_folder/package.log"
 
-names="owo-monitor control-panel owo-statusline owo-macros"
+names="owo-monitor control-panel owo-statusline owo-harness-macros"
 
 lists_tarball() {
     local listing
@@ -65,19 +65,23 @@ check "control-panel tarball leaves out the web tests" \
     bash -c '! tar -tzf "$1" | grep -q "/web/test"' _ "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz"
 check "owo-statusline tarball holds statusline.py" \
     lists_tarball "$out/owo-statusline-1.2.3-aarch64-apple-darwin.tar.gz" "owo-statusline-1.2.3/statusline.py"
-check "owo-macros tarball holds the macros" \
-    lists_tarball "$out/owo-macros-1.2.3-aarch64-apple-darwin.tar.gz" "owo-macros-1.2.3/macros/new-ticket.sh"
-check "owo-macros tarball holds the shared lib the macros source" \
-    lists_tarball "$out/owo-macros-1.2.3-aarch64-apple-darwin.tar.gz" "owo-macros-1.2.3/lib/owo-mux.sh"
-check "owo-macros tarball leaves out the macro tests" \
-    bash -c '! tar -tzf "$1" | grep -q "/macros/test.sh"' _ "$out/owo-macros-1.2.3-aarch64-apple-darwin.tar.gz"
+check "owo-harness-macros tarball holds the macros" \
+    lists_tarball "$out/owo-harness-macros-1.2.3-aarch64-apple-darwin.tar.gz" "owo-harness-macros-1.2.3/macros/new-ticket.sh"
+check "owo-harness-macros tarball holds the shared lib the macros source" \
+    lists_tarball "$out/owo-harness-macros-1.2.3-aarch64-apple-darwin.tar.gz" "owo-harness-macros-1.2.3/lib/owo-mux.sh"
+check "owo-harness-macros tarball leaves out the macro tests" \
+    bash -c '! tar -tzf "$1" | grep -q "/macros/test.sh"' _ "$out/owo-harness-macros-1.2.3-aarch64-apple-darwin.tar.gz"
+check "no owo-macros formula emitted (reserved for OwO-Workshop/owo-macros cask)" \
+    test ! -e "$out/Formula/owo-macros.rb"
+check "no owo-macros tarball emitted" \
+    test ! -e "$out/owo-macros-1.2.3-aarch64-apple-darwin.tar.gz"
 
 macros_unpacked="$scratch_folder/macros-unpacked"
 mkdir -p "$macros_unpacked"
-tar -xzf "$out/owo-macros-1.2.3-aarch64-apple-darwin.tar.gz" -C "$macros_unpacked"
+tar -xzf "$out/owo-harness-macros-1.2.3-aarch64-apple-darwin.tar.gz" -C "$macros_unpacked"
 check "packed macro-helpers.sh finds its lib" \
     bash -c 'OWO_HOME="$2" source "$1" && declare -F open_in_terminal >/dev/null' \
-    _ "$macros_unpacked/owo-macros-1.2.3/macros/macro-helpers.sh" "$scratch_folder/owo-home"
+    _ "$macros_unpacked/owo-harness-macros-1.2.3/macros/macro-helpers.sh" "$scratch_folder/owo-home"
 
 fails() {
     ! bash "$package_path" "$@" >/dev/null 2>&1
