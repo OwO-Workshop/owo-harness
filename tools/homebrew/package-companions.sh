@@ -66,7 +66,7 @@ stage_companion() {
         owo-statusline)
             cp "$repo_root/tools/statusline/statusline.py" "$repo_root/tools/statusline/README.md" "$dest/"
             ;;
-        owo-macros)
+        owo-harness-macros)
             cp -R "$repo_root/tools/macros" "$dest/macros"
             rm -f "$dest/macros/test.sh"
             mkdir -p "$dest/lib"
@@ -76,7 +76,7 @@ stage_companion() {
     cp "$repo_root/LICENSE" "$dest/"
 }
 
-for name in owo-monitor control-panel owo-statusline owo-macros; do
+for name in owo-monitor control-panel owo-statusline owo-harness-macros; do
     stage_companion "$name"
     tarball="$name-$version-$target.tar.gz"
     COPYFILE_DISABLE=1 tar -czf "$out/$tarball" -C "$stage" "$name-$version"
