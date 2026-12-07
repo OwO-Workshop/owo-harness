@@ -476,6 +476,80 @@ actual_path="$(run_helper 'owo_mux_set_status --id 42 --status running >/dev/nul
     "OWO_MUX_SOCKET=$safe_sock")"
 check_eq "sourcing and calling helpers preserves PATH" "$PATH" "$actual_path"
 
+stub_owo="$fake_bin/owo"
+cp "$stub_mux" "$stub_owo"
+chmod +x "$stub_owo"
+
+out="$(run_helper 'owo_bin' "OWO_BIN=$stub_owo")"
+check_eq "owo_bin honors explicit OWO_BIN" "$stub_owo" "$out"
+
+set +e
+run_helper 'owo_bin' "OWO_BIN=" >/dev/null 2>&1
+rc=$?
+set -e
+check "owo_bin fails when OWO_BIN is empty" [ "$rc" -ne 0 ]
+
+rm -f "$call_log"
+ui_json='{"opened_in":"mux"}'
+out="$(run_helper 'owo_ui_open print/jobs --detach --json' \
+    "OWO_BIN=$stub_owo" \
+    "FAKE_OWO_MUX_STDOUT=$ui_json")"
+check_eq "owo_ui_open prints --json payload" "$ui_json" "$out"
+assert_last_argv "owo_ui_open forwards surface/subpath and flags" \
+    ui print/jobs --detach --json
+
+rm -f "$call_log"
+browser_json='{"opened_in":"browser","url":"http://127.0.0.1:41234/hardware#t=00000000000000000000000000000000/setup"}'
+out="$(run_helper 'owo_ui_open --browser --detach --no-open --json --idle-timeout-secs 15 hardware/setup' \
+    "OWO_BIN=$stub_owo" \
+    "FAKE_OWO_MUX_STDOUT=$browser_json")"
+check_eq "owo_ui_open prints browser --json payload" "$browser_json" "$out"
+assert_last_argv "owo_ui_open normalizes target before flags" \
+    ui hardware/setup --browser --detach --no-open --json --idle-timeout-secs 15
+
+for valid_surface in config mux speak hardware macros maker harness install approve print; do
+    rm -f "$call_log"
+    run_helper "owo_ui_open '$valid_surface' --detach" "OWO_BIN=$stub_owo" >/dev/null
+    assert_last_argv "owo_ui_open accepts canonical surface $valid_surface" \
+        ui "$valid_surface" --detach
+done
+
+long_subpath="$(python3 -c 'print("a" * 129)')"
+for bad_ui_case in \
+    'owo_ui_open' \
+    'owo_ui_open bogus' \
+    'owo_ui_open control' \
+    'owo_ui_open print/' \
+    'owo_ui_open print//jobs' \
+    'owo_ui_open print/../etc' \
+    'owo_ui_open print/-bad' \
+    'owo_ui_open print/a/-b' \
+    'owo_ui_open print/a.b' \
+    'owo_ui_open "print/$long_subpath"' \
+    'owo_ui_open print --idle-timeout-secs 0' \
+    'owo_ui_open print --idle-timeout-secs abc' \
+    'owo_ui_open print --idle-timeout-secs' \
+    'owo_ui_open print --bogus' \
+    'owo_ui_open print mux'; do
+    rm -f "$call_log"
+    set +e
+    err="$(run_helper "$bad_ui_case" "OWO_BIN=$stub_owo" "long_subpath=$long_subpath" 2>&1 >/dev/null)"
+    rc=$?
+    set -e
+    check "owo_ui_open rejects invalid args ($bad_ui_case)" [ "$rc" -ne 0 ]
+    check "owo_ui_open prints stderr for ($bad_ui_case)" [ -n "$err" ]
+    assert_no_calls "owo_ui_open skips owo on invalid args ($bad_ui_case)"
+done
+
+rm -f "$call_log"
+set +e
+err="$(run_helper 'owo_ui_open print --detach --json' "OWO_BIN=" 2>&1 >/dev/null)"
+rc=$?
+set -e
+check "owo_ui_open fails closed when owo is missing" [ "$rc" -ne 0 ]
+check "owo_ui_open reports missing owo on stderr" [ -n "$err" ]
+assert_no_calls "owo_ui_open never calls owo when missing"
+
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
     exit 1
