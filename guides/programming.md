@@ -2,9 +2,9 @@
 
 The patterns behind the Code rules in `rules/AGENTS.md`, which also explains Rule IDs.
 
-**PROG-096 - Existing code sets the style**
+**PROG-096 - Existing code sets the style (anti-contagion)**
 
-This guide is written for greenfield projects. Examples are Rust; on another stack, use that language's nearest equivalent. In an existing codebase, do your best to match its style - its paradigm, naming and layout. That's a strong default, not a hard rule. Correctness and security hold in every codebase and outweigh its style: Handle every error (RULE-025), Test first (RULE-030), and here the TDD, Checks and Errors sections, money (PROG-057) and secrets (PROG-049, PROG-081, PROG-092). Old code that breaks them gets fixed, not copied - inside the ticket's reach, and the rest logged as a finding.
+This guide is written for greenfield projects. Examples are Rust; on another stack, use that language's nearest equivalent. In an existing codebase, match its clean style - its paradigm, naming and layout - as a strong default, not a hard rule. Correctness and security hold in every codebase and outweigh its style: Handle every error (RULE-025), Test first (RULE-030), and here the TDD, Checks and Errors sections, money (PROG-057) and secrets (PROG-049, PROG-081, PROG-092). Match only active, endorsed patterns; treat deprecated APIs (`#[deprecated]`), `shortcut:` / `ponytail:` workarounds, lint-suppressed code, and entries on the repo's banned-pattern list as anti-patterns excluded from style precedence. Fix touched anti-patterns inside the ticket's reach, and log every remaining anti-pattern finding with a one-line lint or grep rule that catches new occurrences immediately (ratchet per PROG-100).
 
 ## Structure and naming
 
@@ -44,7 +44,7 @@ A lower tier proves the parts; a higher one proves the whole and finds what the 
 
 **PROG-005 - 1. Unit**
 
-This tier proves one function or type keeps its contract, and runs every save. In memory, with a sim value at every seam (see Layout).
+This tier proves one function or type keeps its contract, and runs every save. In memory, with a sim value at every seam (see Layout). Parsers, state machines, and critical-path modules (PROG-099) include property-based tests that assert their invariants across generated inputs and shrink any failure into a saved regression case.
 
 **PROG-006 - 2. Integration**
 
@@ -52,11 +52,11 @@ This tier proves the real build works against the real systems around it, and ru
 
 **PROG-007 - 3. Sim**
 
-This tier proves the whole system holds up on sim adapters, through faults and recorded or generated data. Saved cases run every PR, long runs before every release - a tagged version, not every ticket deploy. A sim adapter sits at every seam, driven through the entry points. One seed drives every random choice and the sim clock; every run prints it, and seed plus commit replays the run exactly. Each run injects faults from the seed, runs a calm phase with faults off, then checks the invariants the design names.
+This tier proves the whole system holds up on sim adapters, through faults and recorded or generated data. Saved cases run every PR, long runs before every release - a tagged version, not every ticket deploy. A sim adapter sits at every seam, driven through the entry points. One seed drives every random choice and the sim clock; every run prints it, and seed plus commit replays the run exactly. Each run injects faults from the seed, runs a calm phase with faults off, then asserts every invariant in each unit's `## Invariants` section (PROG-036). Parsers, state machines, and critical-path modules (PROG-099) run property-based generators over seeded action sequences and record every failing seed as a saved case.
 
 **PROG-008 - 4. Agent fuzzing**
 
-This tier, run by `agent-fuzzing`, proves the system survives someone trying to break it, and runs before every release (PROG-007). An agent with CLI or program access to everything tries to break it, unscripted, through the agent entry points and the seams. A panic is a finding; a returned error isn't. Every real failure becomes a saved case in the lowest tier that reproduces it, so nothing gets found twice.
+This tier, run by `agent-fuzzing`, proves the system survives someone trying to break it, and runs before every release (PROG-007). An agent with CLI or program access to everything tries to break it, unscripted, through the agent entry points and the seams, targeting the invariants in each unit's `## Invariants` section (PROG-036). A panic or broken invariant is a finding; a returned error isn't. Every real failure becomes a saved case in the lowest tier that reproduces it, so nothing gets found twice.
 
 ### Agent entry points
 
@@ -156,7 +156,7 @@ We design the system: its units, the seams between them, an adapter for every ou
 
 **PROG-036 - One unit, one job**
 
-A unit - a crate, package or module - has one job. A few thousand lines at most, in one folder holding everything only it uses: code, tests and a README naming its seams. Adding a unit writes one folder; removing one deletes it.
+A unit - a crate, package or module - has one job. A few thousand lines at most, in one folder holding everything only it uses: code, tests and a README naming its seams and its `## Invariants` section. `## Invariants` in the unit README is the single source of truth that PROG-007 sims and `agent-fuzzing` (PROG-008) assert; every invariant states a checkable predicate and points to the test or sim check that enforces it. Adding a unit writes one folder; removing one deletes it.
 
 **PROG-037 - Dependencies point one way**
 
@@ -262,8 +262,23 @@ Which comments stay, and what every docstring states, live in `skills/cleanup-co
 
 One CI script, run locally and in CI. It runs the formatter, the linter with warnings as errors, and the tests, over every part of the repo. Local mode fixes, CI mode checks. Green locally means green in CI.
 
+**PROG-100 - Ratchet corrections into code**
+
+When an agent mistake recurs, ratchet the fix into code in strict order, stopping at the highest rung that eliminates the failure class:
+
+1. **Type or boundary:** make the invalid state unrepresentable through an API signature, type, or directory/module boundary.
+2. **Deterministic check:** add a lint, hook, or static test that fails CI with a positive remediation message naming the safe abstraction to use instead.
+3. **Behavioral test:** add a regression test (PROG-003) or property-based test (PROG-005, PROG-007) that fails on the mistake and passes on the fix.
+4. **Prose:** document the rule only for irreducible judgment that code, lints, and tests cannot express, and state a checkable criterion.
+
+A ratchet lands only when the chosen rung catches the mistake automatically on a clean run (or, for rung 4, names why rungs 1-3 cannot catch it).
+
 ## Websites
 
 **PROG-092 - Secrets stay server-side**
 
 Private endpoints and keys stay on the server. The page asks our server for reads and writes; only public endpoints reach the browser.
+
+### UI feature map
+
+Every UI repo maintains `docs/feature-map.md` as its canonical **feature map**: one table mapping each user-facing surface or route to its owning unit, entry file, primary state/data seam, and verification test or visual check. Update it in the same PR whenever a surface is added, moved, or removed, so agents locate UI ownership and coverage in one lookup.
