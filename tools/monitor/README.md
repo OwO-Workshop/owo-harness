@@ -1,8 +1,8 @@
 # OwO Monitor
 
-A full-screen terminal dashboard (`owo-monitor`) for Apple Silicon macOS dev machines and live coding-agent sessions, part of **The OwO Line**: CPU, memory, memory by process, disks, disk by project, per-process network (`nettop`), active agent sessions, and cached plan usage.
+A full-screen terminal dashboard (`owo-monitor`) for Apple Silicon macOS dev machines and live coding-agent sessions, part of **The OwO Line**: CPU (with native `IOReport` P/E-cluster + GPU/ANE residency and watts), memory (with Mach `host_statistics64` compressed memory), memory by process, disks, disk by project, native per-process network (`NetworkStatistics.framework`), active agent sessions (pure-Rust JSONL reader), and cached plan usage.
 
-It holds the Mac awake while it runs (`caffeinate -dimsu -w <pid>`), skipping the redundant `caffeinate` child when running locally inside OwO Mux (`TERM_PROGRAM="OwOMux"`) with `owo-mux ctl keep-alive status` active (configurable via `monitor.skip_keep_awake_in_mux` in `~/.config/owo/harness.toml`, default `true`). Built natively in Rust (`aarch64-apple-darwin` on Apple M-series Macs) with exact pinned dependencies and a committed `Cargo.lock`; also compiles and passes `cargo test` on Linux (where `nettop` and `caffeinate` gracefully no-op).
+It holds the Mac awake while it runs via an unprivileged IOKit `IOPMAssertionCreateWithDescription(PreventUserIdleSystemSleep)` assertion, skipping the assertion when running locally inside OwO Mux (`TERM_PROGRAM="OwOMux"`) with `owo-mux ctl keep-alive status` active (configurable via `monitor.skip_keep_awake_in_mux` in `~/.config/owo/harness.toml`, default `true`). Background telemetry and disk-scan threads run on `QOS_CLASS_UTILITY` so macOS schedules them on Apple Silicon Efficiency cores. Built natively in Rust (`aarch64-apple-darwin` on Apple M-series Macs) with exact pinned dependencies and a committed `Cargo.lock`; also compiles and passes `cargo test` on Linux (where macOS-only kernel telemetry and IOKit keep-awake gracefully no-op).
 
 ## Configuration (`~/.config/owo/harness.toml` & `machine.env`)
 
@@ -36,11 +36,11 @@ Environment overrides:
  hint line                    [  ●     ] 14:02:11
 ```
 
-- **CPU** - global utilization gauge plus per-core 20-cell bars.
-- **MEMORY** - `RAM` and `SWAP` utilization gauges.
+- **CPU** - global utilization gauge, Apple Silicon `IOReport` P/E-cluster + GPU/ANE residency and watts summary, and per-core 20-cell bars.
+- **MEMORY** - `RAM` and `SWAP` utilization gauges, plus Mach `host_statistics64` compressed memory in the header on macOS.
 - **MEMORY BY PROCESS** - summed resident memory per process name, largest first.
-- **AGENT SESSIONS** - active transcripts modified in the last 30 minutes (`WHERE`, `CTX`, `AGE`, `WORKING ON`), parsed via embedded `python3 -c` receiving `SESSION_LOGS_GLOB` as `sys.argv[1]`. Displays `no session logs configured` without spawning `python3` when `SESSION_LOGS_GLOB` is unset.
-- **NETWORK** - per-process rates over 512 B/s from `nettop -P -L 1 -x -J bytes_in,bytes_out`, with AI/ML processes highlighted in magenta.
+- **AGENT SESSIONS** - active transcripts modified in the last 30 minutes (`WHERE`, `CTX`, `AGE`, `WORKING ON`), parsed via a pure-Rust bounded streaming JSONL reader with symlink refusal. Displays `no session logs configured` when `SESSION_LOGS_GLOB` is unset.
+- **NETWORK** - per-process rates over 512 B/s sampled natively via macOS `NetworkStatistics.framework` (zero `nettop` subprocesses), with AI/ML processes highlighted in magenta.
 - **STORAGE** - one gauge per distinct non-zero mount point.
 - **DISK BY PROJECT** `(<resolved root>)` - walks up to 3 levels deep (skipping dot-folders and symlinks), stops at the first project marker (`.git`, `AGENTS.md`, `context`, or `docs`), and sizes projects via `du -s -k -- <paths...>` every 30 minutes.
 - **AGENT USAGE** - reads `$OWO_HOME/cache/usage.txt` (written by `tools/statusline/statusline.py`) every 10 seconds, keeping the last valid row and rendering `--` for missing optional fields.
@@ -52,7 +52,7 @@ Palette aligns with the OwO design tokens (`cyan` headers & clock, `magenta` act
 
 No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/tap/owo-monitor` installs it prebuilt (`tools/homebrew/README.md`); `brew uninstall owo-monitor` removes it.
 
-Requires Rust (`cargo`, pinned in `rust-toolchain.toml`) and `python3` on `PATH`:
+Requires Rust (`cargo`, pinned in `rust-toolchain.toml`):
 
 ```bash
 cargo test --manifest-path "$OWO_HOME/harness/tools/monitor/Cargo.toml" --locked
