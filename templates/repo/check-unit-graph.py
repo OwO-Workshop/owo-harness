@@ -5,7 +5,7 @@ Usage:
     python3 check-unit-graph.py --lang rust-workspace|python --units <dir> --core <unit>[,<unit>]
 
 Exits 0 when every unit depends only on --core units and the unit graph is acyclic.
-Exits nonzero and prints a PROG-037 remediation hint for every violation.
+Exits nonzero and prints a PROG-037 remediation hint for violations.
 """
 
 import argparse
@@ -44,36 +44,37 @@ def find_cycles(edges: Sequence[Edge]) -> List[Tuple[List[str], str, int]]:
             targets[target] = (display_file, line_no)
 
     nodes = sorted(set(adjacency.keys()) | {t for d in adjacency.values() for t in d})
-    state: Dict[str, int] = {}  # 0/absent=unvisited, 1=visiting, 2=visited
+    visiting: Set[str] = set()
+    visited: Set[str] = set()
     stack: List[str] = []
     stack_index: Dict[str, int] = {}
     seen_cycles: Set[Tuple[str, ...]] = set()
     found: List[Tuple[List[str], str, int]] = []
 
     def dfs(node: str) -> None:
-        state[node] = 1
+        visiting.add(node)
         stack_index[node] = len(stack)
         stack.append(node)
 
         for neighbor in sorted(adjacency.get(node, {}).keys()):
-            neighbor_state = state.get(neighbor, 0)
-            if neighbor_state == 0:
+            if neighbor not in visiting and neighbor not in visited:
                 dfs(neighbor)
-            elif neighbor_state == 1:
+            elif neighbor in visiting:
                 cycle_nodes = stack[stack_index[neighbor] :]
                 min_pos = min(range(len(cycle_nodes)), key=lambda idx: cycle_nodes[idx])
                 canonical = tuple(cycle_nodes[min_pos:] + cycle_nodes[:min_pos])
                 if canonical not in seen_cycles:
                     seen_cycles.add(canonical)
-                    first_edge = adjacency[canonical[0]][canonical[1 % len(canonical)]]
+                    first_edge = adjacency[canonical[0]][canonical[1]]
                     found.append((list(canonical) + [canonical[0]], first_edge[0], first_edge[1]))
 
         stack.pop()
         del stack_index[node]
-        state[node] = 2
+        visiting.remove(node)
+        visited.add(node)
 
     for node in nodes:
-        if state.get(node, 0) == 0:
+        if node not in visited:
             dfs(node)
 
     return found
@@ -106,37 +107,58 @@ def collect_violations(edges: Sequence[Edge], core_units: Set[str]) -> List[str]
 def find_toml_dependency_line(manifest_path: Path, dep_names: Sequence[str]) -> int:
     try:
         lines = manifest_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, UnicodeDecodeError) as exc:
+        print(
+            f"warning: could not read {format_display_path(manifest_path)} for line lookup: {exc}",
+            file=sys.stderr,
+        )
         return 1
 
-    patterns = [
-        re.compile(r"^\s*" + re.escape(name) + r"\s*=")
-        for name in dep_names
-        if name
+    unique_names = list(dict.fromkeys(name for name in dep_names if name))
+    key_patterns = [
+        re.compile(r'^\s*["\']?' + re.escape(name) + r'["\']?\s*(?:=|\.)')
+        for name in unique_names
     ]
     package_patterns = [
-        re.compile(r'package\s*=\s*"' + re.escape(name) + r'"')
-        for name in dep_names
-        if name
+        re.compile(r'package\s*=\s*["\']' + re.escape(name) + r'["\']')
+        for name in unique_names
     ]
+    subtable_patterns = [
+        re.compile(
+            r'^\s*\[\s*(?:[\w.-]+\.)?(?:dev-|build-)?dependencies\.'
+            + r'["\']?'
+            + re.escape(name)
+            + r'["\']?\s*\]'
+        )
+        for name in unique_names
+    ]
+    section_re = re.compile(r"^\s*\[([^\]]+)\]")
+    in_deps_section = False
+
     for idx, line in enumerate(lines, start=1):
         stripped = line.split("#", 1)[0]
-        if any(p.search(stripped) for p in patterns) or any(
-            p.search(stripped) for p in package_patterns
+        section_match = section_re.match(stripped)
+        if section_match:
+            if any(p.match(stripped) for p in subtable_patterns):
+                return idx
+            header = section_match.group(1).strip()
+            in_deps_section = header.endswith("dependencies")
+            continue
+        if in_deps_section and (
+            any(p.search(stripped) for p in key_patterns)
+            or any(p.search(stripped) for p in package_patterns)
         ):
             return idx
     return 1
 
 
 def find_nearest_cargo_toml(start_dir: Path) -> Path:
-    current = start_dir.resolve()
-    while True:
-        candidate = current / "Cargo.toml"
+    resolved = start_dir.resolve()
+    for directory in (resolved, *resolved.parents):
+        candidate = directory / "Cargo.toml"
         if candidate.is_file():
             return candidate
-        if current.parent == current:
-            return start_dir / "Cargo.toml"
-        current = current.parent
+    return start_dir / "Cargo.toml"
 
 
 def check_rust_workspace(units_dir: Path, core_norms: Set[str]) -> Tuple[List[str], Optional[str]]:
@@ -156,9 +178,13 @@ def check_rust_workspace(units_dir: Path, core_norms: Set[str]) -> Tuple[List[st
     if proc.returncode != 0:
         stderr_text = proc.stderr.strip()
         if "cyclic package dependency" in stderr_text.lower():
-            first_line = stderr_text.splitlines()[0] if stderr_text else "cyclic package dependency"
+            lines = stderr_text.splitlines()
+            cycle_line = next(
+                (line for line in lines if "cyclic package dependency" in line.lower()),
+                lines[0],
+            )
             manifest = format_display_path(find_nearest_cargo_toml(units_dir))
-            return [f"{manifest}:1 cycle ({first_line}) -> {REMEDIATION_HINT}"], None
+            return [f"{manifest}:1 cycle ({cycle_line}) -> {REMEDIATION_HINT}"], None
         return [], f"cargo metadata failed (exit {proc.returncode}): {stderr_text}"
 
     try:
@@ -168,6 +194,7 @@ def check_rust_workspace(units_dir: Path, core_norms: Set[str]) -> Tuple[List[st
 
     workspace_member_ids = set(metadata.get("workspace_members", []))
     tracked_by_norm: Dict[str, Tuple[str, Path, bool]] = {}
+    tracked_by_dir: Dict[Path, str] = {}
     units_under_dir = 0
 
     for pkg in metadata.get("packages", []):
@@ -181,15 +208,15 @@ def check_rust_workspace(units_dir: Path, core_norms: Set[str]) -> Tuple[List[st
         dir_norm: Optional[str] = None
         try:
             rel = pkg_dir.relative_to(units_dir)
-            if rel.parts:
-                dir_norm = normalize_name(rel.parts[0])
-                units_under_dir += 1
+            dir_norm = normalize_name(rel.parts[0]) if rel.parts else pkg_norm
+            units_under_dir += 1
         except ValueError:
             dir_norm = None
 
         is_core = pkg_norm in core_norms or (dir_norm is not None and dir_norm in core_norms)
         if dir_norm is not None or is_core:
             tracked_by_norm[pkg_norm] = (pkg_name, manifest_path, is_core)
+            tracked_by_dir[pkg_dir] = pkg_norm
 
     if units_under_dir == 0:
         return [], f"no Cargo workspace members found under --units {units_dir}"
@@ -207,12 +234,16 @@ def check_rust_workspace(units_dir: Path, core_norms: Set[str]) -> Tuple[List[st
         display_manifest = format_display_path(src_manifest)
 
         for dep in pkg.get("dependencies", []):
-            dep_raw_name = str(dep["name"])
-            dep_norm = normalize_name(dep_raw_name)
-            if dep_norm not in tracked_by_norm or dep_norm == src_norm:
+            dep_path_raw = dep.get("path")
+            if not dep_path_raw:
                 continue
-            dst_name = tracked_by_norm[dep_norm][0]
-            candidate_names = [dep_raw_name, dep_raw_name.replace("_", "-"), dep_norm]
+            dep_dir = Path(str(dep_path_raw)).resolve()
+            dst_norm = tracked_by_dir.get(dep_dir)
+            if dst_norm is None or dst_norm == src_norm:
+                continue
+            dst_name = tracked_by_norm[dst_norm][0]
+            dep_raw_name = str(dep["name"])
+            candidate_names = [dep_raw_name, dep_raw_name.replace("_", "-"), normalize_name(dep_raw_name)]
             if dep.get("rename"):
                 candidate_names.insert(0, str(dep["rename"]))
             line_no = find_toml_dependency_line(src_manifest, candidate_names)
@@ -221,62 +252,83 @@ def check_rust_workspace(units_dir: Path, core_norms: Set[str]) -> Tuple[List[st
     return collect_violations(edges, core_units), None
 
 
+def build_python_package_prefixes(units_dir: Path) -> List[Tuple[str, ...]]:
+    prefixes: List[Tuple[str, ...]] = [(units_dir.name,)]
+    chain: List[str] = [units_dir.name]
+    current = units_dir.parent
+    while (current / "__init__.py").is_file():
+        chain.insert(0, current.name)
+        prefixes.append(tuple(chain))
+        if current.parent == current:
+            break
+        current = current.parent
+    return prefixes
+
+
+def match_prefixed_parts(
+    parts: Sequence[str],
+    prefixes: Sequence[Tuple[str, ...]],
+    unit_names: Set[str],
+    imported_names: Optional[Sequence[str]] = None,
+) -> List[str]:
+    matched: List[str] = []
+    if parts and parts[0] in unit_names:
+        return [parts[0]]
+    parts_tuple = tuple(parts)
+    for prefix in prefixes:
+        prefix_len = len(prefix)
+        if parts_tuple[:prefix_len] != prefix:
+            continue
+        if len(parts_tuple) > prefix_len and parts_tuple[prefix_len] in unit_names:
+            matched.append(parts_tuple[prefix_len])
+        elif len(parts_tuple) == prefix_len and imported_names is not None:
+            for alias_name in imported_names:
+                if alias_name in unit_names:
+                    matched.append(alias_name)
+    return matched
+
+
 def resolve_python_targets(
     node: ast.AST,
     pkg_parts: Sequence[str],
-    units_dir_name: str,
+    prefixes: Sequence[Tuple[str, ...]],
     unit_names: Set[str],
 ) -> List[str]:
-    targets: List[str] = []
-
     if isinstance(node, ast.Import):
+        targets: List[str] = []
         for alias in node.names:
-            parts = alias.name.split(".")
-            if parts[0] in unit_names:
-                targets.append(parts[0])
-            elif parts[0] == units_dir_name and len(parts) >= 2 and parts[1] in unit_names:
-                targets.append(parts[1])
+            targets.extend(match_prefixed_parts(alias.name.split("."), prefixes, unit_names))
         return targets
 
     if isinstance(node, ast.ImportFrom):
         level = node.level or 0
+        alias_names = [alias.name for alias in node.names]
         if level == 0:
             if not node.module:
-                return targets
-            parts = node.module.split(".")
-            if parts[0] in unit_names:
-                targets.append(parts[0])
-            elif parts[0] == units_dir_name:
-                if len(parts) >= 2 and parts[1] in unit_names:
-                    targets.append(parts[1])
-                elif len(parts) == 1:
-                    for alias in node.names:
-                        if alias.name in unit_names:
-                            targets.append(alias.name)
-            return targets
+                return []
+            return match_prefixed_parts(node.module.split("."), prefixes, unit_names, alias_names)
 
         up = level - 1
         if up == len(pkg_parts):
             if node.module:
                 first = node.module.split(".")[0]
-                if first in unit_names:
-                    targets.append(first)
-            else:
-                for alias in node.names:
-                    if alias.name in unit_names:
-                        targets.append(alias.name)
-        elif up == len(pkg_parts) + 1 and node.module:
-            parts = node.module.split(".")
-            if parts[0] == units_dir_name and len(parts) >= 2 and parts[1] in unit_names:
-                targets.append(parts[1])
+                return [first] if first in unit_names else []
+            return [name for name in alias_names if name in unit_names]
+        if up == len(pkg_parts) + 1 and node.module:
+            return match_prefixed_parts(node.module.split("."), [(prefixes[0][0],)], unit_names, alias_names)
 
-    return targets
+    return []
 
 
 def check_python_units(units_dir: Path, core_norms: Set[str]) -> Tuple[List[str], Optional[str]]:
+    try:
+        entries = list(units_dir.iterdir())
+    except OSError as exc:
+        return [], f"failed to read --units directory {units_dir}: {exc}"
+
     unit_dirs = sorted(
         entry
-        for entry in units_dir.iterdir()
+        for entry in entries
         if entry.is_dir() and not entry.name.startswith(".") and entry.name != "__pycache__"
     )
     if not unit_dirs:
@@ -284,17 +336,22 @@ def check_python_units(units_dir: Path, core_norms: Set[str]) -> Tuple[List[str]
 
     unit_names = {entry.name for entry in unit_dirs}
     core_units = {name for name in unit_names if normalize_name(name) in core_norms}
-    units_dir_name = units_dir.name
+    prefixes = build_python_package_prefixes(units_dir)
     edges: List[Edge] = []
 
     for unit_dir in unit_dirs:
         unit_name = unit_dir.name
         py_files: List[Path] = []
-        for root, dirs, files in os.walk(unit_dir):
+        walk_errors: List[OSError] = []
+
+        for root, dirs, files in os.walk(unit_dir, onerror=walk_errors.append):
             dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__")
             for filename in sorted(files):
                 if filename.endswith(".py"):
                     py_files.append(Path(root) / filename)
+
+        if walk_errors:
+            return [], f"failed to traverse {format_display_path(unit_dir)}: {walk_errors[0]}"
 
         for py_file in py_files:
             try:
@@ -316,7 +373,7 @@ def check_python_units(units_dir: Path, core_norms: Set[str]) -> Tuple[List[str]
 
             for node in import_nodes:
                 line_no = getattr(node, "lineno", 1)
-                for target in resolve_python_targets(node, pkg_parts, units_dir_name, unit_names):
+                for target in resolve_python_targets(node, pkg_parts, prefixes, unit_names):
                     if target != unit_name:
                         edges.append((unit_name, target, display_file, line_no))
 
