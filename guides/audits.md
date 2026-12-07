@@ -39,7 +39,16 @@ Findings are suggestions. I pick which become tickets. The code stays as it is u
 
 `tools/ticket-close/ticket-close.sh` appends unique `ratchet-candidate:` and `step 6: back to step 3` lines from closed issues under `## Ratchet queue` in `$OWO_HOME/audits/<project>.md` at zero LLM token cost (omitting date prefixes so `RULE-021` daily checks never false-match).
 
-During `clean-slate-audit` (or the daily audit rotation), read `## Ratchet queue`, group repeated mistake classes, and surface the top 1-3 deterministic guardrail suggestions ordered by `PROG-100` (`guides/programming.md`). Treat them as suggestions under `RULE-023`: drop one-offs with a one-line reason, and open guardrail tickets only on human go-ahead.
+### Prose-to-code graduation
+
+During `clean-slate-audit` (or the daily audit rotation), run a graduation pass using `PROG-100` and `PROG-096` (`guides/programming.md`) as the single sources of truth for guardrail ranking and anti-contagion:
+
+1. **Inputs:** inspect three local/git sources:
+   - repo prose: `AGENTS.md`, `CLAUDE.md`, `**/AGENTS.md`, and `docs/agents/*.md`
+   - `## Ratchet queue` in `$OWO_HOME/audits/<project>.md` (grouped by repeated mistake class; drop one-offs with a one-line reason)
+   - recent `Revert` commits on `main` (reusing the 30-day revert query in `## Revert-rate & repeat-finding tracking` below)
+2. **Cross-check existing enforcement:** check each candidate against the repo's linters, CI workflows, and hooks. Flag prose already enforced by an active check as a high-priority deletion ticket suggestion (`RULE-023`).
+3. **Rank and cap:** surface the top 1-3 ticket suggestions (`RULE-023`), ordered by `PROG-100` (Layer 1 type/boundary, then Layer 2 deterministic check, prioritizing deletion of already-enforced prose). Keep irreducible-judgment rules in prose, and open tickets only on human go-ahead.
 
 ## Revert-rate & repeat-finding tracking
 

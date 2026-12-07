@@ -38,7 +38,9 @@ For each item, note:
 - linked PRs - match `Refs #<n>` in PR bodies too, which the `References` fields miss
 - open blockers
 
-Done when every open item has a scratch row with those fields.
+When checking repo rules for prose-to-code graduation, read `## Ratchet queue` in `guides/audits.md` and gather its three local/git inputs (repo prose, `$OWO_HOME/audits/<project>.md`, and recent `Revert` commits on `main`) plus the repo's active linters, CI workflows, and hooks.
+
+Done when every open item has a scratch row with those fields and the graduation inputs are gathered.
 
 ## 2. Bucket
 
@@ -58,19 +60,25 @@ Put every item in exactly one bucket, with the evidence that puts it there. An i
 - **Needs changes** - a draft, failing checks, conflicts or unanswered change requests. Name them.
 - **Stale** - no activity in weeks, or its issue is closed or superseded. Say which.
 
-Done when every item from step 1 has one bucket and linkable evidence.
+**Graduation:** apply the `## Ratchet queue` rubric (`guides/audits.md`) to cross-check the gathered inputs against existing linters, CI workflows, and hooks, and select the top 1-3 ticket suggestions (keeping them separate from open issue/PR buckets).
+
+Done when every item from step 1 has one bucket and linkable evidence, and the graduation pass yields 0-3 ranked suggestions.
 
 ## 3. Report
 
-Add the report as a new tab in the project's audit artifact (RULE-046 in `guides/audits.md`), in three parts:
+Add the report as a new tab in the project's audit artifact (RULE-046 in `guides/audits.md`), in four parts:
 
 1. **Distance:** open issues, open PRs, and the oldest item and its age.
 2. **Items:** one line each - `#N <title> - <bucket> - <evidence>`.
 3. **Order:** the sequence that shrinks the count fastest, noting what unblocks what. It runs: closes, merge-intos, stale PRs and needs-human calls (one human yes or answer each); then PRs ready for review; then finishes and PRs that need changes; then implements - Small, then Standard, then Operational and Research.
+4. **Graduation:** top 1-3 prose-to-code or already-enforced prose deletion suggestions (`RULE-023`, separate from `1. Distance` / `2. Items` so the item count stays exact; write `none` if no candidate qualifies). Every suggestion names all three fields:
+   - **Evidence:** `file:line`, commit SHA, or queue repetition count
+   - **Check:** `PROG-100`-ranked Layer 1/2 check and target file (or existing check for deletion suggestions)
+   - **Prose to delete:** exact `file:Lstart-Lend` lines (or `none` for queue/revert-only items)
 
 Then log the run (RULE-022, RULE-046 in `guides/audits.md`): append a dated entry to the project's log in `$OWO_HOME/audits/` (named per RULE-020 in `guides/audits.md`). The headline is the distance. The entry names the run's tab.
 
-Done when the report's item count matches step 1's, each item has a place in the order, the run's tab is in the project's audit artifact, and the log entry is appended.
+Done when the report's item count matches step 1's, each item has a place in the order, every `4. Graduation` suggestion carries all three required fields (or `none`), the run's tab is in the project's audit artifact, and the log entry is appended.
 
 ## 4. Act on a yes
 
