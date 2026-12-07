@@ -2,7 +2,7 @@
 
 A full-screen terminal dashboard (`owo-monitor`) for Apple Silicon macOS dev machines and live coding-agent sessions, part of **The OwO Line**: CPU, memory, memory by process, disks, disk by project, per-process network (`nettop`), active agent sessions, and cached plan usage.
 
-It holds the Mac awake while it runs (`caffeinate -dimsu -w <pid>`). Built natively in Rust (`aarch64-apple-darwin` on Apple M-series Macs) with exact pinned dependencies and a committed `Cargo.lock`; also compiles and passes `cargo test` on Linux (where `nettop` and `caffeinate` gracefully no-op).
+It holds the Mac awake while it runs (`caffeinate -dimsu -w <pid>`), skipping the redundant `caffeinate` child when running locally inside OwO Mux (`TERM_PROGRAM="OwOMux"`) with `owo-mux ctl keep-alive status` active (configurable via `monitor.skip_keep_awake_in_mux` in `~/.config/owo/harness.toml`, default `true`). Built natively in Rust (`aarch64-apple-darwin` on Apple M-series Macs) with exact pinned dependencies and a committed `Cargo.lock`; also compiles and passes `cargo test` on Linux (where `nettop` and `caffeinate` gracefully no-op).
 
 ## Machine settings
 

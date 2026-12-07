@@ -141,8 +141,19 @@ struct Usage {
     pace: Option<i32>,
 }
 
-/// Set once at startup: records whether macOS `caffeinate` spawned successfully.
-static AWAKE: OnceLock<bool> = OnceLock::new();
+/// Keep-awake ownership established once at startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeepAwakeState {
+    /// `owo-monitor` spawned its own `caffeinate -dimsu -w <pid>` child.
+    Caffeinate,
+    /// Skipped `caffeinate` because OwO Mux already holds an active keep-alive assertion.
+    DelegatedToMux,
+    /// Keep-awake is inactive (e.g. `caffeinate` unavailable on this platform).
+    Inactive,
+}
+
+/// Set once at startup: records how macOS keep-awake is held for this session.
+static AWAKE: OnceLock<KeepAwakeState> = OnceLock::new();
 
 /// Embedded Python reader for active JSONL session transcripts.
 /// Receives `SESSION_LOGS_GLOB` via `sys.argv[1]` (never string-interpolated) so the crate needs no JSON dep.
@@ -260,14 +271,14 @@ for path in glob.glob(pattern, recursive=True):
 
 /// Runs the OwO Monitor TUI until the user presses `q` or `Esc`.
 fn main() -> std::io::Result<()> {
-    caffeinate();
-
-    let owo_home = resolve_owo_home();
-    let machine = load_machine_config(owo_home.as_deref());
     let home = env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"));
+    init_keep_awake(&home);
+
+    let owo_home = resolve_owo_home();
+    let machine = load_machine_config(owo_home.as_deref());
     let projects_override = env::var("OWO_PROJECTS_DIR").ok();
     let projects_dir = resolve_projects_dir(
         projects_override.as_deref(),
@@ -505,15 +516,266 @@ fn display_root_label(root: &Path, home: &Path) -> String {
     normalized_root.display().to_string()
 }
 
+/// Establishes keep-awake for this session, delegating to OwO Mux when already active.
+fn init_keep_awake(home: &Path) {
+    let term_program = env::var("TERM_PROGRAM").ok();
+    let is_ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|key| env::var_os(key).is_some_and(|value| !value.is_empty()));
+    let skip_in_mux = load_skip_keep_awake_in_mux(home);
+    if should_skip_caffeinate(
+        term_program.as_deref(),
+        skip_in_mux,
+        is_ssh,
+        probe_mux_keep_alive_active,
+    ) {
+        let _ = AWAKE.set(KeepAwakeState::DelegatedToMux);
+    } else {
+        caffeinate();
+    }
+}
+
+/// Returns `true` when `owo-monitor` should skip spawning `caffeinate` because it is running
+/// locally inside OwO Mux with `monitor.skip_keep_awake_in_mux` enabled and Mux keep-alive active.
+fn should_skip_caffeinate<F>(
+    term_program: Option<&str>,
+    skip_in_mux: bool,
+    is_ssh: bool,
+    probe_mux_keep_alive: F,
+) -> bool
+where
+    F: FnOnce() -> bool,
+{
+    skip_in_mux && !is_ssh && term_program == Some("OwOMux") && probe_mux_keep_alive()
+}
+
+/// Reads `monitor.skip_keep_awake_in_mux` from `~/.config/owo/harness.toml` (default `true`).
+fn load_skip_keep_awake_in_mux(home: &Path) -> bool {
+    let path = home.join(".config").join("owo").join("harness.toml");
+    let Ok(contents) = fs::read_to_string(path) else {
+        return true;
+    };
+    parse_skip_keep_awake_in_mux(&contents)
+}
+
+/// Parses `monitor.skip_keep_awake_in_mux` from TOML text, defaulting to `true` when absent or invalid.
+fn parse_skip_keep_awake_in_mux(contents: &str) -> bool {
+    let mut in_root = true;
+    let mut in_monitor = false;
+    let mut skip = true;
+    for raw_line in contents.lines() {
+        let line = raw_line.split_once('#').map_or(raw_line, |(code, _)| code).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let section = line[1..line.len() - 1].trim();
+            in_root = false;
+            in_monitor = section == "monitor";
+            continue;
+        }
+        let Some((raw_key, raw_value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        let is_target = (in_monitor && key == "skip_keep_awake_in_mux")
+            || (in_root && key == "monitor.skip_keep_awake_in_mux");
+        if is_target {
+            match raw_value.trim() {
+                "true" => skip = true,
+                "false" => skip = false,
+                _ => {}
+            }
+        }
+    }
+    skip
+}
+
+/// Queries `owo-mux ctl keep-alive status` and returns `true` only when keep-alive is active.
+fn probe_mux_keep_alive_active() -> bool {
+    let Ok(output) = Command::new("owo-mux")
+        .args(["ctl", "keep-alive", "status"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    output.status.success()
+        && parse_mux_keep_alive_enabled(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Returns `true` iff `json` is a JSON object whose top-level `"enabled"` field is boolean `true`.
+fn parse_mux_keep_alive_enabled(json: &str) -> bool {
+    let bytes = json.as_bytes();
+    let mut i = 0;
+    skip_json_ws(bytes, &mut i);
+    if bytes.get(i) != Some(&b'{') {
+        return false;
+    }
+    i += 1;
+    loop {
+        skip_json_ws(bytes, &mut i);
+        match bytes.get(i) {
+            Some(&b'}') | None => return false,
+            Some(&b'"') => {}
+            _ => return false,
+        }
+        let Some(key) = read_json_string(bytes, &mut i) else {
+            return false;
+        };
+        skip_json_ws(bytes, &mut i);
+        if bytes.get(i) != Some(&b':') {
+            return false;
+        }
+        i += 1;
+        skip_json_ws(bytes, &mut i);
+        if key == "enabled" {
+            return bytes.get(i..i + 4) == Some(b"true")
+                && matches!(
+                    bytes.get(i + 4),
+                    None | Some(b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}')
+                );
+        }
+        if !skip_json_value(bytes, &mut i, 0) {
+            return false;
+        }
+        skip_json_ws(bytes, &mut i);
+        match bytes.get(i) {
+            Some(&b',') => i += 1,
+            Some(&b'}') | None => return false,
+            _ => return false,
+        }
+    }
+}
+
+/// Advances `i` past ASCII JSON whitespace bytes.
+fn skip_json_ws(bytes: &[u8], i: &mut usize) {
+    while matches!(bytes.get(*i), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+        *i += 1;
+    }
+}
+
+/// Reads a JSON string starting at `bytes[*i] == b'"'`, returning the unescaped text on success.
+fn read_json_string(bytes: &[u8], i: &mut usize) -> Option<String> {
+    if bytes.get(*i) != Some(&b'"') {
+        return None;
+    }
+    *i += 1;
+    let mut out = String::new();
+    while let Some(&b) = bytes.get(*i) {
+        *i += 1;
+        match b {
+            b'"' => return Some(out),
+            b'\\' => {
+                let &esc = bytes.get(*i)?;
+                *i += 1;
+                out.push(esc as char);
+            }
+            _ => out.push(b as char),
+        }
+    }
+    None
+}
+
+/// Skips one JSON value (object, array, string, or primitive), bounding nesting depth at 64.
+fn skip_json_value(bytes: &[u8], i: &mut usize, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    skip_json_ws(bytes, i);
+    match bytes.get(*i) {
+        Some(&b'"') => read_json_string(bytes, i).is_some(),
+        Some(&b'{') => {
+            *i += 1;
+            skip_json_ws(bytes, i);
+            if bytes.get(*i) == Some(&b'}') {
+                *i += 1;
+                return true;
+            }
+            loop {
+                skip_json_ws(bytes, i);
+                if read_json_string(bytes, i).is_none() {
+                    return false;
+                }
+                skip_json_ws(bytes, i);
+                if bytes.get(*i) != Some(&b':') {
+                    return false;
+                }
+                *i += 1;
+                if !skip_json_value(bytes, i, depth + 1) {
+                    return false;
+                }
+                skip_json_ws(bytes, i);
+                match bytes.get(*i) {
+                    Some(&b',') => *i += 1,
+                    Some(&b'}') => {
+                        *i += 1;
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        Some(&b'[') => {
+            *i += 1;
+            skip_json_ws(bytes, i);
+            if bytes.get(*i) == Some(&b']') {
+                *i += 1;
+                return true;
+            }
+            loop {
+                if !skip_json_value(bytes, i, depth + 1) {
+                    return false;
+                }
+                skip_json_ws(bytes, i);
+                match bytes.get(*i) {
+                    Some(&b',') => *i += 1,
+                    Some(&b']') => {
+                        *i += 1;
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        Some(_) => {
+            let start = *i;
+            while let Some(&b) = bytes.get(*i) {
+                if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b']') {
+                    break;
+                }
+                *i += 1;
+            }
+            *i > start
+        }
+        None => false,
+    }
+}
+
+/// Formats the keep-awake footer segment for `state`.
+fn format_awake_footer(state: KeepAwakeState, elapsed_secs: u64) -> String {
+    match state {
+        KeepAwakeState::Caffeinate => format!(" · ☕ awake {}", dur(elapsed_secs)),
+        KeepAwakeState::DelegatedToMux => " · ☕ awake (mux)".to_string(),
+        KeepAwakeState::Inactive => String::new(),
+    }
+}
+
 /// Holds the Mac (and display) awake while `owo-monitor` runs; `-w <pid>` exits automatically with us.
 fn caffeinate() {
-    let ok = Command::new("caffeinate")
+    let state = if Command::new("caffeinate")
         .args(["-dimsu", "-w", &std::process::id().to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .is_ok();
-    let _ = AWAKE.set(ok);
+        .is_ok()
+    {
+        KeepAwakeState::Caffeinate
+    } else {
+        KeepAwakeState::Inactive
+    };
+    let _ = AWAKE.set(state);
 }
 
 /// Polls `nettop` every 2 seconds and publishes per-PID byte-rate deltas into `shared`.
@@ -719,11 +981,10 @@ fn draw(
     draw_net(frame, net, sys, rates, &config.ai_keywords, config.no_color);
     draw_agent_usage(frame, usage_area, config.owo_home.as_deref(), config.no_color);
 
-    let awake = if *AWAKE.get().unwrap_or(&false) {
-        format!(" · ☕ awake {}", dur(tick as u64 * FRAME_MS as u64 / 1000))
-    } else {
-        String::new()
-    };
+    let awake = format_awake_footer(
+        AWAKE.get().copied().unwrap_or(KeepAwakeState::Inactive),
+        tick as u64 * FRAME_MS as u64 / 1000,
+    );
     frame.render_widget(
         Line::from(format!(
             " q/esc quit · cpu+mem 1s · network 2s (nettop) · du 30m{awake} "
@@ -1800,5 +2061,104 @@ UNQUOTED_VALUE=ignored
             header_style(true),
             Style::default().add_modifier(Modifier::BOLD)
         );
+    }
+
+    #[test]
+    fn decides_when_to_skip_caffeinate_in_owo_mux() {
+        let mut probed = false;
+        assert!(should_skip_caffeinate(Some("OwOMux"), true, false, || {
+            probed = true;
+            true
+        }));
+        assert!(probed);
+
+        assert!(!should_skip_caffeinate(Some("OwOMux"), true, false, || false));
+
+        // Outside OwO Mux, over SSH, or when disabled in config, never even spawn owo-mux.
+        assert!(!should_skip_caffeinate(Some("Apple_Terminal"), true, false, || {
+            panic!("probe must not run outside OwOMux");
+        }));
+        assert!(!should_skip_caffeinate(None, true, false, || {
+            panic!("probe must not run when TERM_PROGRAM is unset");
+        }));
+        assert!(!should_skip_caffeinate(Some("OwOMux"), false, false, || {
+            panic!("probe must not run when skip_keep_awake_in_mux is false");
+        }));
+        assert!(!should_skip_caffeinate(Some("OwOMux"), true, true, || {
+            panic!("probe must not run over SSH");
+        }));
+    }
+
+    #[test]
+    fn parses_mux_keep_alive_status_json() {
+        assert!(parse_mux_keep_alive_enabled(
+            r#"{"enabled":true,"popover_open":false,"error":null}"#
+        ));
+        assert!(parse_mux_keep_alive_enabled(
+            "{\n  \"popover_open\": false,\n  \"enabled\" : true \n}"
+        ));
+        assert!(!parse_mux_keep_alive_enabled(
+            r#"{"enabled":false,"popover_open":false}"#
+        ));
+        assert!(!parse_mux_keep_alive_enabled(
+            r#"{"error":{"code":"server_unavailable","message":"not running"}}"#
+        ));
+        assert!(!parse_mux_keep_alive_enabled(
+            r#"{"nested":{"enabled":true},"enabled":false}"#
+        ));
+        assert!(!parse_mux_keep_alive_enabled(
+            r#"{"headline":"\"enabled\":true","popover_open":false}"#
+        ));
+        assert!(!parse_mux_keep_alive_enabled(r#"{"enabled":"true"}"#));
+        assert!(!parse_mux_keep_alive_enabled(r#"{"enabled":trueish}"#));
+        assert!(!parse_mux_keep_alive_enabled("not json"));
+    }
+
+    #[test]
+    fn parses_skip_keep_awake_in_mux_from_harness_toml() -> TestResult {
+        assert!(parse_skip_keep_awake_in_mux(""));
+        assert!(parse_skip_keep_awake_in_mux("schema_version = 1\n"));
+        assert!(!parse_skip_keep_awake_in_mux(
+            "[monitor]\nskip_keep_awake_in_mux = false # user opt-out\n"
+        ));
+        assert!(parse_skip_keep_awake_in_mux(
+            "[monitor]\nskip_keep_awake_in_mux = true\n"
+        ));
+        // Key in another section must not affect [monitor].
+        assert!(parse_skip_keep_awake_in_mux(
+            "[artifact]\nskip_keep_awake_in_mux = false\n"
+        ));
+        // Dotted key at top level works too.
+        assert!(!parse_skip_keep_awake_in_mux(
+            "monitor.skip_keep_awake_in_mux = false\n"
+        ));
+        // Malformed value keeps default true.
+        assert!(parse_skip_keep_awake_in_mux(
+            "[monitor]\nskip_keep_awake_in_mux = \"no\"\n"
+        ));
+
+        let root = TempDirGuard::new("harness-toml")?;
+        assert!(load_skip_keep_awake_in_mux(root.path()));
+        let cfg_dir = root.path().join(".config/owo");
+        fs::create_dir_all(&cfg_dir)?;
+        fs::write(
+            cfg_dir.join("harness.toml"),
+            "schema_version = 1\n[monitor]\nskip_keep_awake_in_mux = false\n",
+        )?;
+        assert!(!load_skip_keep_awake_in_mux(root.path()));
+        Ok(())
+    }
+
+    #[test]
+    fn formats_awake_footer_for_each_state() {
+        assert_eq!(
+            format_awake_footer(KeepAwakeState::Caffeinate, 90),
+            " · ☕ awake 1m"
+        );
+        assert_eq!(
+            format_awake_footer(KeepAwakeState::DelegatedToMux, 90),
+            " · ☕ awake (mux)"
+        );
+        assert_eq!(format_awake_footer(KeepAwakeState::Inactive, 90), "");
     }
 }
