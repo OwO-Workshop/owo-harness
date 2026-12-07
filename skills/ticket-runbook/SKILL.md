@@ -7,7 +7,7 @@ description: "Ticket runbook: 13-step lifecycle (tiered) and golden rules for wo
 
 Every ticket runs these 13 steps in order. After each step, tick it in `## Rollout`, advance its `runbook:` label, and post its dated log line.
 
-- **Project settings** live in the repo's agent rules file under `## Ticket runbook`: deploy method (or "no deploy"), merge-deploys (`yes`/`no`), deploy window/freeze, shared/critical-path code (`PROG-099` in `guides/programming.md`), merge level (`RULE-013` in `guides/workflow.md`), confirmed expected outages, and any step 13 review override. Write `none` for missing items; if the section is absent, settle and add it before step 1 names the tier.
+- **Project settings** live in the repo's agent rules file under `## Ticket runbook`: deploy method (or "no deploy"), merge-deploys (`yes`/`no`), autonomous deploy (`yes`/`no`, default `no` per `guides/workflow.md`), deploy window/freeze, shared/critical-path code (`PROG-099` in `guides/programming.md`), merge level (`RULE-013` in `guides/workflow.md`), confirmed expected outages, and any step 13 review override. Write `none` for missing items; if the section is absent, settle and add it before step 1 names the tier.
 - **Branches:** `<prefix>/<NN-slug>` (`<prefix>` = handle per `RULE-033`, `<NN>` = issue number). Relative paths resolve from the plugin root (or `$OWO_HOME/harness/`).
 
 ## The ticket
@@ -118,16 +118,16 @@ Done when the PR is open with `Refs #<n>` and any required Proof Artifact summar
 Once step 4 reviews, step 6 tests, and PR checks pass, land the PR per the repo's merge level (`RULE-013`; flag **Needs human** if human-gated; send change requests back to step 3). Use the highest applicable merge-train mode to avoid `O(N^2)` parallel rebase churn:
 
 1. **GitHub Merge Queue (preferred):** enqueue the PR (`gh pr merge --auto` or host merge queue) so the host serializes rebases and CI.
-2. **Driver-serialized merge train (parallel waves without Merge Queue):** in multi-ticket waves (`drive-to-clean-slate`, `RULE-053`), implementor subagents stop at PR-ready (step 7 green + reviews complete) and hand off to the driver, which rebases/updates and merges PRs serially; conflicts return to the owning branch.
-3. **Single-ticket fallback (no Merge Queue, no wave):** rebase onto current `origin/main`, rerun step 6 checks, and merge only if `main` hasn't moved (repeat if it moved).
+2. **Driver-serialized merge train (parallel dispatch without Merge Queue):** during parallel dispatch (`drive-to-clean-slate`, `RULE-053`), implementor subagents stop at PR-ready (step 7 green + reviews complete) and hand off to the driver, which rebases/updates and merges PRs serially; conflicts return to the owning branch.
+3. **Single-ticket fallback (no Merge Queue, no parallel run):** rebase onto current `origin/main`, rerun step 6 checks, and merge only if `main` hasn't moved (repeat if it moved).
 
-If merge deploys, take step 9's rollback target, baseline, and human deploy yes before merging.
+If merge deploys, take step 9's rollback target and baseline before merging, and get a human deploy yes unless repo settings explicitly opt into `Autonomous deploy: yes` (`guides/workflow.md`).
 
 Done when the PR is on `main` (Operational: human yes logged; Research: follow-up choices logged).
 
 ### 9. Deploy - `runbook:09-deploy`
 
-Deploy under golden rules 4–7: human yes first (step 8 yes counts; else flag **Needs human**), rollback target and baseline recorded, alone, inside the window.
+Deploy under golden rules 4–7 and `Merge vs. deploy authority` in `guides/workflow.md`: human yes first (step 8 yes counts; exempt only when repo settings explicitly set `Autonomous deploy: yes`; else flag **Needs human**), rollback target and baseline recorded, alone, inside the window.
 
 Done when the deploy finishes.
 
@@ -168,4 +168,4 @@ Exceptions require explicit human say-so.
 4. **Deploy one at a time.** Start the next deploy only after the last is verified healthy.
 5. **Deploy inside the window.** Clear of freezes and never late Friday.
 6. **Monitor after every deploy.** Record rollback target and baseline beforehand; any regression below baseline (except confirmed expected outages) blocks step 10 until restored.
-7. **Prod writes are human-approved.** DB writes, prod config, deploys, and prod one-off jobs need explicit yes and dry-run first wherever supported.
+7. **Prod writes are human-approved.** DB writes, prod config, deploys, and prod one-off jobs need explicit human yes and dry-run first wherever supported; deploys are autonomous only when repo `## Ticket runbook` settings explicitly opt into `Autonomous deploy: yes` (`guides/workflow.md`).

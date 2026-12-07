@@ -40,3 +40,12 @@ Findings are suggestions. I pick which become tickets. The code stays as it is u
 `tools/ticket-close/ticket-close.sh` appends unique `ratchet-candidate:` and `step 6: back to step 3` lines from closed issues under `## Ratchet queue` in `$OWO_HOME/audits/<project>.md` at zero LLM token cost (omitting date prefixes so `RULE-021` daily checks never false-match).
 
 During `clean-slate-audit` (or the daily audit rotation), read `## Ratchet queue`, group repeated mistake classes, and surface the top 1-3 deterministic guardrail suggestions ordered by `PROG-100` (`guides/programming.md`). Treat them as suggestions under `RULE-023`: drop one-offs with a one-line reason, and open guardrail tickets only on human go-ahead.
+
+## Revert-rate & repeat-finding tracking
+
+Gate autonomous throughput on quality rather than PR count. During `clean-slate-audit` (or the daily audit rotation), record two rolling 30-day metrics in the audit log (`RULE-022`) and artifact tab (`RULE-046`):
+
+- **Revert rate:** count revert commits (`git log --since="30 days ago" --grep="^Revert" --oneline`) divided by merged PRs in the same window.
+- **Repeat-finding count:** count mistake classes appearing `>= 2` times in `## Ratchet queue` (`ratchet-candidate:` or `step 6: back to step 3` lines) without a landed guardrail.
+
+**Quality gate:** when revert rate exceeds 10% (or `>= 2` reverts in 7 days) or any mistake class repeats `>= 3` times without a `PROG-100` guardrail, pause new feature dispatch in `drive-to-clean-slate` until a deterministic guardrail ticket lands (or tighten merge/deploy autonomy per `RULE-013` in `guides/workflow.md`).
