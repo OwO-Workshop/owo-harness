@@ -283,9 +283,7 @@ pub fn verify_peer(fd: RawFd) -> Result<PeerCredentials, String> {
     // SAFETY: `geteuid()` is infallible and thread-safe.
     let expected_uid = unsafe { libc::geteuid() };
     if peer_uid != expected_uid {
-        return Err(format!(
-            "peer UID mismatch: got {peer_uid}, expected {expected_uid}"
-        ));
+        return Err("peer UID mismatch".to_string());
     }
 
     let mut pid_val: libc::pid_t = 0;
@@ -366,10 +364,7 @@ pub fn verify_peer(fd: RawFd) -> Result<PeerCredentials, String> {
     // SAFETY: `geteuid()` is infallible and thread-safe.
     let expected_uid = unsafe { libc::geteuid() };
     if cred.uid != expected_uid {
-        return Err(format!(
-            "peer UID mismatch: got {}, expected {expected_uid}",
-            cred.uid
-        ));
+        return Err("peer UID mismatch".to_string());
     }
 
     Ok(PeerCredentials {
@@ -399,9 +394,8 @@ pub fn ensure_secure_socket_dir(dir: &Path) -> Result<(), String> {
         let expected_uid = unsafe { libc::geteuid() };
         if meta.uid() != expected_uid {
             return Err(format!(
-                "socket directory {} owned by UID {}, expected {expected_uid}",
-                dir.display(),
-                meta.uid()
+                "socket directory {} is not owned by current user",
+                dir.display()
             ));
         }
     } else {
@@ -466,9 +460,8 @@ pub fn verify_socket_file(socket_path: &Path) -> Result<(), String> {
     let expected_uid = unsafe { libc::geteuid() };
     if meta.uid() != expected_uid {
         return Err(format!(
-            "socket {} owned by UID {}, expected {expected_uid}",
-            socket_path.display(),
-            meta.uid()
+            "socket {} is not owned by current user",
+            socket_path.display()
         ));
     }
     let mode = meta.permissions().mode() & 0o777;
