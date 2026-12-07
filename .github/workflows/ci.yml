@@ -57,6 +57,9 @@ jobs:
       - name: owo-sync CLI and migration tests
         run: bash scripts/test-sync.sh
 
+      - name: Clean removal (uninstall.sh) tests
+        run: bash scripts/test-uninstall.sh
+
       - name: OWO_HOME and OwO Mux library tests
         run: |
           bash tools/lib/test-owo-home.sh
