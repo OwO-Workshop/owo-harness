@@ -634,7 +634,7 @@ fn parse_mux_keep_alive_enabled(json: &str) -> bool {
             return bytes.get(i..i + 4) == Some(b"true")
                 && matches!(
                     bytes.get(i + 4),
-                    None | Some(b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}')
+                    Some(b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}')
                 );
         }
         if !skip_json_value(bytes, &mut i, 0) {
@@ -656,23 +656,39 @@ fn skip_json_ws(bytes: &[u8], i: &mut usize) {
     }
 }
 
-/// Reads a JSON string starting at `bytes[*i] == b'"'`, returning the unescaped text on success.
+/// Reads a JSON string starting at `bytes[*i] == b'"'`, returning the decoded UTF-8 text on success.
 fn read_json_string(bytes: &[u8], i: &mut usize) -> Option<String> {
     if bytes.get(*i) != Some(&b'"') {
         return None;
     }
     *i += 1;
-    let mut out = String::new();
+    let mut out = Vec::new();
     while let Some(&b) = bytes.get(*i) {
         *i += 1;
         match b {
-            b'"' => return Some(out),
+            b'"' => return String::from_utf8(out).ok(),
             b'\\' => {
                 let &esc = bytes.get(*i)?;
                 *i += 1;
-                out.push(esc as char);
+                match esc {
+                    b'"' | b'\\' | b'/' => out.push(esc),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0C),
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'u' => {
+                        let hex = bytes.get(*i..*i + 4)?;
+                        if !hex.iter().all(u8::is_ascii_hexdigit) {
+                            return None;
+                        }
+                        *i += 4;
+                        out.push(b'?');
+                    }
+                    _ => return None,
+                }
             }
-            _ => out.push(b as char),
+            _ => out.push(b),
         }
     }
     None
@@ -2111,6 +2127,11 @@ UNQUOTED_VALUE=ignored
         ));
         assert!(!parse_mux_keep_alive_enabled(r#"{"enabled":"true"}"#));
         assert!(!parse_mux_keep_alive_enabled(r#"{"enabled":trueish}"#));
+        assert!(!parse_mux_keep_alive_enabled(r#"{"e\nabled":true}"#));
+        assert!(!parse_mux_keep_alive_enabled(r#"{"enabled":true"#));
+        assert!(parse_mux_keep_alive_enabled(
+            r#"{"headline":"☕ awake — active","enabled":true}"#
+        ));
         assert!(!parse_mux_keep_alive_enabled("not json"));
     }
 
