@@ -6,7 +6,7 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 
 | Folder | What it is |
 |--------|------------|
-| `lib/` | Shared shell helpers sourced by the other tools: `owo-home.sh` for `$OWO_HOME` resolution and `owo-mux.sh` for fail-closed OwO Mux `control.sock` validation and External App Session helpers (`owo_mux_register_app`, `owo_mux_set_status`, `owo_mux_stage_rect`, `owo_mux_release_app`) |
+| `lib/` | Shared shell helpers sourced by the other tools: `owo-home.sh` for `$OWO_HOME` resolution and `owo-mux.sh` for fail-closed OwO Mux `control.sock` validation, headless `owo ui` launching (`owo_ui_open`), and External App Session helpers (`owo_mux_register_app`, `owo_mux_set_status`, `owo_mux_stage_rect`, `owo_mux_release_app`) |
 | `install-wizard/` | The install's settings, found on the machine and saved to `$OWO_HOME/machine.env`, and a script that finds them in a terminal |
 | `secret-access/` | The rules for scoped secret access scripts, which live in `$OWO_HOME/secret-access/` |
 | `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` or `~/.bashrc` |
@@ -14,7 +14,7 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 | `statusline/` | The agent's status line script (`statusline.py`) and tests: model, context, usage limits and pace |
 | `monitor/` | OwO Monitor (`owo-monitor`): a terminal dashboard for the machine and its agent sessions |
 | `artifact/` | Opens an artifact, link or HTML file, on the human's machine, and keeps the list to reopen them |
-| `control-panel/` | A page in the browser that shows this machine's agent setup and takes instructions for the agent; the `control-panel` skill drives it (see `skills/owo-ui/SKILL.md` for OwO Line `owo ui <product>` local WebViews & Pillar 5 Micro-Approval Cards) |
+| `control-panel/` | A page in the browser (or OwO Mux webview session) that shows this machine's agent setup and takes instructions for the agent; the `control-panel` skill drives it (see `skills/owo-ui/SKILL.md` for OwO Line `owo ui <surface>[/<path>]` local WebViews & Pillar 5 Micro-Approval Cards) |
 | `homebrew/` | Packs `owo-monitor`, `control-panel`, `owo-statusline` and `owo-harness-macros` as prebuilt Apple Silicon tarballs with Homebrew formulas for `OwO-Workshop/homebrew-tap`, so they install with no Rust toolchain |
 | `ticket-close/` | Closes a runbook ticket at step 13 once steps 1 to 12 are ticked and logged, and removes its step labels |
 

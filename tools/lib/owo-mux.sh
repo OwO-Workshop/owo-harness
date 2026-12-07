@@ -360,3 +360,155 @@ owo_mux_stage_rect() {
 owo_mux_release_app() {
     _owo_mux_ctl_session_by_id owo_mux_release_app release-app "$@"
 }
+
+# Resolves the owo CLI binary: explicit OWO_BIN override, PATH lookup, or standard macOS install locations.
+# Returns 1 when none is found, or when OWO_BIN is set but is not an executable file.
+owo_bin() {
+    if [ "${OWO_BIN+set}" = "set" ]; then
+        if [ -n "$OWO_BIN" ] && [ -f "$OWO_BIN" ] && [ -x "$OWO_BIN" ]; then
+            printf '%s' "$OWO_BIN"
+            return 0
+        fi
+        return 1
+    fi
+    local resolved
+    resolved="$(command -v owo 2>/dev/null || true)"
+    if [ -n "$resolved" ] && [ -f "$resolved" ] && [ -x "$resolved" ]; then
+        printf '%s' "$resolved"
+        return 0
+    fi
+    local candidate
+    if [ -n "${HOME:-}" ]; then
+        for candidate in \
+            "$HOME/.local/bin/owo" \
+            "$HOME/.cargo/bin/owo"; do
+            if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+                printf '%s' "$candidate"
+                return 0
+            fi
+        done
+    fi
+    for candidate in \
+        "/opt/homebrew/bin/owo" \
+        "/usr/local/bin/owo"; do
+        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# True when the argument is a valid owo ui deep-link subpath: '/'-separated non-empty segments of
+# [A-Za-z0-9_-], no segment starting with '-', at most 128 bytes.
+_owo_ui_is_valid_subpath() {
+    local subpath="${1:-}"
+    if [ -z "$subpath" ] || [ "${#subpath}" -gt 128 ]; then
+        return 1
+    fi
+    case "$subpath" in
+        /* | */ | *//* | *[!0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_/-]*) return 1 ;;
+    esac
+    case "/$subpath" in
+        */-*) return 1 ;;
+    esac
+    return 0
+}
+
+# Opens a headless owo ui surface (as an OwO Mux webview session when Mux is live, else a hardened loopback browser tab).
+# Usage: owo_ui_open <surface>[/<path>] [--detach] [--json] [--browser] [--no-open] [--idle-timeout-secs <n>]
+# Fails closed (returns 1 with stderr) on invalid surface, subpath, flags, or missing owo binary.
+owo_ui_open() {
+    local target="" opt_detach=0 opt_json=0 opt_browser=0 opt_no_open=0 idle_timeout=""
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --detach)
+                opt_detach=1
+                shift
+                ;;
+            --json)
+                opt_json=1
+                shift
+                ;;
+            --browser)
+                opt_browser=1
+                shift
+                ;;
+            --no-open)
+                opt_no_open=1
+                shift
+                ;;
+            --idle-timeout-secs)
+                [ "$#" -ge 2 ] || { printf '%s\n' "owo_ui_open: --idle-timeout-secs requires a positive integer" >&2; return 1; }
+                if ! _owo_mux_is_positive_int "$2"; then
+                    printf '%s\n' "owo_ui_open: --idle-timeout-secs must be a positive integer" >&2
+                    return 1
+                fi
+                idle_timeout="$2"
+                shift 2
+                ;;
+            -*)
+                printf '%s\n' "owo_ui_open: unknown option" >&2
+                return 1
+                ;;
+            "")
+                printf '%s\n' "owo_ui_open: <surface>[/<path>] must not be empty" >&2
+                return 1
+                ;;
+            *)
+                if [ -n "$target" ]; then
+                    printf '%s\n' "owo_ui_open: unexpected extra argument" >&2
+                    return 1
+                fi
+                target="$1"
+                shift
+                ;;
+        esac
+    done
+    if [ -z "$target" ]; then
+        printf '%s\n' "owo_ui_open: <surface>[/<path>] is required" >&2
+        return 1
+    fi
+    local surface subpath has_subpath=0
+    case "$target" in
+        */*)
+            surface="${target%%/*}"
+            subpath="${target#*/}"
+            has_subpath=1
+            ;;
+        *)
+            surface="$target"
+            subpath=""
+            ;;
+    esac
+    case "$surface" in
+        config | mux | speak | hardware | macros | maker | harness | install | approve | print) ;;
+        *)
+            printf '%s\n' "owo_ui_open: unknown ui surface (expected config, mux, speak, hardware, macros, maker, harness, install, approve, or print)" >&2
+            return 1
+            ;;
+    esac
+    if [ "$has_subpath" -eq 1 ] && ! _owo_ui_is_valid_subpath "$subpath"; then
+        printf '%s\n' "owo_ui_open: invalid ui subpath (expected '/'-separated segments of [A-Za-z0-9_-], max 128 bytes)" >&2
+        return 1
+    fi
+    local cli_bin
+    cli_bin="$(owo_bin)" || { printf '%s\n' "owo_ui_open: owo CLI not found (install OwO-Workshop/owo-control)" >&2; return 1; }
+    set -- ui "$target"
+    if [ "$opt_browser" -eq 1 ]; then
+        set -- "$@" --browser
+    fi
+    if [ "$opt_detach" -eq 1 ]; then
+        set -- "$@" --detach
+    fi
+    if [ "$opt_no_open" -eq 1 ]; then
+        set -- "$@" --no-open
+    fi
+    if [ "$opt_json" -eq 1 ]; then
+        set -- "$@" --json
+    fi
+    if [ -n "$idle_timeout" ]; then
+        set -- "$@" --idle-timeout-secs "$idle_timeout"
+    fi
+    "$cli_bin" "$@"
+}

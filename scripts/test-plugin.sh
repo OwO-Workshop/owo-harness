@@ -823,8 +823,12 @@ assert not re.search(r"/(?:owo-harness|claude|mattpocock-skills):", text), "must
 for required in (
     "owo config",
     "owo mcp",
-    "owo ui <product>",
+    "owo ui <surface>[/<path>]",
     "owo ui mux",
+    "--detach",
+    "--json",
+    "opened_in",
+    "webview session",
     "owo-ui://",
     "owo-artifact://",
     "WKWebView",
@@ -859,6 +863,7 @@ for required in (
     "owo_mux_set_status",
     "owo_mux_stage_rect",
     "owo_mux_release_app",
+    "owo_ui_open",
     "macros.toml",
     "maker.toml",
     "owo mcp --profile dev|maker|hardware",
@@ -875,10 +880,13 @@ assert re.search(r"~/.config/owo/\{[^}]*\bmaker\b[^}]*\}\.toml", body), "§2 con
 assert re.search(r"owo mcp --service [^\s`]*\bmacros\b", body), "§2 --service list must include macros"
 assert re.search(r"owo mcp --service [^\s`]*\bmaker\b", body), "§2 --service list must include maker"
 assert not re.search(r"hardware studio", text, re.IGNORECASE), "must not reference retired 'Hardware Studio' name"
+assert not re.search(r"terminal-space\s+`?WKWebView`?", text, re.IGNORECASE), "must not describe owo-ui:// as terminal-space WKWebView"
+assert not re.search(r"Center-Stage surfaces", text), "must not list owo-ui:// as a Center-Stage settings surface"
 sec3 = re.search(r"^## 3\.[\s\S]*?(?=^## 4\.|\Z)", body, re.MULTILINE)
 assert sec3, "missing §3 section"
 assert "`macros`" in sec3.group(0), "§3 surface list must include macros"
 assert "`maker`" in sec3.group(0), "§3 surface list must include maker"
+assert "`print`" in sec3.group(0), "§3 surface list must include print"
 PY
 
 # 9. cleanup-comments ratchet: only a new keep raises the ceiling, by one, in the commit that adds it.
