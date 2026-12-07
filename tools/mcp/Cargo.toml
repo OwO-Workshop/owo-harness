@@ -1,0 +1,24 @@
+[package]
+name = "owo-harness-mcp"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Pillar 5 standalone MCP server and 0600 AF_UNIX Service RPC v1 endpoint for OwO Harness and OwO Monitor"
+publish = false
+
+[dependencies]
+libc = "=0.2.191"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

@@ -12,7 +12,8 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 | `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` or `~/.bashrc` |
 | `macros/` | Key-bound macros: make a ticket, start a chat |
 | `statusline/` | The agent's status line script (`statusline.py`) and tests: model, context, usage limits and pace |
-| `monitor/` | OwO Monitor (`owo-monitor`): a terminal dashboard for the machine and its agent sessions |
+| `monitor/` | OwO Monitor (`owo-monitor`): a terminal dashboard for the machine and its agent sessions (with `--snapshot` JSON telemetry output) |
+| `mcp/` | OwO Harness MCP (`owo-harness-mcp`): Pillar 5 standalone MCP server and `0600` `AF_UNIX` Service RPC v1 endpoint exposing `owo_harness_*` tools and `owo-monitor` telemetry |
 | `artifact/` | Opens an artifact, link or HTML file, on the human's machine, and keeps the list to reopen them |
 | `proof/` | Packages command transcripts, fail-closed checks, and attachments into a strict-CSP-safe FigJam-styled HTML Proof Artifact and opens it via `artifact/` |
 | `control-panel/` | A page in the browser (or OwO Mux webview session) that shows this machine's agent setup and takes instructions for the agent; the `control-panel` skill drives it (see `skills/owo-ui/SKILL.md` for OwO Line `owo ui <surface>[/<path>]` local WebViews & Pillar 5 Micro-Approval Cards) |
