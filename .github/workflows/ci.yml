@@ -84,6 +84,9 @@ jobs:
       - name: Artifact tool tests
         run: bash tools/artifact/test.sh
 
+      - name: Proof runner tests
+        run: bash tools/proof/test.sh
+
       - name: Ticket-close tool tests
         run: bash tools/ticket-close/test.sh
 

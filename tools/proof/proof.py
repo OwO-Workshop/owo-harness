@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""Package command transcripts, negative tests, and attachments into a FigJam-styled HTML Proof Artifact.
+
+Python 3.9+ stdlib only. Outputs strict-CSP-safe self-contained HTML and hands off to
+tools/artifact/artifact.sh unless --no-open is passed.
+"""
+
+import argparse
+import base64
+import datetime
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+DEFAULT_TIMEOUT_SECS = 60
+DEFAULT_OWO_DIR_NAME = ".owo"
+LEGACY_OWO_DIR_NAME = "context"
+
+# shortcut: redacts JSON key values matching secret keywords only, upgrade to line-level regex scrubber if non-JSON transcripts carry secrets
+_SECRET_KEY_RE = re.compile(r"(?:key|token|password|authorization|secret)", re.IGNORECASE)
+_SVG_PROLOG_RE = re.compile(r"^\s*(?:<\?xml[^>]*\?>\s*)?(?:<!DOCTYPE[^>]*>\s*)?", re.IGNORECASE)
+
+_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+def _strip_trailing_slashes(path):
+    while len(path) > 1 and path.endswith("/"):
+        path = path[:-1]
+    return path
+
+
+def resolve_owo_home():
+    """Resolve $OWO_HOME using the 4-step harness contract (explicit > ~/.owo > ~/context > ~/.owo)."""
+    explicit = os.environ.get("OWO_HOME")
+    if explicit:
+        return _strip_trailing_slashes(explicit)
+    home = os.environ.get("HOME")
+    if not home:
+        return None
+    home = _strip_trailing_slashes(home)
+    default_dir = os.path.join(home, DEFAULT_OWO_DIR_NAME)
+    if os.path.lexists(default_dir):
+        return default_dir
+    legacy_dir = os.path.join(home, LEGACY_OWO_DIR_NAME)
+    if os.path.lexists(legacy_dir):
+        return legacy_dir
+    return default_dir
+
+
+def safe_name(title):
+    """Mirror artifact.sh safe_name: lowercase [a-z0-9-], max 40 chars, avoiding 'latest'."""
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower())[:40].strip("-")
+    if not slug:
+        return "proof"
+    if slug == "latest":
+        return "latest-proof"
+    return slug
+
+
+def parse_pair(raw, flag_name):
+    """Parse '<label>=<value>' requiring non-empty label and non-empty value."""
+    if "=" not in raw:
+        raise ValueError("{} expects '<label>=<value>', got {!r}".format(flag_name, raw))
+    label, value = raw.split("=", 1)
+    label = label.strip()
+    if not label:
+        raise ValueError("{} label is empty in {!r}".format(flag_name, raw))
+    if not value.strip():
+        raise ValueError("{} value is empty in {!r}".format(flag_name, raw))
+    return label, value
+
+
+def scrub_json_value(value):
+    """Recursively redact values whose dict key matches _SECRET_KEY_RE."""
+    if isinstance(value, dict):
+        return {
+            k: ("[REDACTED]" if _SECRET_KEY_RE.search(str(k)) else scrub_json_value(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [scrub_json_value(item) for item in value]
+    return value
+
+
+def maybe_scrub_json_text(text):
+    """If text parses as JSON, scrub sensitive keys and pretty-print; otherwise return text unchanged."""
+    stripped = text.strip()
+    if not stripped or stripped[0] not in ("{", "["):
+        return text
+    try:
+        parsed = json.loads(stripped)
+    except ValueError:
+        return text
+    return json.dumps(scrub_json_value(parsed), indent=2)
+
+
+def get_git_sha():
+    """Return short HEAD SHA or 'unknown' when outside a git repo."""
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    if proc.returncode != 0:
+        return "unknown"
+    sha = proc.stdout.strip()
+    return sha if sha else "unknown"
+
+
+def run_command(label, cmd, expect_fail):
+    """Execute one shell command with bounded timeout and return a result dict."""
+    start = time.monotonic()
+    timed_out = False
+    try:
+        proc = subprocess.run(
+            cmd,
+            shell=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            timeout=DEFAULT_TIMEOUT_SECS,
+        )
+        exit_code = proc.returncode
+        stdout = proc.stdout
+        stderr = proc.stderr
+    except subprocess.TimeoutExpired as exc:
+        timed_out = True
+        exit_code = None
+        stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        err_part = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        stderr = (err_part + "\n" if err_part else "") + "Timed out after {}s".format(DEFAULT_TIMEOUT_SECS)
+    duration_ms = int(round((time.monotonic() - start) * 1000))
+
+    if expect_fail:
+        passed = (not timed_out) and (exit_code is not None) and (exit_code != 0)
+    else:
+        passed = (not timed_out) and (exit_code == 0)
+
+    return {
+        "label": label,
+        "cmd": cmd,
+        "expect_fail": expect_fail,
+        "exit_code": exit_code,
+        "timed_out": timed_out,
+        "duration_ms": duration_ms,
+        "passed": passed,
+        "stdout": maybe_scrub_json_text(stdout),
+        "stderr": maybe_scrub_json_text(stderr),
+    }
+
+
+def load_attachment(label, path):
+    """Read and classify an attachment by extension into a renderable dict."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in _IMAGE_MIME:
+        with open(path, "rb") as fh:
+            encoded = base64.b64encode(fh.read()).decode("ascii")
+        return {
+            "label": label,
+            "path": path,
+            "kind": "image",
+            "mime": _IMAGE_MIME[ext],
+            "data_uri": "data:{};base64,{}".format(_IMAGE_MIME[ext], encoded),
+        }
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        raw = fh.read()
+    if ext == ".svg":
+        cleaned = _SVG_PROLOG_RE.sub("", raw, count=1).strip()
+        return {"label": label, "path": path, "kind": "svg", "svg": cleaned}
+    if ext == ".json":
+        try:
+            parsed = json.loads(raw)
+            content = json.dumps(scrub_json_value(parsed), indent=2)
+        except ValueError:
+            content = raw
+        return {"label": label, "path": path, "kind": "text", "content": content}
+    return {"label": label, "path": path, "kind": "text", "content": raw}
+
+
+def format_duration(duration_ms):
+    if duration_ms < 1000:
+        return "{} ms".format(duration_ms)
+    return "{:.2f} s".format(duration_ms / 1000.0)
+
+
+def render_run_card(item):
+    status_text = "PASS" if item["passed"] else "FAIL"
+    status_cls = "pass" if item["passed"] else "fail"
+    mode_tag = "expect-fail" if item["expect_fail"] else "run"
+    exit_label = "timeout" if item["timed_out"] else "exit {}".format(item["exit_code"])
+    parts = [
+        '<article class="card card-{}">'.format(status_cls),
+        '  <div class="card-head">',
+        '    <div class="card-title"><span class="badge badge-{}">{}</span> <span class="tag">{}</span> {}</div>'.format(
+            status_cls, status_text, mode_tag, html.escape(item["label"], quote=True)
+        ),
+        '    <div class="meta-inline">{} &middot; {}</div>'.format(
+            html.escape(exit_label, quote=True), html.escape(format_duration(item["duration_ms"]), quote=True)
+        ),
+        "  </div>",
+        '  <div class="cmd"><code>$ {}</code></div>'.format(html.escape(item["cmd"], quote=True)),
+    ]
+    if item["stdout"]:
+        parts.append('  <div class="stream-label">stdout</div>')
+        parts.append("  <pre><code>{}</code></pre>".format(html.escape(item["stdout"], quote=True)))
+    if item["stderr"]:
+        parts.append('  <div class="stream-label">stderr</div>')
+        parts.append('  <pre class="stderr"><code>{}</code></pre>'.format(html.escape(item["stderr"], quote=True)))
+    if not item["stdout"] and not item["stderr"]:
+        parts.append('  <div class="empty">(no output)</div>')
+    parts.append("</article>")
+    return "\n".join(parts)
+
+
+def render_attachment_card(att):
+    escaped_label = html.escape(att["label"], quote=True)
+    escaped_path = html.escape(att["path"], quote=True)
+    parts = [
+        '<article class="card card-attach">',
+        '  <div class="card-head">',
+        '    <div class="card-title"><span class="tag">attach</span> {}</div>'.format(escaped_label),
+        '    <div class="meta-inline">{}</div>'.format(escaped_path),
+        "  </div>",
+    ]
+    if att["kind"] == "image":
+        parts.append(
+            '  <div class="media-frame"><img src="{}" alt="{}" /></div>'.format(
+                att["data_uri"], escaped_label
+            )
+        )
+    elif att["kind"] == "svg":
+        parts.append('  <div class="svg-frame">{}</div>'.format(att["svg"]))
+    else:
+        parts.append("  <pre><code>{}</code></pre>".format(html.escape(att["content"], quote=True)))
+    parts.append("</article>")
+    return "\n".join(parts)
+
+
+def render_html(title, summary_text, git_sha, generated_at, results, attachments):
+    """Build a self-contained, strict-CSP-safe FigJam-styled HTML Proof Artifact."""
+    total = len(results)
+    passed_count = sum(1 for r in results if r["passed"])
+    all_passed = passed_count == total
+    overall_cls = "pass" if all_passed else "fail"
+    overall_text = "PASS" if all_passed else "FAIL"
+    escaped_title = html.escape(title, quote=True)
+
+    summary_block = ""
+    if summary_text:
+        summary_block = (
+            '<section class="sticky-note">'
+            "<h2>Summary</h2>"
+            '<p class="summary-text">{}</p>'
+            "</section>"
+        ).format(html.escape(summary_text, quote=True))
+
+    checks_block = ""
+    if results:
+        cards_html = "\n".join(render_run_card(r) for r in results)
+        checks_block = '<section class="board-section"><h2>Verification Checks</h2>\n{}\n</section>'.format(
+            cards_html
+        )
+
+    attachments_block = ""
+    if attachments:
+        att_html = "\n".join(render_attachment_card(a) for a in attachments)
+        attachments_block = '<section class="board-section"><h2>Attachments</h2>\n{}\n</section>'.format(
+            att_html
+        )
+
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{title}</title>
+<style>
+  :root {{
+    --bg: #f8f7f4;
+    --dot: #d6d3cd;
+    --ink: #1f2328;
+    --muted: #59636e;
+    --card: #ffffff;
+    --border: #e2dfd7;
+    --pass-bg: #e6f7ed;
+    --pass-fg: #166534;
+    --pass-bd: #86efac;
+    --fail-bg: #fde8e8;
+    --fail-fg: #991b1b;
+    --fail-bd: #fca5a5;
+    --note-bg: #fef9c3;
+    --note-bd: #fde047;
+    --tag-bg: #ede9fe;
+    --tag-fg: #5b21b6;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    padding: 28px 20px 48px;
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background-color: var(--bg);
+    background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+    background-size: 18px 18px;
+    line-height: 1.5;
+  }}
+  .canvas {{ max-width: 960px; margin: 0 auto; }}
+  .hero {{
+    background: var(--card);
+    border: 2px solid var(--border);
+    border-radius: 16px;
+    padding: 20px 24px;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06);
+    margin-bottom: 20px;
+  }}
+  .hero-top {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }}
+  h1 {{ margin: 0; font-size: 1.5rem; }}
+  h2 {{ margin: 0 0 12px; font-size: 1.05rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }}
+  .meta {{ display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: 0.85rem; color: var(--muted); }}
+  .badge {{
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+  }}
+  .badge-pass {{ background: var(--pass-bg); color: var(--pass-fg); border: 1px solid var(--pass-bd); }}
+  .badge-fail {{ background: var(--fail-bg); color: var(--fail-fg); border: 1px solid var(--fail-bd); }}
+  .tag {{
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: var(--tag-bg);
+    color: var(--tag-fg);
+  }}
+  .sticky-note {{
+    background: var(--note-bg);
+    border: 1.5px solid var(--note-bd);
+    border-radius: 14px;
+    padding: 16px 20px;
+    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.05);
+    margin-bottom: 20px;
+  }}
+  .summary-text {{ margin: 0; white-space: pre-wrap; }}
+  .board-section {{ margin-top: 22px; }}
+  .card {{
+    background: var(--card);
+    border: 1.5px solid var(--border);
+    border-radius: 14px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+  }}
+  .card-pass {{ border-left: 5px solid var(--pass-bd); }}
+  .card-fail {{ border-left: 5px solid var(--fail-bd); }}
+  .card-attach {{ border-left: 5px solid #c4b5fd; }}
+  .card-head {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }}
+  .card-title {{ font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+  .meta-inline {{ font-size: 0.82rem; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }}
+  .cmd {{
+    background: #f4f3ef;
+    border-radius: 8px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    font-size: 0.85rem;
+    overflow-x: auto;
+  }}
+  .stream-label {{ font-size: 0.75rem; font-weight: 600; color: var(--muted); margin: 8px 0 4px; text-transform: uppercase; }}
+  pre {{
+    margin: 0;
+    padding: 10px 12px;
+    background: #1e242b;
+    color: #eef2f6;
+    border-radius: 8px;
+    overflow-x: auto;
+    font-size: 0.82rem;
+    line-height: 1.45;
+  }}
+  pre.stderr {{ background: #2c1b1d; color: #fecaca; }}
+  code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }}
+  .empty {{ font-size: 0.82rem; color: var(--muted); font-style: italic; }}
+  .media-frame img {{ max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); }}
+  .svg-frame {{ padding: 8px; background: #fafaf8; border-radius: 8px; border: 1px solid var(--border); overflow-x: auto; }}
+</style>
+</head>
+<body>
+<main class="canvas">
+  <header class="hero">
+    <div class="hero-top">
+      <h1>{title}</h1>
+      <span class="badge badge-{overall_cls}">{overall_text} ({passed}/{total})</span>
+    </div>
+    <div class="meta">
+      <span>git: <code>{git_sha}</code></span>
+      <span>generated: <code>{generated_at}</code></span>
+      <span>attachments: <code>{att_count}</code></span>
+    </div>
+  </header>
+  {summary_block}
+  {checks_block}
+  {attachments_block}
+</main>
+</body>
+</html>
+""".format(
+        title=escaped_title,
+        overall_cls=overall_cls,
+        overall_text=overall_text,
+        passed=passed_count,
+        total=total,
+        git_sha=html.escape(git_sha, quote=True),
+        generated_at=html.escape(generated_at, quote=True),
+        att_count=len(attachments),
+        summary_block=summary_block,
+        checks_block=checks_block,
+        attachments_block=attachments_block,
+    )
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="proof.py",
+        description="Package command runs, fail-closed checks, and attachments into a strict-CSP FigJam HTML Proof Artifact.",
+    )
+    parser.add_argument("--title", required=True, help="Artifact title (required)")
+    parser.add_argument("--summary", default=None, help="Summary text or path to a text file")
+    parser.add_argument("--run", action="append", default=[], metavar="LABEL=CMD", help="Command expected to exit 0")
+    parser.add_argument(
+        "--expect-fail",
+        action="append",
+        default=[],
+        metavar="LABEL=CMD",
+        help="Command expected to exit non-zero (fail-closed check)",
+    )
+    parser.add_argument("--attach", action="append", default=[], metavar="LABEL=PATH", help="File to embed")
+    parser.add_argument("--out", default=None, help="Output HTML path (default: $OWO_HOME/artifacts/<slug>.html)")
+    parser.add_argument("--no-open", action="store_true", help="Write HTML only; do not invoke artifact.sh")
+    return parser
+
+
+def resolve_summary(raw_summary):
+    if raw_summary is None:
+        return ""
+    if os.path.isfile(raw_summary):
+        with open(raw_summary, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
+    return raw_summary
+
+
+def open_via_artifact_sh(title, out_path):
+    script_dir = os.path.dirname(os.path.realpath(__file__))
+    artifact_sh = os.path.normpath(os.path.join(script_dir, "..", "artifact", "artifact.sh"))
+    if not os.path.isfile(artifact_sh):
+        sys.stderr.write("proof: artifact.sh not found at {}\n".format(artifact_sh))
+        return 1
+    try:
+        proc = subprocess.run(
+            ["bash", artifact_sh, "open", title, out_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except OSError as exc:
+        sys.stderr.write("proof: failed to invoke artifact.sh: {}\n".format(exc))
+        return 1
+    if proc.stdout:
+        sys.stdout.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    return proc.returncode
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    title = args.title.strip()
+    if not title:
+        sys.stderr.write("proof: --title must not be empty\n")
+        return 2
+
+    try:
+        run_specs = [parse_pair(item, "--run") for item in args.run]
+        fail_specs = [parse_pair(item, "--expect-fail") for item in args.expect_fail]
+        attach_specs = [parse_pair(item, "--attach") for item in args.attach]
+    except ValueError as exc:
+        sys.stderr.write("proof: {}\n".format(exc))
+        return 2
+
+    for _, path in attach_specs:
+        if not os.path.isfile(path):
+            sys.stderr.write("proof: attachment not found: {}\n".format(path))
+            return 2
+
+    if args.out:
+        out_path = args.out
+    else:
+        owo_home = resolve_owo_home()
+        if not owo_home:
+            sys.stderr.write("proof: cannot determine output path (OWO_HOME and HOME unset); pass --out\n")
+            return 2
+        out_path = os.path.join(owo_home, "artifacts", "{}.html".format(safe_name(title)))
+
+    try:
+        summary_text = resolve_summary(args.summary)
+    except OSError as exc:
+        sys.stderr.write("proof: failed to read --summary: {}\n".format(exc))
+        return 1
+
+    git_sha = get_git_sha()
+    generated_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    results = []
+    for label, cmd in run_specs:
+        results.append(run_command(label, cmd, expect_fail=False))
+    for label, cmd in fail_specs:
+        results.append(run_command(label, cmd, expect_fail=True))
+
+    attachments = []
+    try:
+        for label, path in attach_specs:
+            attachments.append(load_attachment(label, path))
+    except OSError as exc:
+        sys.stderr.write("proof: failed to read attachment: {}\n".format(exc))
+        return 1
+
+    doc = render_html(title, summary_text, git_sha, generated_at, results, attachments)
+
+    try:
+        parent = os.path.dirname(out_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as fh:
+            fh.write(doc)
+    except OSError as exc:
+        sys.stderr.write("proof: failed to write {}: {}\n".format(out_path, exc))
+        return 1
+
+    all_passed = all(r["passed"] for r in results)
+
+    if args.no_open:
+        sys.stdout.write("{}\n".format(out_path))
+        return 0 if all_passed else 1
+
+    open_rc = open_via_artifact_sh(title, out_path)
+    if open_rc != 0:
+        return open_rc
+    return 0 if all_passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
