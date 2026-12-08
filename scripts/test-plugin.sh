@@ -1080,6 +1080,7 @@ assert not re.search(r"/(?:owo-harness|claude|mattpocock-skills):", text), "must
 for required in (
     "owo_control_get_status",
     "owo_control_list_services",
+    "owo_control_read_spec",
     "owo_config_status",
     "owo_control_verify_installed",
     "owo_control_verify_build",
