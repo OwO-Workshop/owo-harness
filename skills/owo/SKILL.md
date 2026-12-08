@@ -33,6 +33,8 @@ Route natural-language requests (e.g., *"spin up 3 sessions in mux and rename th
 | OwO Print | `owo_print_*` | `read-only` — starting prints, FTPS uploads, heating/motion, plate-clear confirmation & `print.toml` writes -> `prompt-user` |
 | OwO Harness & Monitor | `owo_harness_*` | `read-only` — Zone A mutations/executors -> `prompt-user` |
 
+- **Authoritative ecosystem specs:** Call `owo_control_read_spec` whenever you need canonical OwO Line details (`CHARTER.md`, `products/*.md`, `schemas/v1/*.schema.json`) instead of guessing or requiring a local `owo-spec` checkout:
+  - Omit `doc` to list available spec keys, or pass a doc key such as `CHARTER.md`, `products/owo-mux.md`, or `schemas/v1/mux.schema.json`.
 - **Build verification (Zone B3):**
   - Call `owo_control_verify_installed` to verify all installed OwO builds on demand (SHA-256 + `codesign` / `stapler` + offline `.sigstore.json` verification).
   - Call `owo_control_verify_build` to verify any downloaded release artifact on demand against `SHA256SUMS.txt` and its `.sigstore.json` bundle.
