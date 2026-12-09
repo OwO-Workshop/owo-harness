@@ -2206,9 +2206,25 @@ fn agent_usage(usage_file: Option<&Path>) -> Option<Usage> {
     last.1.clone()
 }
 
-/// Reads and parses the configured usage TSV file.
+/// Maximum accepted size for the 6-column usage TSV file (`RULE-025`).
+const MAX_USAGE_TSV_BYTES: u64 = 4096;
+
+/// Reads and parses the configured usage TSV file fail-closed (refusing symlinks,
+/// non-regular files, oversized files, and group/world-writable files).
 fn read_usage(usage_file: Option<&Path>) -> Option<Usage> {
-    parse_usage(&fs::read_to_string(usage_file?).ok()?)
+    let path = usage_file?;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_USAGE_TSV_BYTES {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o022 != 0 {
+            return None;
+        }
+    }
+    parse_usage(&fs::read_to_string(path).ok()?)
 }
 
 /// Returns `$OWO_HOME/cache/usage.txt` when `$OWO_HOME` is resolved.
@@ -2946,6 +2962,41 @@ project_markers = ["../escape", "ok"]
         let mut found = Vec::new();
         find_projects(&home.join("ws"), 0, &["Cargo.toml".to_string()], &mut found);
         assert_eq!(found, vec![home.join("ws/app-a")]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_usage_enforces_symlinks_permissions_and_size() -> TestResult {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = TempDirGuard::new("usage-sec")?;
+        let valid = root.path().join("usage.txt");
+        fs::write(&valid, "1700000000\t32\t3h\t5\t6d\t+4\n")?;
+        fs::set_permissions(&valid, fs::Permissions::from_mode(0o600))?;
+        let parsed = read_usage(Some(&valid)).ok_or("expected valid 0600 usage TSV to parse")?;
+        assert_eq!(parsed.ts, 1_700_000_000);
+        assert_eq!(parsed.five_pct, Some(32.0));
+
+        // Symlinked usage TSV is refused fail-closed.
+        let link = root.path().join("link-usage.txt");
+        symlink(&valid, &link)?;
+        assert_eq!(read_usage(Some(&link)), None);
+
+        // Group/world-writable usage TSV is refused fail-closed.
+        let writable = root.path().join("writable-usage.txt");
+        fs::write(&writable, "1700000000\t32\t3h\t5\t6d\t+4\n")?;
+        fs::set_permissions(&writable, fs::Permissions::from_mode(0o666))?;
+        assert_eq!(read_usage(Some(&writable)), None);
+
+        // Oversized (> 4096 B) usage TSV is refused fail-closed.
+        let huge = root.path().join("huge-usage.txt");
+        let mut payload = String::from("1700000000\t32\t3h\t5\t6d\t+4\n");
+        payload.push_str(&"x".repeat(4200));
+        fs::write(&huge, payload)?;
+        fs::set_permissions(&huge, fs::Permissions::from_mode(0o600))?;
+        assert_eq!(read_usage(Some(&huge)), None);
+
         Ok(())
     }
 

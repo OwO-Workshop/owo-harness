@@ -73,9 +73,9 @@ ANSI SGR codes: green, yellow, red and bold red for the scales, bold and dim for
 - Tokens: under 1,000 as is (`999`), then whole thousands, rounded (`268k`), then millions to one decimal (`1.2M`).
 - Reset countdown: the two largest units, floored, the smaller left off when it's zero - `6d8h`, `6d`, `3h36m`, `3h`, `12m`, `<1m`. A reset already past is `now`, used only in the usage cache.
 
-## Usage cache
+## Usage cache (Pillar 1 offline fallback)
 
-Every run with any plan-window input present also writes one row to `$OWO_HOME/cache/usage.txt`. OwO Monitor (`$OWO_HOME/harness/tools/monitor/`) reads it. The path names no harness, so every agent shares it.
+Every run with any plan-window input present also writes one row to `$OWO_HOME/cache/usage.txt`. When `owod` is running, `owo-harness-mcp` ingests this cache and publishes live plan-usage metrics to `owod`'s brokered `StateTable` (`state.publish`) for `OwO Mux`, `OwO Terminal`, and `owo ui`. `$OWO_HOME/cache/usage.txt` serves as the Pillar 1 offline fallback read directly by OwO Monitor (`$OWO_HOME/harness/tools/monitor/`) when `owod.sock` is absent or stopped. The path names no harness, so every agent shares it.
 
 The row is tab-separated, then a newline: `epoch`, `5h %`, `5h reset`, `7d %`, `7d reset`, `pace`. `epoch` is now, in whole seconds. The resets are in the reset countdown format. The percentages and pace are whole numbers. A missing value is an empty field.
 

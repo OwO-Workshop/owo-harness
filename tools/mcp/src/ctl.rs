@@ -16,10 +16,10 @@ use owo_ctl::{
     HANDSHAKE_TIMEOUT_MS, HealthGetParams, HealthGetResult, HealthReportParams, HelloParams,
     HelloResult, HubDrainingParams, MAX_FRAME_BYTES, MAX_SUN_PATH_BYTES, PING_INTERVAL_MS,
     PROTOCOL_NAME, PROTOCOL_VERSION, PeerAuthPolicy, PeerRole, PollInterest, ReconnectMachine,
-    RegisterParams, RegisterResult, RiskTier, ServiceHealthStatus, SubsystemHealth, SurfaceSpec,
-    ThemePreset, ThemeSetParams, ThemeSetResult, UpdateDrainParams, UpdateDrainResult,
-    UpdatePrepareParams, UpdatePrepareResult, VerifiedPeer, is_valid_approval_id,
-    resolve_socket_path, wait_ready,
+    RegisterParams, RegisterResult, RiskTier, ServiceHealthStatus, StatePublishParams,
+    SubsystemHealth, SurfaceSpec, ThemePreset, ThemeSetParams, ThemeSetResult, UpdateDrainParams,
+    UpdateDrainResult, UpdatePrepareParams, UpdatePrepareResult, VerifiedPeer,
+    is_valid_approval_id, resolve_socket_path, wait_ready,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -29,12 +29,16 @@ use crate::security::{
     McpPolicyTier, contains_secret_payload, inspect_harness_toml, load_harness_mcp_policy,
     verify_standalone_approval_token,
 };
+use crate::state::{
+    build_state_publish_params, count_pending_approvals, snapshot_from_monitor_json,
+};
 use crate::tools::{HarnessContext, SERVICE_NAME, parse_sync_request};
 
 /// Capabilities advertised by `owo-harness` in `hello` and `register`.
 const HARNESS_CAPABILITIES: &[&str] = &[
     "command.invoke",
     "health.report",
+    "state.publish",
     "config.changed",
     "theme.set",
     "update.prepare",
@@ -43,6 +47,9 @@ const HARNESS_CAPABILITIES: &[&str] = &[
 
 /// Default interval between periodic `health.report` notifications to `owod`.
 const DEFAULT_HEALTH_REPORT_INTERVAL: Duration = Duration::from_millis(PING_INTERVAL_MS);
+
+/// Default interval between periodic `state.publish` notifications to `owod` `StateTable`.
+const DEFAULT_STATE_PUBLISH_INTERVAL: Duration = Duration::from_secs(15);
 
 static NEXT_CTL_APPROVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -74,6 +81,8 @@ pub struct HubClientConfig {
     pub backoff_seed: u64,
     /// Periodic `health.report` emit interval.
     pub health_report_interval: Duration,
+    /// Periodic `state.publish` emit interval for `owod` `StateTable`.
+    pub state_publish_interval: Duration,
     /// Read poll interval so the loop notices shutdown flags promptly.
     pub io_timeout: Duration,
 }
@@ -92,6 +101,7 @@ impl Default for HubClientConfig {
             backoff: BackoffConfig::default(),
             backoff_seed: seed,
             health_report_interval: DEFAULT_HEALTH_REPORT_INTERVAL,
+            state_publish_interval: DEFAULT_STATE_PUBLISH_INTERVAL,
             io_timeout: Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
         }
     }
@@ -348,6 +358,24 @@ impl HarnessCtlState {
             ],
             last_error: None,
         }
+    }
+
+    /// Builds a validated, `RULE-036`-scanned `state.publish` payload for `owod`'s `StateTable`.
+    pub fn build_state_publish(&self) -> Result<StatePublishParams, CtlError> {
+        let now_epoch = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let toml_summary = inspect_harness_toml(&self.ctx.config_dir);
+        let degraded = !self.ctx.owo_home.is_dir() || !toml_summary.valid;
+        let pending_approvals = self
+            .approvals_dir
+            .as_deref()
+            .map_or(0, |dir| count_pending_approvals(dir, now_epoch));
+        let raw_snapshot = self.ctx.collect_monitor_snapshot();
+        let snapshot =
+            snapshot_from_monitor_json(&raw_snapshot, degraded, pending_approvals, now_epoch);
+        build_state_publish_params(&snapshot)
     }
 
     /// Dispatches a single inbound `owo-ctl/v1` [`Envelope`], returning an optional reply envelope.
@@ -765,6 +793,57 @@ fn send_health_report_frame<W: Write>(
     )
 }
 
+fn encode_state_publish_params(
+    state_params: &StatePublishParams,
+) -> Result<(Option<u64>, Map<String, Value>), CtlError> {
+    state_params.validate()?;
+    let val = serde_json::to_value(state_params)
+        .map_err(|err| CtlError::InvalidFrame(format!("serialize state.publish: {err}")))?;
+    if contains_secret_payload(&val) {
+        return Err(CtlError::Remote(ErrorObject::new(
+            ErrorCode::SecretRejected,
+            "refused state.publish containing secret pattern (RULE-036)",
+        )));
+    }
+    let Value::Object(params) = val else {
+        return Err(CtlError::InvalidFrame(
+            "state.publish params did not serialize to object".into(),
+        ));
+    };
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .ok();
+    Ok((ts_ms, params))
+}
+
+/// Sends one `state.publish` notification over `client`.
+pub fn send_state_publish<S: Read + Write>(
+    client: &mut CtlClient<S>,
+    state_params: &StatePublishParams,
+) -> Result<(), CtlError> {
+    let (ts_ms, params) = encode_state_publish_params(state_params)?;
+    client.send_notify("state.publish", None, ts_ms, params)
+}
+
+fn send_state_publish_frame<W: Write>(
+    writer: &mut W,
+    state_params: &StatePublishParams,
+    max_frame_bytes: usize,
+) -> Result<(), CtlError> {
+    let (ts_ms, params) = encode_state_publish_params(state_params)?;
+    owo_ctl::write_frame(
+        writer,
+        &Envelope::Notify {
+            method: "state.publish".to_string(),
+            seq: None,
+            ts_ms,
+            params,
+        },
+        max_frame_bytes,
+    )
+}
+
 fn connect_and_register_session(
     sock_path: &Path,
     config: &HubClientConfig,
@@ -828,8 +907,28 @@ pub fn run_hub_client_loop(
             reconnect.wait_or_dir_event(watcher.as_mut());
             continue;
         }
+        let initial_state = match state.build_state_publish() {
+            Ok(params) => params,
+            Err(err) => {
+                if is_security_error(&err) {
+                    return HubClientStatus::SecurityHalted;
+                }
+                let _ = reconnect.on_failure();
+                reconnect.wait_or_dir_event(watcher.as_mut());
+                continue;
+            }
+        };
+        if let Err(err) = send_state_publish(&mut client, &initial_state) {
+            if is_security_error(&err) {
+                return HubClientStatus::SecurityHalted;
+            }
+            let _ = reconnect.on_failure();
+            reconnect.wait_or_dir_event(watcher.as_mut());
+            continue;
+        }
 
         let mut last_health = Instant::now();
+        let mut last_state_publish = Instant::now();
         let peer = client.peer().clone();
         let max_frame_bytes = client.max_frame_bytes();
         let mut stream = client.into_inner();
@@ -850,6 +949,19 @@ pub fn run_hub_client_loop(
                 last_health = Instant::now();
             }
 
+            if last_state_publish.elapsed() >= config.state_publish_interval {
+                let publish_res = state.build_state_publish().and_then(|params| {
+                    send_state_publish_frame(&mut stream, &params, max_frame_bytes)
+                });
+                if let Err(err) = publish_res {
+                    if is_security_error(&err) {
+                        return HubClientStatus::SecurityHalted;
+                    }
+                    break;
+                }
+                last_state_publish = Instant::now();
+            }
+
             let ready = match wait_ready(stream.as_raw_fd(), PollInterest::Readable, poll_timeout) {
                 Ok(r) => r,
                 Err(err) => {
@@ -864,6 +976,11 @@ pub fn run_hub_client_loop(
             }
 
             match owo_ctl::read_frame(&mut stream, max_frame_bytes) {
+                Ok(Envelope::ResErr { ref error, .. })
+                    if is_security_error(&CtlError::Remote(error.clone())) =>
+                {
+                    return HubClientStatus::SecurityHalted;
+                }
                 Ok(env) => {
                     if let Some(reply) = state.handle_envelope(env, &peer)
                         && let Err(err) = owo_ctl::write_frame(&mut stream, &reply, max_frame_bytes)

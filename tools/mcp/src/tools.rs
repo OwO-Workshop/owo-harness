@@ -24,6 +24,9 @@ use crate::security::{
     MAX_DOC_BYTES, inspect_harness_toml, is_secret_path, list_non_secret_machine_env_keys,
     read_safe_doc,
 };
+use crate::state::{
+    parse_usage_tsv_path_from_harness_toml, read_usage_summary, resolve_usage_tsv_path,
+};
 
 /// Canonical service identifier advertised over Service RPC v1.
 pub const SERVICE_NAME: &str = "harness";
@@ -682,7 +685,10 @@ impl HarnessContext {
         }))
     }
 
-    fn tool_monitor_snapshot(&self) -> Result<ToolCallResult, String> {
+    /// Collects the canonical monitor telemetry snapshot JSON (`owo-monitor --snapshot` when
+    /// available, falling back to the configured usage TSV + host metadata under Pillar 1).
+    #[must_use]
+    pub fn collect_monitor_snapshot(&self) -> Value {
         let monitor_bin = self.resolve_monitor_bin();
         let bin_found = monitor_bin.is_some();
         if let Some(bin) = monitor_bin
@@ -696,24 +702,40 @@ impl HarnessContext {
             && output.stdout.len() <= MAX_DOC_BYTES
             && let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout)
         {
-            return json_ok(&parsed);
+            return parsed;
         }
 
-        // Fallback when `owo-monitor` binary is not installed or snapshot failed: return cached usage TSV + host info.
-        let usage = read_usage_tsv(&self.owo_home.join("cache").join("usage.txt"));
+        // Pillar 1 fallback when `owo-monitor` binary is not installed or snapshot failed:
+        // honor `harness.toml` `[monitor].usage_tsv_path` with fail-closed symlink/permission checks.
         let now_epoch = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let fallback = json!({
+        let configured_usage = parse_usage_tsv_path_from_harness_toml(&self.config_dir);
+        let home_dir = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let usage_path = resolve_usage_tsv_path(
+            configured_usage.as_deref(),
+            &self.owo_home,
+            home_dir.as_deref(),
+        );
+        let now_i64 = i64::try_from(now_epoch).unwrap_or(i64::MAX);
+        let usage = read_usage_summary(&usage_path, now_i64)
+            .map_or(Value::Null, |u| u.to_snapshot_json());
+
+        json!({
             "source": "owo-harness-mcp-fallback",
             "monitor_binary_found": bin_found,
             "timestamp_epoch": now_epoch,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "agent_usage": usage,
-        });
-        json_ok(&fallback)
+        })
+    }
+
+    fn tool_monitor_snapshot(&self) -> Result<ToolCallResult, String> {
+        json_ok(&self.collect_monitor_snapshot())
     }
 
     fn tool_propose_config_edit(&self, args: &Map<String, Value>) -> Result<ToolCallResult, String> {
@@ -1051,42 +1073,6 @@ fn list_dir_files(owo_home: &Path, rel_dir: &str) -> Vec<String> {
     }
     out.sort();
     out
-}
-
-fn read_usage_tsv(path: &Path) -> Value {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return Value::Null;
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 4096 {
-        return Value::Null;
-    }
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Value::Null;
-    };
-    let Some(line) = raw.lines().find(|l| !l.trim().is_empty()) else {
-        return Value::Null;
-    };
-    let cols: Vec<&str> = line.split('\t').collect();
-    let epoch = cols.first().and_then(|s| s.trim().parse::<i64>().ok());
-    let five_pct = cols.get(1).and_then(|s| s.trim().parse::<f32>().ok());
-    let five_reset = cols
-        .get(2)
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty() && *s != "--");
-    let seven_pct = cols.get(3).and_then(|s| s.trim().parse::<f32>().ok());
-    let seven_reset = cols
-        .get(4)
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty() && *s != "--");
-    let pace = cols.get(5).and_then(|s| s.trim().parse::<i32>().ok());
-    json!({
-        "epoch": epoch,
-        "five_hour_pct": five_pct,
-        "five_hour_reset": five_reset,
-        "seven_day_pct": seven_pct,
-        "seven_day_reset": seven_reset,
-        "pace": pace,
-    })
 }
 
 /// Resolves `libexec/owo-monitor` off `$PATH` before falling back to `$PATH`:

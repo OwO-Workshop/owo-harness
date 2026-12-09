@@ -43,7 +43,7 @@ Environment overrides:
 - **NETWORK** - per-process rates over 512 B/s sampled natively via macOS `NetworkStatistics.framework` (zero `nettop` subprocesses), with AI/ML processes highlighted in magenta.
 - **STORAGE** - one gauge per distinct non-zero mount point.
 - **DISK BY PROJECT** `(<resolved root>)` - walks up to 3 levels deep (skipping dot-folders and symlinks), stops at the first project marker (`.git`, `AGENTS.md`, `context`, or `docs`), and sizes projects via `du -s -k -- <paths...>` every 30 minutes.
-- **AGENT USAGE** - reads `$OWO_HOME/cache/usage.txt` (written by `tools/statusline/statusline.py`) every 10 seconds, keeping the last valid row and rendering `--` for missing optional fields.
+- **AGENT USAGE** - reads `$OWO_HOME/cache/usage.txt` (written by `tools/statusline/statusline.py`, or `[monitor].usage_tsv_path` in `harness.toml`) every 10 seconds with fail-closed symlink and permission checks, keeping the last valid row and rendering `--` for missing optional fields. When `owod` is running, `owo-harness-mcp` publishes this telemetry alongside active sessions and attention counts to `owod`'s brokered `StateTable` (`state.publish`); `$OWO_HOME/cache/usage.txt` remains the Pillar 1 offline fallback.
 - **Keys** - `q` or `Esc` quits cleanly.
 
 Palette aligns with the OwO design tokens (`cyan` headers & clock, `magenta` active AI / session folder, `green` <60% / on pace, `yellow` <85% / burning fast, `red` >=85% / torching it, `blue` project bars).
