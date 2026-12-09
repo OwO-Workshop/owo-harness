@@ -9,7 +9,7 @@ ASSUME_YES=0
 
 TCC_BUNDLE_ID="dev.constdecimalserrno.owo-harness"
 LAUNCH_AGENT_LABELS="dev.constdecimalserrno.owo-harness dev.constdecimalserrno.owo-control-panel dev.constdecimalserrno.owo-monitor"
-COMPANION_BINS="owo-monitor owo-statusline control-panel owo-harness-init owo-sync"
+COMPANION_BINS="owo-monitor owo-statusline control-panel owo-harness-mcp owo-harness-init owo-sync"
 DARWIN_TMP_PREFIXES="owo-harness owo-monitor owo-statusline owo-control-panel"
 
 usage() {
@@ -378,7 +378,7 @@ stop_services_and_launch_agents() {
   done
 
   local proc_name
-  for proc_name in control-panel owo-monitor; do
+  for proc_name in control-panel owo-monitor owo-harness-mcp; do
     if [ "$DRY_RUN" -eq 1 ]; then
       printf '[dry-run] pkill -u %s -x %s\n' "$uid_num" "$proc_name"
     else

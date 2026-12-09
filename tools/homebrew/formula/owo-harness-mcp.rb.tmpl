@@ -1,0 +1,26 @@
+class OwoHarnessMcp < Formula
+  desc "Pillar 5 AF_UNIX Service RPC v1 endpoint and owo-ctl/v1 client for OwO Harness"
+  homepage "https://github.com/OwO-Workshop/owo-harness"
+  url "https://github.com/OwO-Workshop/owo-harness/releases/download/companions-v{{VERSION}}/owo-harness-mcp-{{VERSION}}-aarch64-apple-darwin.tar.gz"
+  sha256 "{{SHA256}}"
+  license "MIT"
+
+  depends_on arch: :arm64
+  depends_on :macos
+
+  def install
+    libexec.install "libexec/owo-harness-mcp"
+  end
+
+  def caveats
+    <<~EOS
+      owo-harness-mcp installs off $PATH at #{opt_libexec}/owo-harness-mcp.
+      Route MCP requests through `owo mcp --service harness` (or `owo harness`).
+    EOS
+  end
+
+  test do
+    assert_match "arm64", shell_output("file #{libexec}/owo-harness-mcp")
+    assert_match "owo-harness-mcp", shell_output("#{libexec}/owo-harness-mcp --version")
+  end
+end

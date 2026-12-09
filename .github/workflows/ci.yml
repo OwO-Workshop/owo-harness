@@ -19,7 +19,7 @@ jobs:
     name: Verify companion versions (Cargo.toml)
     uses: OwO-Workshop/.github/.github/workflows/verify-version-sync.yml@main
     with:
-      cargo_toml: tools/monitor/Cargo.toml,tools/control-panel/Cargo.toml
+      cargo_toml: tools/monitor/Cargo.toml,tools/control-panel/Cargo.toml,tools/mcp/Cargo.toml
 
   check:
     name: Test (${{ matrix.os }})
@@ -61,3 +61,6 @@ jobs:
 
       - name: Audit Control Panel lockfile
         run: cargo audit --file tools/control-panel/Cargo.lock
+
+      - name: Audit OwO Harness MCP lockfile
+        run: cargo audit --file tools/mcp/Cargo.lock

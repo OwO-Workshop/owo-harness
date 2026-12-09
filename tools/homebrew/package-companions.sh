@@ -1,9 +1,9 @@
 #!/bin/bash
 set -euo pipefail
-# Packs the four optional companions into Apple Silicon release tarballs and renders their
+# Packs the five optional companions into Apple Silicon release tarballs and renders their
 # Homebrew formulas, so `brew install OwO-Workshop/owo/<name>` needs no Rust toolchain.
 # Usage: package-companions.sh --version X.Y.Z --out DIR [--bin-dir DIR]
-# Without --bin-dir it builds owo-monitor and control-panel for aarch64-apple-darwin first.
+# Without --bin-dir it builds owo-monitor, control-panel, and owo-harness-mcp for aarch64-apple-darwin first.
 
 script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 repo_root="$(CDPATH='' cd -- "$script_dir/../.." && pwd)"
@@ -37,12 +37,12 @@ out="$(CDPATH='' cd -- "$out" && pwd)"
 
 if [ -z "$bin_dir" ]; then
     bin_dir="$out/build/$target/release"
-    for crate in monitor control-panel; do
+    for crate in monitor control-panel mcp; do
         RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=apple-m1" CARGO_TARGET_DIR="$out/build" \
             cargo build --manifest-path "$repo_root/tools/$crate/Cargo.toml" --release --locked --target "$target"
     done
 fi
-for binary in owo-monitor control-panel; do
+for binary in owo-monitor control-panel owo-harness-mcp; do
     [ -x "$bin_dir/$binary" ] || die "no executable $binary in $bin_dir"
 done
 
@@ -65,6 +65,10 @@ stage_companion() {
             cp "$repo_root/share/owo/components/harness.json" "$dest/share/owo/components/harness.json"
             cp "$repo_root/.owo-spec/schemas/v1/harness.schema.json" "$dest/share/owo/schemas/v1/harness.schema.json"
             ;;
+        owo-harness-mcp)
+            mkdir -p "$dest/libexec"
+            cp "$bin_dir/owo-harness-mcp" "$dest/libexec/"
+            ;;
         owo-statusline)
             mkdir -p "$dest/libexec"
             cp "$repo_root/tools/statusline/statusline.py" "$dest/libexec/"
@@ -80,7 +84,7 @@ stage_companion() {
     cp "$repo_root/LICENSE" "$dest/"
 }
 
-for name in owo-monitor control-panel owo-statusline owo-harness-macros; do
+for name in owo-monitor control-panel owo-harness-mcp owo-statusline owo-harness-macros; do
     stage_companion "$name"
     tarball="$name-$version-$target.tar.gz"
     COPYFILE_DISABLE=1 tar -czf "$out/$tarball" -C "$stage" "$name-$version"

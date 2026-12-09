@@ -26,12 +26,13 @@ fake_bins="$scratch_folder/bins"
 mkdir -p "$fake_bins"
 printf '#!/bin/sh\necho owo-monitor\n' > "$fake_bins/owo-monitor"
 printf '#!/bin/sh\necho control-panel\n' > "$fake_bins/control-panel"
-chmod 755 "$fake_bins/owo-monitor" "$fake_bins/control-panel"
+printf '#!/bin/sh\necho owo-harness-mcp\n' > "$fake_bins/owo-harness-mcp"
+chmod 755 "$fake_bins/owo-monitor" "$fake_bins/control-panel" "$fake_bins/owo-harness-mcp"
 
 out="$scratch_folder/out"
 bash "$package_path" --version 1.2.3 --out "$out" --bin-dir "$fake_bins" > "$scratch_folder/package.log"
 
-names="owo-monitor control-panel owo-statusline owo-harness-macros"
+names="owo-monitor control-panel owo-harness-mcp owo-statusline owo-harness-macros"
 
 lists_tarball() {
     local listing
@@ -65,6 +66,14 @@ check "owo-monitor tarball holds the binary under libexec" \
     lists_tarball "$out/owo-monitor-1.2.3-aarch64-apple-darwin.tar.gz" "owo-monitor-1.2.3/libexec/owo-monitor"
 check "owo-monitor tarball has no bin/ entry" \
     bash -c '! tar -tzf "$1" | grep -q "/bin/"' _ "$out/owo-monitor-1.2.3-aarch64-apple-darwin.tar.gz"
+check "owo-monitor formula references OwO-Workshop/owo/owo-statusline" \
+    grep -qF "OwO-Workshop/owo/owo-statusline" "$out/Formula/owo-monitor.rb"
+check "owo-monitor formula omits legacy OwO-Workshop/tap/owo-statusline" \
+    bash -c '! grep -qF "OwO-Workshop/tap/owo-statusline" "$1"' _ "$out/Formula/owo-monitor.rb"
+check "owo-harness-mcp tarball holds the binary under libexec" \
+    lists_tarball "$out/owo-harness-mcp-1.2.3-aarch64-apple-darwin.tar.gz" "owo-harness-mcp-1.2.3/libexec/owo-harness-mcp"
+check "owo-harness-mcp tarball has no bin/ entry" \
+    bash -c '! tar -tzf "$1" | grep -q "/bin/"' _ "$out/owo-harness-mcp-1.2.3-aarch64-apple-darwin.tar.gz"
 check "control-panel tarball holds the binary under libexec" \
     lists_tarball "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz" "control-panel-1.2.3/libexec/control-panel"
 check "control-panel tarball has no bin/ entry" \
