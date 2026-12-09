@@ -1,6 +1,6 @@
 # OwO Harness MCP (`owo-harness-mcp`)
 
-Pillar 5 standalone MCP server and `0600` `AF_UNIX` **Service RPC v1** endpoint exposing `owo_harness_*` tools (including `owo-monitor` telemetry snapshots) for standalone invocation and `owo mcp --service harness` / `owo mcp --profile dev`.
+Pillar 5 standalone MCP server, `0600` `AF_UNIX` **Service RPC v1** endpoint (`control.sock`), and opportunistic **`owo-ctl/v1`** (`owod.sock`) client exposing `owo_harness_*` / `harness.*` abilities (including `owo-monitor` telemetry snapshots) for standalone invocation and `owo mcp --service harness` / `owo mcp --profile dev`.
 
 ## Tools
 
@@ -26,7 +26,7 @@ cargo build --manifest-path tools/mcp/Cargo.toml --release --locked
   ```bash
   tools/mcp/target/release/owo-harness-mcp --stdio
   ```
-- Service RPC v1 over `0600` `AF_UNIX` (peer-authenticated via `getpeereid()` / `LOCAL_PEERTOKEN` on macOS, `SO_PEERCRED` on Linux):
+- Service RPC v1 over canonical `0600` `AF_UNIX` `control.sock` (`~/Library/Application Support/owo/harness/control.sock`, peer-authenticated via `.owo-spec/crates/owo-ctl`) plus opportunistic outbound `owod.sock` (`owo-ctl/v1`) registration (set `OWO_DISABLE_HUB=1` to skip hub dialing):
   ```bash
   tools/mcp/target/release/owo-harness-mcp --serve-socket
   ```
@@ -37,8 +37,8 @@ cargo build --manifest-path tools/mcp/Cargo.toml --release --locked
 
 ## Security Invariants
 
-- **Pillar 5 Trust Boundary:** Zone A mutations and script actions always return `status: "prompt_user_required"` with `auto_execute_in_zone_b: false` and never execute silently from Zone B.
-- **Socket Hardening:** Parent directory enforced `0700`, socket enforced `0600` (non-symlink), peer UID matched against `geteuid()` on every connection, 1 MiB NDJSON frame cap.
+- **Pillar 5 Trust Boundary:** Zone A mutations and script actions always enforce fail-closed `~/.config/owo/mcp-policy.toml` (`[services.harness] mode`, `allow_execution = false`), single-use Pillar 5 `approval_token` verification, and `auto_execute_in_zone_b: false` — never executing silently from Zone B.
+- **Socket Hardening & Fail-Closed Hub Fallback:** Parent directory enforced `0700`, socket enforced `0600` (non-symlink), peer auth via `.owo-spec/crates/owo-ctl` (`getpeereid` + `LOCAL_PEERTOKEN` + `LOCAL_PEERPID` on macOS; `SO_PEERCRED` on Linux). Standalone `control.sock` serves traffic when `owod.sock` is absent/stopped/`Unavailable`, while security errors halt immediately (`SecurityHalted`) without fallback.
 - **`RULE-036` Secret Guard:** Unconditionally refuses `credentials/`, `secret-access/`, `.env*`, `*.pem`, `*.key`, `*.owoe`, `machine.env`, SSH keys, symlinks, and `..` traversal.
 - **`RULE-025` Error Safety:** `[lints.clippy]` denies `unwrap_used`, `expect_used`, and `panic`.
 

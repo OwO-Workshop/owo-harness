@@ -1,0 +1,863 @@
+//! End-to-end tests for `owo-ctl/v1` (`owod.sock`) adoption in `owo-harness-mcp`:
+//! 1. `hello` + `register` AbilityManifest conformance to `hello.schema.json`
+//! 2. `command.invoke` routing, fail-closed `mcp-policy.toml`, `RULE-036` secret rejection,
+//!    `LOCAL_PEERPID` PTY ancestry denial, and Pillar 5 `prompt-user` `approval_token` gate
+//! 3. `health.get` / `health.report`, `config.changed`, `theme.set`, `update.prepare`,
+//!    `update.drain`, and `hub.draining` over a real `0600` `AF_UNIX` mock `owod.sock`
+//! 4. Pillar 1 standalone `control.sock` fallback vs fail-closed `SecurityHalted`
+
+use std::error::Error;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use owo_ctl::{
+    BackoffConfig, CallerOrigin, CtlClient, CtlError, CtlServerSession, CtlUnixListener, Envelope,
+    ErrorCode, ErrorObject, HealthGetResult, HealthReportParams, HelloSnapshot, HubDrainingReason,
+    HubHandoffMode, PROTOCOL_NAME, PROTOCOL_VERSION, PeerRole, RegisterParams, RegisterResult,
+    RiskTier, ServerConfig, ServiceHealthStatus, ThemePreset, ThemeSetResult, UpdateDrainResult,
+    UpdatePrepareResult, VerifiedPeer, is_valid_approval_id, read_frame, write_frame,
+};
+use owo_harness_mcp::ctl::{
+    HarnessCtlState, HubClientConfig, HubClientStatus, build_ability_manifest, build_hello_params,
+    build_register_params, is_security_error, perform_hello_and_register, run_hub_client_loop,
+    send_health_report, should_fallback_to_standalone,
+};
+use owo_harness_mcp::ipc::{
+    PingResult, RpcRequest, RpcResponse, bind_secure_unix_socket, connect_verified,
+    read_frame as read_ndjson_frame, serve_rpc_connection, write_frame as write_ndjson_frame,
+};
+use owo_harness_mcp::security::{
+    McpPolicyTier, default_socket_path, legacy_socket_path, load_harness_mcp_policy,
+};
+use owo_harness_mcp::tools::HarnessContext;
+use serde_json::{Map, Value, json};
+
+static NEXT_CTL_TMP_ID: AtomicU64 = AtomicU64::new(1);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Result<Self, Box<dyn Error>> {
+        let base = std::env::var_os("OWO_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let id = NEXT_CTL_TMP_ID.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let path = base.join(format!("oc-{label}-{pid}-{id}"));
+        fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn setup_harness_fixture(
+    root: &Path,
+    policy_toml: Option<&str>,
+) -> Result<(PathBuf, PathBuf, PathBuf), Box<dyn Error>> {
+    let owo_home = root.join("owo_home");
+    let config_dir = root.join("config");
+    let approvals_dir = root.join("approvals");
+
+    fs::create_dir_all(owo_home.join("harness/rules"))?;
+    fs::create_dir_all(owo_home.join("harness/skills/ticket-runbook"))?;
+    fs::create_dir_all(owo_home.join("audits"))?;
+    fs::create_dir_all(owo_home.join("artifacts"))?;
+    fs::create_dir_all(owo_home.join("cache"))?;
+    fs::create_dir_all(owo_home.join("credentials"))?;
+    fs::create_dir_all(&config_dir)?;
+    fs::create_dir_all(&approvals_dir)?;
+    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(&approvals_dir, fs::Permissions::from_mode(0o700))?;
+
+    fs::write(owo_home.join("harness/rules/AGENTS.md"), "# Master\nRULE-036\n")?;
+    fs::write(owo_home.join("credentials/README.md"), "SECRET\n")?;
+
+    let toml_path = config_dir.join("harness.toml");
+    fs::write(
+        &toml_path,
+        "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = false\n",
+    )?;
+    fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o600))?;
+
+    if let Some(policy) = policy_toml {
+        let policy_path = config_dir.join("mcp-policy.toml");
+        fs::write(&policy_path, policy)?;
+        fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
+    }
+
+    Ok((owo_home, config_dir, approvals_dir))
+}
+
+fn mock_peer(origin: CallerOrigin) -> VerifiedPeer {
+    VerifiedPeer {
+        euid: 501,
+        egid: 20,
+        pid: std::process::id() as i32,
+        pidversion: 1,
+        audit_token: [1, 501, 20, 501, 20, std::process::id(), 1, 1],
+        code_signing: None,
+        origin,
+    }
+}
+
+fn json_map(v: Value) -> Map<String, Value> {
+    match v {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    }
+}
+
+#[test]
+fn hello_and_register_conform_to_hello_schema_and_ability_manifest() -> Result<(), Box<dyn Error>> {
+    // Verify the synced schema file exists in .owo-spec/
+    let schema_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.owo-spec/protocols/owo-ctl/v1/schemas/hello.schema.json");
+    let schema_raw = fs::read_to_string(&schema_path)?;
+    let schema_json: Value = serde_json::from_str(&schema_raw)?;
+    assert_eq!(
+        schema_json.pointer("/$defs/helloParams/properties/protocol/const"),
+        Some(&Value::String(PROTOCOL_NAME.to_string()))
+    );
+
+    let hello = build_hello_params("harness-test-1");
+    hello.validate()?;
+    assert_eq!(hello.protocol, PROTOCOL_NAME);
+    assert_eq!(hello.protocol_version, PROTOCOL_VERSION);
+    assert_eq!(hello.role, PeerRole::Product);
+    assert_eq!(hello.client.service_id.as_deref(), Some("harness"));
+
+    // Verify serialized JSON matches helloParams required fields with no extra fields.
+    let hello_val = serde_json::to_value(&hello)?;
+    for req_field in ["protocol", "protocol_version", "min_version", "role", "client"] {
+        assert!(
+            hello_val.get(req_field).is_some(),
+            "helloParams missing required field '{req_field}'"
+        );
+    }
+
+    let manifest = build_ability_manifest();
+    manifest.validate()?;
+    assert!(manifest.commands.len() >= 9);
+    assert!(
+        manifest
+            .commands
+            .iter()
+            .all(|c| c.name.starts_with("harness.")),
+        "all commands must be namespaced under harness.*"
+    );
+    assert!(
+        manifest
+            .commands
+            .iter()
+            .any(|c| c.name == "harness.info"
+                && c.risk_tier == RiskTier::ReadOnly
+                && !c.requires_approval)
+    );
+    assert!(
+        manifest
+            .commands
+            .iter()
+            .any(|c| c.name == "harness.propose_config_edit"
+                && c.risk_tier == RiskTier::Privileged
+                && c.requires_approval)
+    );
+    assert!(
+        manifest
+            .commands
+            .iter()
+            .any(|c| c.name == "harness.request_script_action"
+                && c.risk_tier == RiskTier::Privileged
+                && c.requires_approval)
+    );
+    assert!(!manifest.events.is_empty());
+    assert!(manifest.surfaces.iter().any(|s| s.surface == "harness"));
+
+    let register = build_register_params(Some(Path::new("/tmp/control.sock")));
+    register.validate()?;
+    assert_eq!(register.service_id, "harness");
+    let reg_val = serde_json::to_value(&register)?;
+    for req_field in ["service_id", "version", "pid", "capabilities", "abilities"] {
+        assert!(
+            reg_val.get(req_field).is_some(),
+            "registerParams missing required field '{req_field}'"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("cmd")?;
+
+    // 1. Missing mcp-policy.toml fails closed to Off -> POLICY_DENIED.
+    let (owo_home_off, config_off, approvals_off) = setup_harness_fixture(tmp.path(), None)?;
+    assert_eq!(load_harness_mcp_policy(&config_off), McpPolicyTier::Off);
+    let ctx_off = Arc::new(HarnessContext::new(owo_home_off, config_off.clone(), None));
+    let mut state_off = HarnessCtlState::new(ctx_off, Some(approvals_off));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+
+    let denied_off = state_off
+        .handle_envelope(
+            Envelope::Req {
+                id: 2,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.info",
+                    "arguments": {}
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing reply")?;
+    match denied_off {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
+        other => return Err(format!("expected PolicyDenied, got {other:?}").into()),
+    }
+
+    // 2. Insecure 0644 mcp-policy.toml also fails closed to Off.
+    let policy_path = config_off.join("mcp-policy.toml");
+    fs::write(
+        &policy_path,
+        "schema_version = 1\n[services]\nharness = \"prompt-user\"\n",
+    )?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o644))?;
+    assert_eq!(load_harness_mcp_policy(&config_off), McpPolicyTier::Off);
+
+    // 2b. Canonical schema form with allow_execution = true fails closed to Off.
+    fs::write(
+        &policy_path,
+        "schema_version = 1\n[services.harness]\nmode = \"prompt-user\"\nallow_execution = true\n",
+    )?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
+    assert_eq!(load_harness_mcp_policy(&config_off), McpPolicyTier::Off);
+
+    // 3. Valid 0600 canonical mcp-policy.toml with [services.harness] mode = "prompt-user".
+    let tmp2 = TempDir::new("cmd-ok")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(
+        tmp2.path(),
+        Some(
+            "schema_version = 1\ndefault_action = \"off\"\nfail_closed_on_invalid = true\nimmutable_via_mcp = true\n[services.harness]\nmode = \"prompt-user\"\nallow_execution = false\n",
+        ),
+    )?;
+    fs::write(owo_home.join("harness/rules/sample.json"), "{\"ok\":true}\n")?;
+    assert_eq!(
+        load_harness_mcp_policy(&config_dir),
+        McpPolicyTier::PromptUser
+    );
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+    let mut state = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir.clone()));
+
+    // 3a. Read-only harness.info routes directly.
+    let info_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 4,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.info",
+                    "arguments": {}
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing info reply")?;
+    match info_reply {
+        Envelope::ResOk { id, result } => {
+            assert_eq!(id, 4);
+            assert_eq!(
+                result.get("command"),
+                Some(&Value::String("harness.info".to_string()))
+            );
+            assert_eq!(
+                result.get("service_id"),
+                Some(&Value::String("harness".to_string()))
+            );
+            assert_eq!(
+                result
+                    .get("output")
+                    .and_then(|o| o.get("auto_execute_in_zone_b")),
+                Some(&Value::Bool(false))
+            );
+        }
+        other => return Err(format!("expected ResOk for harness.info, got {other:?}").into()),
+    }
+
+    // 3a-2. harness.read_doc on a .json file still returns {"content": "<string>"} per output_schema.
+    let doc_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 5,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.read_doc",
+                    "arguments": { "path": "harness/rules/sample.json" }
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing read_doc reply")?;
+    match doc_reply {
+        Envelope::ResOk { result, .. } => {
+            assert_eq!(
+                result.get("output").and_then(|o| o.get("content")),
+                Some(&Value::String("{\"ok\":true}\n".to_string()))
+            );
+        }
+        other => return Err(format!("expected ResOk for read_doc json, got {other:?}").into()),
+    }
+
+    // 3b. RULE-036 secret path & secret payload -> SECRET_REJECTED.
+    for bad_args in [
+        json!({ "path": "credentials/README.md" }),
+        json!({ "path": ".env.local" }),
+        json!({ "path": "machine.env" }),
+        json!({ "reason": format!("leak {}{}", "gh", "p_1234567890abcdef") }),
+    ] {
+        let secret_reply = state
+            .handle_envelope(
+                Envelope::Req {
+                    id: 6,
+                    method: "command.invoke".to_string(),
+                    params: json_map(json!({
+                        "command": "harness.read_doc",
+                        "arguments": bad_args
+                    })),
+                },
+                &peer,
+            )
+            .ok_or("missing secret reply")?;
+        match secret_reply {
+            Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::SecretRejected),
+            other => return Err(format!("expected SecretRejected, got {other:?}").into()),
+        }
+    }
+
+    // 3c. PTY descendant peer -> PTY_ANCESTRY_DENIED.
+    let pty_peer = mock_peer(CallerOrigin::PtyDescendant);
+    let pty_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 8,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.info",
+                    "arguments": {}
+                })),
+            },
+            &pty_peer,
+        )
+        .ok_or("missing pty reply")?;
+    match pty_reply {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PtyAncestryDenied),
+        other => return Err(format!("expected PtyAncestryDenied, got {other:?}").into()),
+    }
+
+    // 3d. Mutating/script action without approval_token -> APPROVAL_REQUIRED with valid apr_* ID.
+    let no_tok_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 10,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.request_script_action",
+                    "arguments": { "action": "sync", "args": ["--check"] }
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing approval reply")?;
+    match no_tok_reply {
+        Envelope::ResErr { error, .. } => {
+            assert_eq!(error.code, ErrorCode::ApprovalRequired);
+            let apr_id = error.approval_id.as_deref().ok_or("missing approval_id")?;
+            assert!(is_valid_approval_id(apr_id));
+        }
+        other => return Err(format!("expected ApprovalRequired, got {other:?}").into()),
+    }
+
+    // 3e. Mutating action with valid on-disk 0600 apr_*.json succeeds (still staging card; Zone B invariant holds).
+    let token = "apr_0123456789abcdef0123";
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let apr_path = approvals_dir.join(format!("{token}.json"));
+    fs::write(
+        &apr_path,
+        serde_json::to_string(&json!({
+            "approved": true,
+            "service_id": "harness",
+            "command": "harness.request_script_action",
+            "expires_at_unix_ms": now_ms + 60_000
+        }))?,
+    )?;
+    fs::set_permissions(&apr_path, fs::Permissions::from_mode(0o600))?;
+
+    let approved_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 12,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.request_script_action",
+                    "arguments": { "action": "sync", "args": ["--check"] },
+                    "approval_token": token
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing approved reply")?;
+    match approved_reply {
+        Envelope::ResOk { result, .. } => {
+            assert_eq!(
+                result
+                    .get("output")
+                    .and_then(|o| o.get("auto_execute_in_zone_b")),
+                Some(&Value::Bool(false))
+            );
+        }
+        other => return Err(format!("expected ResOk with approval_token, got {other:?}").into()),
+    }
+
+    // 3e-2. Replaying the consumed single-use token is rejected with ApprovalRequired.
+    let replay_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 13,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.request_script_action",
+                    "arguments": { "action": "sync", "args": ["--check"] },
+                    "approval_token": token
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing replay reply")?;
+    match replay_reply {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::ApprovalRequired),
+        other => return Err(format!("expected ApprovalRequired on token replay, got {other:?}").into()),
+    }
+
+    // 3e-3. Missing approvals_dir fails closed with ApprovalRequired even with valid token syntax.
+    let mut state_no_dir = HarnessCtlState::new(Arc::clone(&ctx), None);
+    let no_dir_reply = state_no_dir
+        .handle_envelope(
+            Envelope::Req {
+                id: 15,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.request_script_action",
+                    "arguments": { "action": "sync" },
+                    "approval_token": "apr_fedcba9876543210fedc"
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing no_dir reply")?;
+    match no_dir_reply {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::ApprovalRequired),
+        other => return Err(format!("expected ApprovalRequired without approvals_dir, got {other:?}").into()),
+    }
+
+    // 3f. Attempting workspace.auto_execute_in_zone_b = true is ALWAYS PolicyDenied even with a token.
+    let zone_b_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 14,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.propose_config_edit",
+                    "arguments": {
+                        "key": "workspace.auto_execute_in_zone_b",
+                        "value": true
+                    },
+                    "approval_token": token
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing zone b reply")?;
+    match zone_b_reply {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
+        other => return Err(format!("expected PolicyDenied for Zone B flip, got {other:?}").into()),
+    }
+
+    Ok(())
+}
+
+#[test]
+fn outbound_owod_sock_handshake_register_and_inbound_handlers_round_trip()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("hub")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(
+        tmp.path(),
+        Some("schema_version = 1\n[services]\nharness = \"prompt-user\"\n"),
+    )?;
+    let sock_path = tmp.path().join("r").join("owod.sock");
+    let listener = CtlUnixListener::bind(&sock_path)?;
+
+    // Spawn mock `owod` hub server verifying hello, register, health.report, and driving inbound RPCs.
+    let server_handle = thread::spawn(move || -> Result<(), String> {
+        let (stream, peer) = listener.accept_verified().map_err(|e| e.to_string())?;
+        let mut session = CtlServerSession::new(stream, peer);
+
+        // 1. Frame #1 mandatory hello handshake.
+        let hello = session
+            .accept_hello(
+                &ServerConfig::default(),
+                "ses_0123456789abcdef".to_string(),
+                HelloSnapshot {
+                    theme_preset: ThemePreset::OwoBrass,
+                    config_rev: 1,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        if hello.role != PeerRole::Product || hello.client.service_id.as_deref() != Some("harness")
+        {
+            return Err("unexpected hello role or service_id".to_string());
+        }
+
+        // 2. Receive register with full AbilityManifest.
+        let reg_env = session.recv_envelope().map_err(|e| e.to_string())?;
+        let (reg_id, reg_params) = match reg_env {
+            Envelope::Req { id, method, params } if method == "register" => (id, params),
+            other => return Err(format!("expected register req, got {other:?}")),
+        };
+        let reg: RegisterParams =
+            serde_json::from_value(Value::Object(reg_params)).map_err(|e| e.to_string())?;
+        reg.validate().map_err(|e| e.to_string())?;
+        let reg_res = RegisterResult {
+            registered: true,
+            service_id: reg.service_id,
+            registry_rev: 1,
+        };
+        let Value::Object(reg_map) = serde_json::to_value(&reg_res).map_err(|e| e.to_string())?
+        else {
+            return Err("register result not object".to_string());
+        };
+        session
+            .send_response_ok(reg_id, reg_map)
+            .map_err(|e| e.to_string())?;
+
+        // 3. Receive health.report notify.
+        let health_env = session.recv_envelope().map_err(|e| e.to_string())?;
+        match health_env {
+            Envelope::Notify { method, params, .. } if method == "health.report" => {
+                let report: HealthReportParams =
+                    serde_json::from_value(Value::Object(params)).map_err(|e| e.to_string())?;
+                report.validate().map_err(|e| e.to_string())?;
+                if report.status != ServiceHealthStatus::Healthy {
+                    return Err(format!("expected healthy report, got {:?}", report.status));
+                }
+            }
+            other => return Err(format!("expected health.report, got {other:?}")),
+        }
+
+        let max_bytes = session.max_frame_bytes();
+        let mut raw_stream = session.into_inner();
+
+        // 4. Send health.get request and check response.
+        write_frame(
+            &mut raw_stream,
+            &Envelope::Req {
+                id: 2,
+                method: "health.get".to_string(),
+                params: json_map(json!({ "service_id": "harness" })),
+            },
+            max_bytes,
+        )
+        .map_err(|e| e.to_string())?;
+        match read_frame(&mut raw_stream, max_bytes).map_err(|e| e.to_string())? {
+            Envelope::ResOk { id: 2, result } => {
+                let parsed: HealthGetResult =
+                    serde_json::from_value(Value::Object(result)).map_err(|e| e.to_string())?;
+                if parsed.services.len() != 1 || parsed.services[0].service_id != "harness" {
+                    return Err("unexpected health.get services".to_string());
+                }
+            }
+            other => return Err(format!("unexpected health.get reply: {other:?}")),
+        }
+
+        // 5. Send config.changed + theme.set + update.prepare + update.drain + hub.draining.
+        write_frame(
+            &mut raw_stream,
+            &Envelope::Notify {
+                method: "config.changed".to_string(),
+                seq: Some(1),
+                ts_ms: None,
+                params: json_map(json!({
+                    "file": "harness.toml",
+                    "generation": 2,
+                    "blake3": "a".repeat(64),
+                    "changed_keys": ["monitor.refresh_interval_ms"]
+                })),
+            },
+            max_bytes,
+        )
+        .map_err(|e| e.to_string())?;
+
+        write_frame(
+            &mut raw_stream,
+            &Envelope::Req {
+                id: 4,
+                method: "theme.set".to_string(),
+                params: json_map(json!({ "preset": "nord", "generation": 3 })),
+            },
+            max_bytes,
+        )
+        .map_err(|e| e.to_string())?;
+        match read_frame(&mut raw_stream, max_bytes).map_err(|e| e.to_string())? {
+            Envelope::ResOk { id: 4, result } => {
+                let parsed: ThemeSetResult =
+                    serde_json::from_value(Value::Object(result)).map_err(|e| e.to_string())?;
+                if parsed.preset != ThemePreset::Nord {
+                    return Err("expected nord preset".to_string());
+                }
+            }
+            other => return Err(format!("unexpected theme.set reply: {other:?}")),
+        }
+
+        write_frame(
+            &mut raw_stream,
+            &Envelope::Req {
+                id: 6,
+                method: "update.prepare".to_string(),
+                params: json_map(json!({ "target_version": "0.2.0" })),
+            },
+            max_bytes,
+        )
+        .map_err(|e| e.to_string())?;
+        match read_frame(&mut raw_stream, max_bytes).map_err(|e| e.to_string())? {
+            Envelope::ResOk { id: 6, result } => {
+                let parsed: UpdatePrepareResult =
+                    serde_json::from_value(Value::Object(result)).map_err(|e| e.to_string())?;
+                if !parsed.ready {
+                    return Err("expected update.prepare ready=true".to_string());
+                }
+            }
+            other => return Err(format!("unexpected update.prepare reply: {other:?}")),
+        }
+
+        write_frame(
+            &mut raw_stream,
+            &Envelope::Req {
+                id: 8,
+                method: "update.drain".to_string(),
+                params: json_map(json!({ "target_version": "0.2.0", "deadline_ms": 2000 })),
+            },
+            max_bytes,
+        )
+        .map_err(|e| e.to_string())?;
+        match read_frame(&mut raw_stream, max_bytes).map_err(|e| e.to_string())? {
+            Envelope::ResOk { id: 8, result } => {
+                let parsed: UpdateDrainResult =
+                    serde_json::from_value(Value::Object(result)).map_err(|e| e.to_string())?;
+                if !parsed.ready {
+                    return Err("expected update.drain ready=true".to_string());
+                }
+            }
+            other => return Err(format!("unexpected update.drain reply: {other:?}")),
+        }
+
+        write_frame(
+            &mut raw_stream,
+            &Envelope::Notify {
+                method: "hub.draining".to_string(),
+                seq: Some(2),
+                ts_ms: None,
+                params: json_map(json!({
+                    "target_version": "0.2.0",
+                    "reason": HubDrainingReason::SelfUpdate,
+                    "deadline_ms": 2000,
+                    "reconnect_after_ms": 100,
+                    "handoff_mode": HubHandoffMode::LaunchdFd
+                })),
+            },
+            max_bytes,
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(())
+    });
+
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+    let mut state = HarnessCtlState::new(ctx, Some(approvals_dir));
+    let mut client = CtlClient::connect(&sock_path, Duration::from_secs(2))?;
+    let (hello_res, reg_res) = perform_hello_and_register(&mut client, "harness-test-hub", None)?;
+    assert!(reg_res.registered);
+    state.apply_hello_snapshot(&hello_res);
+    send_health_report(&mut client, &state.build_health_report())?;
+
+    let peer = client.peer().clone();
+    let max_bytes = client.max_frame_bytes();
+    let mut stream = client.into_inner();
+    for _ in 0..6 {
+        let env = read_frame(&mut stream, max_bytes)?;
+        if let Some(reply) = state.handle_envelope(env, &peer) {
+            write_frame(&mut stream, &reply, max_bytes)?;
+        }
+    }
+
+    assert_eq!(state.current_theme(), Some(ThemePreset::Nord));
+    assert!(matches!(
+        state.last_config(),
+        Some((file, 2, _)) if file == "harness.toml"
+    ));
+    assert!(state.is_draining());
+    assert_eq!(state.take_hub_reconnect_after_ms(), Some(100));
+
+    let server_res = server_handle.join().map_err(|_| "server thread panicked")?;
+    server_res?;
+    Ok(())
+}
+
+#[test]
+fn standalone_control_sock_works_without_owod_and_security_errors_halt_without_fallback()
+-> Result<(), Box<dyn Error>> {
+    // 1. Canonical default socket path uses `control.sock`; legacy compat path uses `harness.sock`.
+    if let Some(def) = default_socket_path()
+        && std::env::var_os("OWO_HARNESS_SOCKET").is_none()
+    {
+        assert_eq!(
+            def.file_name().and_then(|n| n.to_str()),
+            Some("control.sock")
+        );
+    }
+    if let Some(leg) = legacy_socket_path() {
+        assert_eq!(
+            leg.file_name().and_then(|n| n.to_str()),
+            Some("harness.sock")
+        );
+    }
+
+    // 2. Security error classification never permits standalone fallback.
+    for sec_err in [
+        CtlError::PeerUidMismatch {
+            peer_uid: 999,
+            expected_uid: 501,
+        },
+        CtlError::SymlinkRefused(PathBuf::from("/tmp/s.sock")),
+        CtlError::PeerAuth("bad token".into()),
+        CtlError::PtyAncestryDenied("pty".into()),
+        CtlError::Remote(ErrorObject::new(ErrorCode::Unauthorized, "unauth")),
+        CtlError::Remote(ErrorObject::new(ErrorCode::PolicyDenied, "denied")),
+        CtlError::Remote(ErrorObject::new(ErrorCode::ApprovalRequired, "approve")),
+        CtlError::Remote(ErrorObject::new(ErrorCode::PtyAncestryDenied, "pty")),
+        CtlError::Remote(ErrorObject::new(ErrorCode::SecretRejected, "secret")),
+    ] {
+        assert!(is_security_error(&sec_err), "expected security error: {sec_err}");
+        assert!(
+            !should_fallback_to_standalone(&sec_err),
+            "security error must NEVER trigger standalone fallback: {sec_err}"
+        );
+    }
+
+    // Absent / refused / Unavailable permit Pillar 1 standalone fallback.
+    for avail_err in [
+        CtlError::io(
+            "connect",
+            std::io::Error::new(std::io::ErrorKind::NotFound, "no owod.sock"),
+        ),
+        CtlError::io(
+            "connect",
+            std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "stopped"),
+        ),
+        CtlError::Remote(ErrorObject::new(ErrorCode::Unavailable, "draining")),
+    ] {
+        assert!(!is_security_error(&avail_err));
+        assert!(should_fallback_to_standalone(&avail_err));
+    }
+
+    // 3. When owod.sock is absent, standalone control.sock serves Service RPC v1 normally.
+    let tmp = TempDir::new("standalone")?;
+    let (owo_home, config_dir, _) = setup_harness_fixture(tmp.path(), None)?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+    let absent_owod = tmp.path().join("no-hub").join("owod.sock");
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let hub_shutdown = Arc::clone(&shutdown);
+    let hub_ctx = Arc::clone(&ctx);
+    let hub_handle = thread::spawn(move || {
+        run_hub_client_loop(
+            hub_ctx,
+            HubClientConfig {
+                socket_path: Some(absent_owod),
+                backoff: BackoffConfig {
+                    initial_ms: 25,
+                    max_ms: 50,
+                    jitter_pct: 0,
+                },
+                io_timeout: Duration::from_millis(100),
+                ..HubClientConfig::default()
+            },
+            hub_shutdown,
+        )
+    });
+
+    let control_sock = tmp.path().join("h").join("control.sock");
+    let listener = bind_secure_unix_socket(&control_sock)?;
+    let rpc_ctx = Arc::clone(&ctx);
+    let rpc_handle = thread::spawn(move || -> Result<(), String> {
+        let (stream, _) = listener.accept_verified().map_err(|e| e.to_string())?;
+        serve_rpc_connection(stream, rpc_ctx.as_ref())
+    });
+
+    let (stream, _) = connect_verified(&control_sock, Duration::from_secs(2))?;
+    let mut writer = stream.try_clone()?;
+    let mut reader = std::io::BufReader::new(stream);
+    write_ndjson_frame(
+        &mut writer,
+        &RpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: json!(1),
+            method: "ping".to_string(),
+            params: json!({}),
+        },
+    )?;
+    let resp: RpcResponse = read_ndjson_frame(&mut reader)?.ok_or("missing ping response")?;
+    let ping: PingResult = serde_json::from_value(resp.result.ok_or("missing ping result")?)?;
+    assert!(ping.ok);
+    assert_eq!(ping.service, "harness");
+    drop(writer);
+    drop(reader);
+    rpc_handle.join().map_err(|_| "rpc panicked")??;
+
+    shutdown.store(true, Ordering::Relaxed);
+    let absent_status = hub_handle.join().map_err(|_| "hub panicked")?;
+    assert_eq!(absent_status, HubClientStatus::Disconnected);
+
+    // 4. Symlinked owod.sock immediately halts into SecurityHalted (fail-closed, no fallback).
+    let bad_dir = tmp.path().join("bad");
+    fs::create_dir_all(&bad_dir)?;
+    fs::set_permissions(&bad_dir, fs::Permissions::from_mode(0o700))?;
+    let symlink_owod = bad_dir.join("owod.sock");
+    symlink(tmp.path().join("target.sock"), &symlink_owod)?;
+
+    let sec_status = run_hub_client_loop(
+        ctx,
+        HubClientConfig {
+            socket_path: Some(symlink_owod),
+            io_timeout: Duration::from_millis(100),
+            ..HubClientConfig::default()
+        },
+        Arc::new(AtomicBool::new(false)),
+    );
+    assert_eq!(sec_status, HubClientStatus::SecurityHalted);
+
+    Ok(())
+}

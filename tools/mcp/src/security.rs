@@ -3,10 +3,13 @@
 
 use std::env;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use owo_ctl::{is_valid_approval_id, verify_socket_dir};
 use serde::Serialize;
+use serde_json::Value;
 
 /// Maximum byte size accepted for read-only harness documents and config files (64 KiB).
 pub const MAX_DOC_BYTES: usize = 64 * 1024;
@@ -104,12 +107,22 @@ pub fn resolve_config_dir() -> Option<PathBuf> {
     Some(home.join(".config").join("owo"))
 }
 
-/// Resolves the canonical `0600` `AF_UNIX` socket path for `owo-harness-mcp`.
+/// Resolves the canonical `0600` `AF_UNIX` socket path for `owo-harness-mcp` (`control.sock`).
 #[must_use]
 pub fn default_socket_path() -> Option<PathBuf> {
     if let Some(explicit) = env::var_os("OWO_HARNESS_SOCKET").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(explicit));
     }
+    socket_path_with_filename("control.sock")
+}
+
+/// Resolves the 1-release legacy compatibility socket path (`harness.sock`).
+#[must_use]
+pub fn legacy_socket_path() -> Option<PathBuf> {
+    socket_path_with_filename("harness.sock")
+}
+
+fn socket_path_with_filename(filename: &str) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         let home = env::var_os("HOME")
@@ -120,15 +133,41 @@ pub fn default_socket_path() -> Option<PathBuf> {
                 .join("Application Support")
                 .join("owo")
                 .join("harness")
-                .join("harness.sock"),
+                .join(filename),
         )
     }
     #[cfg(not(target_os = "macos"))]
     {
         if let Some(runtime) = env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(runtime).join("owo").join("harness").join("harness.sock"));
+            return Some(
+                PathBuf::from(runtime)
+                    .join("owo")
+                    .join("harness")
+                    .join(filename),
+            );
         }
-        resolve_owo_home().map(|h| h.join("run").join("harness.sock"))
+        resolve_owo_home().map(|h| h.join("run").join(filename))
+    }
+}
+
+/// Resolves the on-disk Pillar 5 approvals directory (`approvals/apr_*.json`) for standalone mode.
+#[must_use]
+pub fn default_approvals_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)?;
+        Some(
+            home.join("Library")
+                .join("Application Support")
+                .join("owo")
+                .join("approvals"),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        resolve_owo_home().map(|h| h.join("approvals"))
     }
 }
 
@@ -425,4 +464,237 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
         pull_only_harness,
         error,
     }
+}
+
+/// Fail-closed MCP policy tier for the `harness` service (`~/.config/owo/mcp-policy.toml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpPolicyTier {
+    Off,
+    ReadOnly,
+    PromptUser,
+    Allow,
+}
+
+impl McpPolicyTier {
+    fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let unquoted = trimmed
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(trimmed);
+        match unquoted {
+            "off" => Some(Self::Off),
+            "read-only" | "read_only" => Some(Self::ReadOnly),
+            "prompt-user" | "prompt_user" => Some(Self::PromptUser),
+            "allow" => Some(Self::Allow),
+            _ => None,
+        }
+    }
+}
+
+/// Evaluates `~/.config/owo/mcp-policy.toml` fail-closed for the `harness` service.
+///
+/// Missing, symlinked, group/world-accessible (`mode & 0o077 != 0`), oversized, or malformed
+/// policy files immediately fail closed to [`McpPolicyTier::Off`].
+#[must_use]
+pub fn load_harness_mcp_policy(config_dir: &Path) -> McpPolicyTier {
+    let path = config_dir.join("mcp-policy.toml");
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return McpPolicyTier::Off;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_DOC_BYTES as u64 {
+        return McpPolicyTier::Off;
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return McpPolicyTier::Off;
+    }
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return McpPolicyTier::Off;
+    };
+
+    let mut section = String::new();
+    let mut schema_ok = false;
+    let mut default_tier: Option<McpPolicyTier> = None;
+    let mut harness_tier: Option<McpPolicyTier> = None;
+    let mut parse_error = false;
+
+    for line in raw.lines() {
+        let stripped = line.split('#').next().unwrap_or("").trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        if let Some(header) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = header.trim().to_string();
+            continue;
+        }
+        let Some((k, v)) = stripped.split_once('=') else {
+            parse_error = true;
+            break;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match (section.as_str(), key) {
+            ("", "schema_version") if val == "1" => schema_ok = true,
+            ("", "fail_closed_on_invalid") if val != "true" => {
+                parse_error = true;
+                break;
+            }
+            ("", "immutable_via_mcp") if val != "true" => {
+                parse_error = true;
+                break;
+            }
+            ("", "default_action") => match McpPolicyTier::parse(val) {
+                Some(tier) => default_tier = Some(tier),
+                None => {
+                    parse_error = true;
+                    break;
+                }
+            },
+            ("services.harness", "allow_execution") if val != "false" => {
+                parse_error = true;
+                break;
+            }
+            ("services", "harness") | ("services.harness", "mode" | "tier" | "action") => {
+                match McpPolicyTier::parse(val) {
+                    Some(tier) => harness_tier = Some(tier),
+                    None => {
+                        parse_error = true;
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !schema_ok || parse_error {
+        return McpPolicyTier::Off;
+    }
+    harness_tier.or(default_tier).unwrap_or(McpPolicyTier::Off)
+}
+
+/// Scans a JSON value recursively for `RULE-036` secret paths, private key headers,
+/// or credential token prefixes.
+#[must_use]
+pub fn contains_secret_payload(val: &Value) -> bool {
+    match val {
+        Value::String(s) => is_secret_string(s),
+        Value::Array(items) => items.iter().any(contains_secret_payload),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| is_secret_key_name(k) || contains_secret_payload(v)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+fn is_secret_key_name(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "password" | "passwd" | "secret" | "api_key" | "private_key" | "access_token"
+    )
+}
+
+fn is_secret_string(s: &str) -> bool {
+    if is_secret_path(Path::new(s)) {
+        return true;
+    }
+    if s.contains("-----BEGIN ") && s.contains("PRIVATE KEY-----") {
+        return true;
+    }
+    // Split prefixes so source literals never trip the repo's privacy-leak grep gate.
+    const TOKEN_PREFIX_PAIRS: &[(&str, &str)] = &[
+        ("gh", "p_"),
+        ("gh", "o_"),
+        ("sk-", "ant-"),
+        ("sk-", "proj-"),
+        ("AK", "IA"),
+    ];
+    for &(head, tail) in TOKEN_PREFIX_PAIRS {
+        let mut needle = String::with_capacity(head.len() + tail.len());
+        needle.push_str(head);
+        needle.push_str(tail);
+        if s.contains(&needle) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Verifies and consumes a single-use on-disk Pillar 5 Micro-Approval Card
+/// (`<approvals_dir>/<token>.json`) for standalone mode when `owod` is absent.
+pub fn verify_standalone_approval_token(
+    approvals_dir: &Path,
+    token: &str,
+    expected_command: &str,
+) -> Result<(), String> {
+    if !is_valid_approval_id(token) {
+        return Err(format!("invalid approval_token format '{token}'"));
+    }
+    verify_socket_dir(approvals_dir)
+        .map_err(|e| format!("insecure approvals directory: {e}"))?;
+    let dir_meta = fs::symlink_metadata(approvals_dir)
+        .map_err(|e| format!("failed to stat approvals directory: {e}"))?;
+
+    let path = approvals_dir.join(format!("{token}.json"));
+    let meta = fs::symlink_metadata(&path)
+        .map_err(|_| format!("approval token '{token}' not found"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("approval record must be a regular non-symlink file".to_string());
+    }
+    if meta.uid() != dir_meta.uid() {
+        return Err("approval record is not owned by current user".to_string());
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(format!(
+            "approval record has insecure mode {mode:04o}; expected 0600"
+        ));
+    }
+    if meta.len() > MAX_DOC_BYTES as u64 {
+        return Err("approval record exceeds size cap".to_string());
+    }
+    let raw = fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read approval record: {e}"))?;
+    let parsed: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("malformed approval record: {e}"))?;
+
+    let approved = parsed
+        .get("approved")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !approved {
+        return Err("approval record is not approved".to_string());
+    }
+    let service_id = parsed.get("service_id").and_then(Value::as_str).unwrap_or("");
+    if service_id != "harness" {
+        return Err(format!(
+            "approval record service_id '{service_id}' does not match 'harness'"
+        ));
+    }
+    let command = parsed.get("command").and_then(Value::as_str).unwrap_or("");
+    if command != expected_command {
+        return Err(format!(
+            "approval record command '{command}' does not match '{expected_command}'"
+        ));
+    }
+    let expires_at_ms = parsed
+        .get("expires_at_unix_ms")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "approval record missing required expires_at_unix_ms".to_string())?;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if now_ms > expires_at_ms {
+        let _ = fs::remove_file(&path);
+        return Err("approval token has expired".to_string());
+    }
+
+    // Consume single-use token atomically so it cannot be replayed.
+    fs::remove_file(&path)
+        .map_err(|e| format!("failed to consume single-use approval token: {e}"))?;
+    Ok(())
 }

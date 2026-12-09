@@ -1,18 +1,18 @@
-//! `0600` `AF_UNIX` Service RPC v1 transport, bounded NDJSON framing, and peer authentication
-//! (`getpeereid()` + `LOCAL_PEERPID` + `LOCAL_PEERTOKEN` on macOS; `SO_PEERCRED` on Linux).
+//! `0600` `AF_UNIX` Service RPC v1 framing and thin transport/peer-auth wrappers
+//! backed by the shared `.owo-spec/crates/owo-ctl` crate (`getpeereid` + `LOCAL_PEERPID`
+//! + `LOCAL_PEERTOKEN` on macOS; `SO_PEERCRED` on Linux).
 
-use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use owo_ctl::{CtlUnixListener, VerifiedPeer};
 
 /// OwO Service RPC protocol version (matches `owo-ipc::SERVICE_RPC_VERSION`).
 pub const SERVICE_RPC_VERSION: u32 = 1;
@@ -22,10 +22,6 @@ pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
 /// Default read/write timeout applied to accepted Service RPC v1 server connections.
 const SERVER_IO_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Serializes temporary `umask(0o077)` around `UnixListener::bind` so concurrent binds
-/// cannot race on the process-wide umask (preserving owner `+x` for concurrent `mkdir`).
-static UMASK_LOCK: Mutex<()> = Mutex::new(());
 
 /// Error category returned while reading a bounded NDJSON frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,15 +40,8 @@ impl std::fmt::Display for FrameReadError {
     }
 }
 
-/// Verified peer credentials extracted from a connected `AF_UNIX` stream socket.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeerCredentials {
-    pub uid: u32,
-    pub gid: u32,
-    pub pid: Option<i32>,
-    /// macOS `audit_token_t` (`[u32; 8]`, 32 bytes) from `LOCAL_PEERTOKEN`.
-    pub audit_token: Option<[u32; 8]>,
-}
+/// Verified peer credentials extracted from a connected `AF_UNIX` stream socket via `owo-ctl`.
+pub type PeerCredentials = VerifiedPeer;
 
 /// JSON-RPC 2.0 request envelope used over `AF_UNIX` Service RPC v1 sockets.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -261,218 +250,19 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, value: &T) -> Result<
     Ok(())
 }
 
-/// Verifies peer credentials on a connected `AF_UNIX` stream socket (fail-closed).
-#[cfg(target_os = "macos")]
+/// Verifies peer credentials on a connected `AF_UNIX` stream socket via `owo-ctl` (fail-closed).
 pub fn verify_peer(fd: RawFd) -> Result<PeerCredentials, String> {
-    // macOS <sys/un.h> SOL_LOCAL socket option constants.
-    const LOCAL_PEERPID: libc::c_int = 0x002;
-    const LOCAL_PEERTOKEN: libc::c_int = 0x006;
-
-    let mut peer_uid: libc::uid_t = 0;
-    let mut peer_gid: libc::gid_t = 0;
-
-    // SAFETY: `peer_uid` and `peer_gid` are valid stack pointers; `fd` is a connected socket fd.
-    let rc = unsafe { libc::getpeereid(fd, &mut peer_uid, &mut peer_gid) };
-    if rc != 0 {
-        return Err(format!(
-            "getpeereid() failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-
-    // SAFETY: `geteuid()` is infallible and thread-safe.
-    let expected_uid = unsafe { libc::geteuid() };
-    if peer_uid != expected_uid {
-        return Err("peer UID mismatch".to_string());
-    }
-
-    let mut pid_val: libc::pid_t = 0;
-    let mut pid_len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-    // SAFETY: `pid_val` and `pid_len` are valid stack pointers matching `sizeof(pid_t)`.
-    let pid_rc = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_LOCAL,
-            LOCAL_PEERPID,
-            (&mut pid_val as *mut libc::pid_t).cast::<libc::c_void>(),
-            &mut pid_len,
-        )
-    };
-    let pid = if pid_rc == 0
-        && pid_len as usize == std::mem::size_of::<libc::pid_t>()
-        && pid_val > 0
-    {
-        Some(pid_val)
-    } else {
-        None
-    };
-
-    let mut token_val: [u32; 8] = [0u32; 8];
-    let mut token_len = std::mem::size_of::<[u32; 8]>() as libc::socklen_t;
-    // SAFETY: `token_val` matches Darwin `audit_token_t` (`unsigned int val[8]`, 32 bytes).
-    let token_rc = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_LOCAL,
-            LOCAL_PEERTOKEN,
-            token_val.as_mut_ptr().cast::<libc::c_void>(),
-            &mut token_len,
-        )
-    };
-    let audit_token =
-        if token_rc == 0 && token_len as usize == std::mem::size_of::<[u32; 8]>() {
-            Some(token_val)
-        } else {
-            None
-        };
-
-    Ok(PeerCredentials {
-        uid: peer_uid,
-        gid: peer_gid,
-        pid,
-        audit_token,
-    })
+    owo_ctl::verify_peer(fd).map_err(|e| e.to_string())
 }
 
-/// Verifies peer credentials on a connected Linux `AF_UNIX` stream socket using `SO_PEERCRED`.
-#[cfg(target_os = "linux")]
-pub fn verify_peer(fd: RawFd) -> Result<PeerCredentials, String> {
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut cred_len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-
-    // SAFETY: `cred` and `cred_len` are valid stack pointers matching `sizeof(libc::ucred)`.
-    let rc = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut cred as *mut libc::ucred).cast::<libc::c_void>(),
-            &mut cred_len,
-        )
-    };
-    if rc != 0 || cred_len as usize != std::mem::size_of::<libc::ucred>() {
-        return Err(format!(
-            "SO_PEERCRED failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-
-    // SAFETY: `geteuid()` is infallible and thread-safe.
-    let expected_uid = unsafe { libc::geteuid() };
-    if cred.uid != expected_uid {
-        return Err("peer UID mismatch".to_string());
-    }
-
-    Ok(PeerCredentials {
-        uid: cred.uid,
-        gid: cred.gid,
-        pid: if cred.pid > 0 { Some(cred.pid) } else { None },
-        audit_token: None,
-    })
-}
-
-/// Fail-closed fallback on unsupported Unix targets.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub fn verify_peer(_fd: RawFd) -> Result<PeerCredentials, String> {
-    Err("peer credential verification is unsupported on this platform".to_string())
-}
-
-/// Ensures `dir` exists as a non-symlink directory owned by `geteuid()` with mode `0700`.
-pub fn ensure_secure_socket_dir(dir: &Path) -> Result<(), String> {
-    if let Ok(meta) = fs::symlink_metadata(dir) {
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(format!(
-                "socket directory {} must be a real directory, not a symlink",
-                dir.display()
-            ));
-        }
-        // SAFETY: `geteuid()` is infallible and thread-safe.
-        let expected_uid = unsafe { libc::geteuid() };
-        if meta.uid() != expected_uid {
-            return Err(format!(
-                "socket directory {} is not owned by current user",
-                dir.display()
-            ));
-        }
-    } else {
-        fs::create_dir_all(dir)
-            .map_err(|e| format!("failed to create socket dir {}: {e}", dir.display()))?;
-    }
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-        .map_err(|e| format!("failed to chmod 0700 {}: {e}", dir.display()))?;
-    Ok(())
-}
-
-/// Binds a `0600` `AF_UNIX` listener at `socket_path` inside a `0700` non-symlink directory.
-/// Sets `umask(0o077)` around `bind` so the socket is never momentarily group/world-accessible
-/// without stripping owner execute bits from concurrent `mkdir` calls.
-pub fn bind_secure_unix_socket(socket_path: &Path) -> Result<UnixListener, String> {
-    let parent = socket_path
-        .parent()
-        .ok_or_else(|| "socket path must have a parent directory".to_string())?;
-    ensure_secure_socket_dir(parent)?;
-
-    if let Ok(meta) = fs::symlink_metadata(socket_path) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
-            return Err(format!(
-                "refusing to unlink non-socket path {}",
-                socket_path.display()
-            ));
-        }
-        fs::remove_file(socket_path)
-            .map_err(|e| format!("failed to remove stale socket {}: {e}", socket_path.display()))?;
-    }
-
-    let listener = {
-        let _guard = UMASK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: `umask` is a POSIX process call serialized by `UMASK_LOCK` and restored immediately.
-        let prev = unsafe { libc::umask(0o077) };
-        let res = UnixListener::bind(socket_path);
-        // SAFETY: Restores the exact previous umask value.
-        unsafe {
-            libc::umask(prev);
-        }
-        res.map_err(|e| format!("failed to bind unix socket {}: {e}", socket_path.display()))?
-    };
-
-    fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600)).map_err(|e| {
-        let _ = fs::remove_file(socket_path);
-        format!("failed to chmod 0600 {}: {e}", socket_path.display())
-    })?;
-    verify_socket_file(socket_path)?;
-    Ok(listener)
+/// Binds a hardened `0600` `AF_UNIX` listener at `socket_path` via `owo-ctl::CtlUnixListener`.
+pub fn bind_secure_unix_socket(socket_path: &Path) -> Result<CtlUnixListener, String> {
+    CtlUnixListener::bind(socket_path).map_err(|e| e.to_string())
 }
 
 /// Verifies that `socket_path` is a non-symlink `AF_UNIX` socket owned by `geteuid()` with mode `0600`.
 pub fn verify_socket_file(socket_path: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(socket_path)
-        .map_err(|e| format!("socket {} not accessible: {e}", socket_path.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
-        return Err(format!(
-            "{} is not a non-symlink Unix socket",
-            socket_path.display()
-        ));
-    }
-    // SAFETY: `geteuid()` is infallible and thread-safe.
-    let expected_uid = unsafe { libc::geteuid() };
-    if meta.uid() != expected_uid {
-        return Err(format!(
-            "socket {} is not owned by current user",
-            socket_path.display()
-        ));
-    }
-    let mode = meta.permissions().mode() & 0o777;
-    if mode != 0o600 {
-        return Err(format!(
-            "socket {} has mode {mode:04o}; expected 0600",
-            socket_path.display()
-        ));
-    }
-    Ok(())
+    owo_ctl::verify_socket_file(socket_path).map_err(|e| e.to_string())
 }
 
 /// Connects to a verified `0600` `AF_UNIX` socket and verifies the server's peer credentials.
@@ -480,17 +270,7 @@ pub fn connect_verified(
     socket_path: &Path,
     timeout: Duration,
 ) -> Result<(UnixStream, PeerCredentials), String> {
-    verify_socket_file(socket_path)?;
-    let stream = UnixStream::connect(socket_path)
-        .map_err(|e| format!("failed to connect to {}: {e}", socket_path.display()))?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .map_err(|e| format!("failed to set read timeout: {e}"))?;
-    stream
-        .set_write_timeout(Some(timeout))
-        .map_err(|e| format!("failed to set write timeout: {e}"))?;
-    let peer = verify_peer(stream.as_raw_fd())?;
-    Ok((stream, peer))
+    owo_ctl::connect_verified(socket_path, timeout).map_err(|e| e.to_string())
 }
 
 /// Server-side handler trait for Service RPC v1.
@@ -511,6 +291,16 @@ pub fn serve_rpc_connection<H: ServiceHandler>(
     handler: &H,
 ) -> Result<(), String> {
     let peer = verify_peer(stream.as_raw_fd())?;
+    serve_verified_rpc_connection(stream, peer, handler)
+}
+
+/// Serves bounded Service RPC v1 frames on an already peer-verified `UnixStream`.
+pub fn serve_verified_rpc_connection<H: ServiceHandler>(
+    stream: UnixStream,
+    peer: PeerCredentials,
+    handler: &H,
+) -> Result<(), String> {
+    owo_ctl::set_nosigpipe(stream.as_raw_fd()).map_err(|e| e.to_string())?;
     stream
         .set_read_timeout(Some(SERVER_IO_TIMEOUT))
         .map_err(|e| format!("failed to set server read timeout: {e}"))?;
