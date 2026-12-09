@@ -1,7 +1,7 @@
 {
   "name": "owo-harness",
   "displayName": "OwO Harness",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "logo": "assets/logo.svg",
   "description": "Base coding-agent harness from The OwO Line: shared rules, engineering and voice guides, skills, lifecycle hooks, and tools.",
   "author": {
