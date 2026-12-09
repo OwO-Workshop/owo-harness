@@ -230,23 +230,13 @@ struct ProcTaskInfoRaw {
 /// Native Mach VM memory breakdown from `host_statistics64`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MachVmStats {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) page_size: u64,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) active_bytes: u64,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) wired_bytes: u64,
     pub(crate) compressed_bytes: u64,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) free_bytes: u64,
 }
 
 /// Native Mach process task info from `proc_pidinfo(PROC_PIDTASKINFO)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MachProcTaskInfo {
     pub(crate) resident_bytes: u64,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) thread_count: i32,
 }
 
 /// RAII guard holding an unprivileged IOKit `PreventUserIdleSystemSleep` assertion.
@@ -379,11 +369,7 @@ pub(crate) fn mach_vm_stats() -> Option<MachVmStats> {
         return None;
     }
     Some(MachVmStats {
-        page_size: ps,
-        active_bytes: u64::from(stats.active_count).saturating_mul(ps),
-        wired_bytes: u64::from(stats.wire_count).saturating_mul(ps),
         compressed_bytes: u64::from(stats.compressor_page_count).saturating_mul(ps),
-        free_bytes: u64::from(stats.free_count).saturating_mul(ps),
     })
 }
 
@@ -408,7 +394,6 @@ pub(crate) fn mach_proc_task_info(pid: u32) -> Option<MachProcTaskInfo> {
     }
     Some(MachProcTaskInfo {
         resident_bytes: info.pti_resident_size,
-        thread_count: info.pti_threadnum,
     })
 }
 
@@ -1024,16 +1009,11 @@ mod tests {
     fn mach_vm_and_proc_task_info_return_nonzero_metrics() {
         let vm = mach_vm_stats();
         assert!(vm.is_some());
-        if let Some(stats) = vm {
-            assert!(stats.page_size >= 4096);
-            assert!(stats.active_bytes + stats.wired_bytes + stats.free_bytes > 0);
-        }
 
         let self_info = mach_proc_task_info(std::process::id());
         assert!(self_info.is_some());
         if let Some(info) = self_info {
             assert!(info.resident_bytes > 0);
-            assert!(info.thread_count >= 1);
         }
     }
 

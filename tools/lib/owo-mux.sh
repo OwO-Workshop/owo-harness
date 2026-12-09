@@ -51,8 +51,8 @@ owo_mux_bin() {
     return 1
 }
 
-# Prints the active OwO Mux Unix control socket path: OWO_MUX_SOCKET override, canonical
-# ~/Library/Application Support/owo/mux/control.sock, or 1-release compat owo-mux/control.sock (Wave 4b removal).
+# Prints the active OwO Mux Unix control socket path: OWO_MUX_SOCKET override or canonical
+# ~/Library/Application Support/owo/mux/control.sock.
 # Returns 1 when neither OWO_MUX_SOCKET nor HOME is set.
 owo_mux_socket_path() {
     if [ -n "${OWO_MUX_SOCKET:-}" ]; then
@@ -70,15 +70,7 @@ owo_mux_socket_path() {
     if [ "$home_dir" != "/" ]; then
         prefix="$home_dir"
     fi
-    local canonical="$prefix/Library/Application Support/owo/mux/control.sock"
-    local legacy="$prefix/Library/Application Support/owo-mux/control.sock"
-    if [ -e "$canonical" ] || [ -L "$canonical" ]; then
-        printf '%s' "$canonical"
-    elif [ -e "$legacy" ] || [ -L "$legacy" ]; then
-        printf '%s' "$legacy"
-    else
-        printf '%s' "$canonical"
-    fi
+    printf '%s' "$prefix/Library/Application Support/owo/mux/control.sock"
 }
 
 # True when a socket path is absolute, has no trailing slash, control character, `.` or `..` segment.

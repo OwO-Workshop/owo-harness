@@ -131,12 +131,6 @@ pub fn default_socket_path() -> Option<PathBuf> {
     socket_path_with_filename("control.sock")
 }
 
-/// Resolves the 1-release legacy compatibility socket path (`harness.sock`).
-#[must_use]
-pub fn legacy_socket_path() -> Option<PathBuf> {
-    socket_path_with_filename("harness.sock")
-}
-
 fn socket_path_with_filename(filename: &str) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {

@@ -113,7 +113,7 @@ prints:
 | File | What |
 |---|---|
 | `src/guard.rs` | the critical path, pure functions only: id and event JSON validation |
-| `src/store.rs` | the state folder: the locked event log, answer and inbox files, legacy `server.json` read/cleanup |
+| `src/store.rs` | the state folder: the locked event log, answer and inbox files |
 | `src/main.rs` | the commands (`serve` delegation to `owo ui harness`, `say`, `ask`, `inbox`, `status`, `stop`) |
 | `tests/guard_isolation.rs` | fails if `guard.rs` imports external items or names I/O, the clock or logging |
-| `tests/server.rs` | end to end CLI tests verifying standalone HTTP server retirement, `owo ui` delegation, and state commands |
+| `tests/cli.rs` | end to end CLI tests verifying standalone HTTP server retirement, `owo ui` delegation, and state commands |

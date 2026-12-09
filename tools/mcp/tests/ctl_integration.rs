@@ -33,7 +33,7 @@ use owo_harness_mcp::ipc::{
     read_frame as read_ndjson_frame, serve_rpc_connection, write_frame as write_ndjson_frame,
 };
 use owo_harness_mcp::security::{
-    McpPolicyTier, default_socket_path, legacy_socket_path, load_harness_mcp_policy,
+    McpPolicyTier, default_socket_path, load_harness_mcp_policy,
 };
 use owo_harness_mcp::state::STATE_KEY_SUMMARY;
 use owo_harness_mcp::tools::{HarnessContext, resolve_monitor_bin_with, resolve_sync_bin_with};
@@ -731,19 +731,13 @@ fn outbound_owod_sock_handshake_register_and_inbound_handlers_round_trip()
 #[test]
 fn standalone_control_sock_works_without_owod_and_security_errors_halt_without_fallback()
 -> Result<(), Box<dyn Error>> {
-    // 1. Canonical default socket path uses `control.sock`; legacy compat path uses `harness.sock`.
+    // 1. Canonical default socket path uses `control.sock`.
     if let Some(def) = default_socket_path()
         && std::env::var_os("OWO_HARNESS_SOCKET").is_none()
     {
         assert_eq!(
             def.file_name().and_then(|n| n.to_str()),
             Some("control.sock")
-        );
-    }
-    if let Some(leg) = legacy_socket_path() {
-        assert_eq!(
-            leg.file_name().and_then(|n| n.to_str()),
-            Some("harness.sock")
         );
     }
 

@@ -231,7 +231,7 @@ PY
 
 mux_home="$scratch_folder/mux-home"
 mux_artifact_folder="$mux_home/.owo/artifacts"
-mux_default_sock="$mux_home/Library/Application Support/owo-mux/control.sock"
+mux_default_sock="$mux_home/Library/Application Support/owo/mux/control.sock"
 make_unix_socket "$mux_default_sock"
 
 mux_custom_dir="$scratch_folder/mux-custom-sock"
