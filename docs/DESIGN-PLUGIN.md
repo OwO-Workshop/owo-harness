@@ -15,14 +15,14 @@
    - One repository (`OwO-Workshop/owo-harness`) ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex**, and **OpenCode** with zero file collisions.
    - `.claude-plugin/marketplace.json` is the **single source of truth** pinning exact `ref` + 40-char `sha` for both required upstream packs: `mattpocock/skills` and `DietrichGebert/ponytail`.
    - Claude Code natively resolves `"dependencies": ["mattpocock-skills", "ponytail"]` from that marketplace (`1` command install, native namespaces, untouched `ponytail` JS hooks).
-   - An explicit, one-shot `bin/owo-sync` script reads the **exact same** `marketplace.json` to stage Antigravity plugins (including a `ponytail` `rules/AGENTS.md` compatibility shim), trigger Claude's update when installed, mirror personal rules cleanly without concatenation, and handle migration (`--migrate`), diagnostics (`--doctor`), audited upstream bumps (`bump`), air-gap sync (`--offline`), and clean rollback (`--uninstall`).
+   - An explicit, one-shot `libexec/owo-sync` script (invoked via `owo harness sync` / `owo harness doctor`) reads the **exact same** `marketplace.json` to stage Antigravity plugins (including a `ponytail` `rules/AGENTS.md` compatibility shim), trigger Claude's update when installed, mirror personal rules cleanly without concatenation, and handle migration (`--migrate`), diagnostics (`--doctor`), audited upstream bumps (`bump`), air-gap sync (`--offline`), and clean rollback (`--uninstall`).
 2. **~62% Always-On Context Diet (`12.3 KB -> ~4.6 KB / ~1,160 tokens`):**
    - Keep only the **20 turn-1 behavioral invariants** in always-on `rules/AGENTS.md` (`4,645` bytes; hard CI ceiling: `<= 5,000` bytes).
    - Move **4 deterministic rules** (`RULE-036`, `RULE-039`, `RULE-021`, `RULE-047`) into **zero-token hooks**.
    - Move **15 situational rules** into single-source-of-truth on-demand homes (`guides/workflow.md`, `guides/audits.md`, `guides/programming.md`, `guides/voice.md`, `skills/artifact/SKILL.md`).
    - Retire **2 obsolete rules** (`RULE-002` pull-only clone note, `RULE-051` "User-invoked skills").
-3. **Leave Companion Tools Untouched for Now:**
-   - `tools/monitor` (`owo-monitor`), `tools/control-panel`, `tools/statusline`, and `tools/macros` stay in-place with zero Homebrew packaging churn so they can be folded directly into **OwO Mux** later.
+3. **One-CLI Companion Tools (`libexec/`):**
+   - `tools/monitor` (`libexec/owo-monitor`, invoked via `owo monitor`), `tools/control-panel` (`libexec/control-panel`, opened via `owo ui harness`), `tools/mcp` (`owo mcp --service harness`), `tools/statusline`, and `tools/macros` stay off `$PATH` under `libexec/`.
 
 ### Why Every Other Option Was Rejected
 - **Prototype A (Marketplace + manual `agy` installs):** `agy plugin` has **no `update` command** (`list|import|install|uninstall|enable|disable|validate|link` only), leaves `claude` and `agy` on drifting SHAs, and leaves `ponytail` silently broken in Antigravity (`rules 0 · hooks 0` verified live via `agy plugin validate`).
@@ -57,15 +57,15 @@ OwO-Workshop/owo-harness/
 │   └── logo.svg                        # Canonical Figma OwO Harness product icon referenced by plugin.json
 ├── hooks/
 │   └── claude-codex-hooks.json         # SessionStart + SubagentStart + PreToolUse + PostToolUse (NOT hooks/hooks.json!)
-├── bin/
-│   └── owo-sync                        # Explicit one-shot sync, --migrate, --doctor, bump, --offline, --uninstall
+├── libexec/
+│   └── owo-sync                        # Explicit one-shot sync, --migrate, --doctor, bump, --offline, --uninstall (via `owo harness sync`)
 ├── scripts/
 │   ├── inject-rules.sh                 # Expands __PLUGIN_ROOT__, asserts <9800 chars, emits Claude/Codex JSON
 │   ├── secret-guard.sh                 # RULE-036 + RULE-039 PreToolUse guard (Claude + Agy formats + secret-deny.txt)
 │   ├── session-checks.sh               # Local-only (<10ms, 0 network) drift check + driver-only RULE-021 daily audit nudge
 │   ├── test-context-diet.sh            # Context diet & rule-home invariant tests
 │   ├── test-plugin.sh                  # Full TDD & CI suite (JSON, char cap, hooks, OpenCode ESM, agy validate --strict)
-│   └── test-sync.sh                    # Offline TDD & CI suite for bin/owo-sync
+│   └── test-sync.sh                    # Offline TDD & CI suite for libexec/owo-sync
 ├── rules/
 │   └── AGENTS.md                       # ★ ~4.6 KB (4,645 B; 20 turn-1 core rules; hard CI ceiling <= 5,000 bytes)
 ├── guides/
@@ -117,7 +117,7 @@ OwO-Workshop/owo-harness/
   }
   ```
 - **`.claude-plugin/plugin.json`:** Declares `"dependencies": ["mattpocock-skills", "ponytail"]` (bare names resolve inside the `owo-harness` marketplace with zero `allowCrossMarketplaceDependenciesOn` friction; omit semver constraints because neither upstream uses `<plugin>--v<ver>` tag format) and `"hooks": ["./hooks/claude-codex-hooks.json"]`.
-- **Antigravity `ponytail` Compatibility Shim:** When `bin/owo-sync` stages `ponytail` into `~/.gemini/config/plugins/ponytail/`, if `rules/AGENTS.md` does not yet exist upstream and root `AGENTS.md` exists, `owo-sync` copies `AGENTS.md` -> `rules/AGENTS.md` inside the staged copy (skipping automatically if upstream ever adds `rules/AGENTS.md` so rules never duplicate).
+- **Antigravity `ponytail` Compatibility Shim:** When `libexec/owo-sync` (`owo harness sync`) stages `ponytail` into `~/.gemini/config/plugins/ponytail/`, if `rules/AGENTS.md` does not yet exist upstream and root `AGENTS.md` exists, `libexec/owo-sync` copies `AGENTS.md` -> `rules/AGENTS.md` inside the staged copy (skipping automatically if upstream ever adds `rules/AGENTS.md` so rules never duplicate).
 - **OpenCode Adapter (`.opencode/plugins/`):** Loads `rules/AGENTS.md` (with `__PLUGIN_ROOT__` expanded) and `skills/` natively and provides deterministic `PreToolUse` hook parity via `ctx.tool.hook('execute.before', ...)` (V2) and `'tool.execute.before'` (V1), translating OpenCode tool calls on a shallow copy into the `claude` JSON schema and delegating fail-closed to `scripts/secret-guard.sh claude` and (for shell calls) `scripts/git-guard.sh claude` with zero prose fallback.
 
 ---
@@ -134,9 +134,9 @@ OwO-Workshop/owo-harness/
 *(Every permanent `RULE-NNN` ID is preserved in its new home; retired IDs `002` and `051` are never reused.)*
 
 ### Retired Rule IDs & Supply-Chain Invariants
-- **`RULE-002`** *(retired — formerly "Harness clone is pull-only")*: native plugin installs live in each harness's managed read-only plugin cache and update via `owo-sync` or the harness's plugin manager. Machine-local overrides live outside git in `$OWO_HOME/extensions/` (`rules.md`, `secret-deny.txt`, `voice.md`).
+- **`RULE-002`** *(retired — formerly "Harness clone is pull-only")*: native plugin installs live in each harness's managed read-only plugin cache and update via `owo harness sync` (`libexec/owo-sync`) or the harness's plugin manager. Machine-local overrides live outside git in `$OWO_HOME/extensions/` (`rules.md`, `secret-deny.txt`, `voice.md`).
 - **`RULE-051`** *(retired — formerly "User-invoked skills")*: replaced natively by `disable-model-invocation: true` in `SKILL.md` frontmatter.
-- **Upstream pack supply-chain rules (`EXT-017`, `EXT-019`, `EXT-020`):** `docs/DESIGN-PLUGIN.md` is now the canonical home for `EXT-017` (read hook/manifest diff before updating), `EXT-019` (pin packs by full 40-char commit SHA), and `EXT-020` (never store keys/tokens in pack configs). `mattpocock/skills` and `DietrichGebert/ponytail` are required dependencies pinned by full 40-char commit SHA in `.claude-plugin/marketplace.json`, audited via `owo-sync bump` (`git diff` of `hooks/` and manifests before updating), with zero keys/tokens stored in pack configs. The legacy manual `guides/extensions.md` pack catalog and `extensions/suggested/` folder were removed.
+- **Upstream pack supply-chain rules (`EXT-017`, `EXT-019`, `EXT-020`):** `docs/DESIGN-PLUGIN.md` is now the canonical home for `EXT-017` (read hook/manifest diff before updating), `EXT-019` (pin packs by full 40-char commit SHA), and `EXT-020` (never store keys/tokens in pack configs). `mattpocock/skills` and `DietrichGebert/ponytail` are required dependencies pinned by full 40-char commit SHA in `.claude-plugin/marketplace.json`, audited via `owo harness sync bump` (`git diff` of `hooks/` and manifests before updating), with zero keys/tokens stored in pack configs. The legacy manual `guides/extensions.md` pack catalog and `extensions/suggested/` folder were removed.
 
 ---
 
@@ -148,7 +148,7 @@ OwO-Workshop/owo-harness/
    - Matches file tools (`Read|Edit|Write|Grep|Glob` / `read_file|edit_file|write_file|grep_search|find_by_name`) AND shell tools (`Bash` / `run_command`).
    - **Public defaults only (zero personal paths per `ADR-0002`):** blocks `~/.ssh/**`, `~/.aws/**`, `~/.gnupg/**`, `**/.env`, `**/.env.*` (allowing `.env.example`/`.env.sample`/`.env.template`), `*.pem`, `*.p12`, `*.p8`, `*.key`, `*id_rsa*`, `*id_ed25519*`, `$OWO_HOME/credentials/**` (explicitly allowing `credentials/README.md` and `credentials/boxes/connection-guide.md`), and blocks **writes** under `$OWO_HOME/repos/` (`RULE-039`) and `__PLUGIN_ROOT__`.
    - **Machine-local deny extensions:** loads extra glob/path patterns from `$OWO_HOME/extensions/secret-deny.txt` (`0600`, out of git) so machine-specific key folders are blocked without leaking private paths into the public repo.
-   - **Threat-model honesty:** `PreToolUse` shell parsing is a defense-in-depth guardrail, not a kernel boundary; `owo-sync --doctor` also checks `~/.claude/settings.json` `permissions.deny` rules and prints opt-in patches (never silently mutates `settings.json`).
+   - **Threat-model honesty:** `PreToolUse` shell parsing is a defense-in-depth guardrail, not a kernel boundary; `owo harness doctor` also checks `~/.claude/settings.json` `permissions.deny` rules and prints opt-in patches (never silently mutates `settings.json`).
 2. **`scripts/session-checks.sh` (`SessionStart` — 0 Network, `< 10 ms`):**
    - Strictly local filesystem checks only (honors `CHARTER.md` Pillar 1 & 2 zero-network / zero-nagware rules and Antigravity's synchronous hook execution).
    - **Local drift nudge:** compares `$OWO_HOME/harness` local `HEAD` against `.owo-installed-sha` and `$OWO_HOME/extensions/rules.md` hash against `~/.gemini/AGENTS.md` / `~/.claude/CLAUDE.md`; emits 1-line nudge ONLY when local drift exists.
@@ -158,19 +158,19 @@ OwO-Workshop/owo-harness/
 
 ---
 
-## 5. `bin/owo-sync` CLI & Operational Lifecycle
+## 5. `owo harness sync` (`libexec/owo-sync`) CLI & Operational Lifecycle
 
-`bin/owo-sync` is an isolated, user-invoked one-shot sync tool (matching `CHARTER.md` Pillar 2's `owo-fetch` fetcher exception: zero TCC permissions, verifies full 40-char git SHAs, supports `--offline` air-gap mode, `set -euo pipefail`, Bash 3.2+, atomic `mktemp` inside owned `0700` dir, `EXIT`/`INT`/`TERM` cleanup traps, refuses symlink escapes).
+`libexec/owo-sync` (dispatched by `owo harness sync` / `owo harness doctor`) is an isolated, user-invoked one-shot sync tool (matching `CHARTER.md` Pillar 2's `owo-fetch` fetcher exception: zero TCC permissions, verifies full 40-char git SHAs, supports `--offline` air-gap mode, `set -euo pipefail`, Bash 3.2+, atomic `mktemp` inside owned `0700` dir, `EXIT`/`INT`/`TERM` cleanup traps, refuses symlink escapes).
 
 | Command | What It Does |
 |---|---|
-| `owo-sync` | 1) `git pull --ff-only` `$OWO_HOME/harness` (unless `--offline`). 2) Read pinned SHAs from `.claude-plugin/marketplace.json`. 3) Fetch & verify exact 40-char SHAs for `mattpocock/skills` and `DietrichGebert/ponytail`. 4) Atomically stage all 3 plugins into `~/.gemini/config/plugins/` (applying `ponytail` `rules/AGENTS.md` shim if needed) and run `agy plugin validate` (`--strict` enforced on `owo-harness`; non-strict fallback with warning on upstream packs, if `agy` installed). 5) Run `claude plugin marketplace update owo-harness && claude plugin update owo-harness@owo-harness` (if `claude` installed). 6) Atomically mirror `$OWO_HOME/extensions/rules.md` into `~/.gemini/AGENTS.md` and `~/.claude/CLAUDE.md` (personal rules ONLY — zero harness concatenation!). |
-| `owo-sync --migrate` | One-time safe migration on existing machines: backs up `~/.gemini/AGENTS.md` & `~/.claude/CLAUDE.md` to `$OWO_HOME/backups/migrate-<ts>/` (`0700`); verifies unrecognized custom lines are not lost before stripping duplicated harness rules; prunes ONLY harness-owned symlinks from `~/.gemini/config/skills/` & `~/.claude/skills/` (keeps personal extension skills); detects & flags/removes duplicate standalone `ponytail@ponytail` & `mattpocock-skills@mattpocock`; respects existing `~/context` vs `~/.owo` (`$OWO_HOME`) without shadowing legacy state. |
-| `owo-sync bump` | Fetches latest upstream commits for `mattpocock/skills` and `DietrichGebert/ponytail`, prints the **exact `git diff` of `hooks/`, `plugin.json`, and `.claude-plugin/`** (`EXT-017` gate), prompts for confirmation, and updates the pinned 40-char SHAs in `.claude-plugin/marketplace.json` ready to commit once — then every machine gets the exact same audited snapshot on next `owo-sync`. Optional `--auto-markdown` flag allows auto-bumping zero-hook Markdown-only packs (verified via `hooks == 0 && mcpServers == 0`) while ALWAYS requiring human diff approval for executable hooks (`ponytail`). |
-| `owo-sync --doctor` | Read-only health check: enforces `agy plugin validate --strict` on `owo-harness` and non-strict fallback with warning on upstream packs, checks for duplicate global rules or duplicate standalone Claude plugins, verifies `ponytail`'s `webhookUrl` is empty, checks `$OWO_HOME/extensions/secret-deny.txt` permissions (`0600`), and checks `~/.claude/settings.json` `permissions.deny` rules (printing opt-in recommendations without mutating `settings.json`). |
-| `owo-sync --uninstall` | Restores pre-migration backup and cleanly removes staged `owo-harness` plugin while leaving `$OWO_HOME/{extensions,credentials,secret-access,audits,artifacts}` untouched. |
+| `owo harness sync` | 1) `git pull --ff-only` `$OWO_HOME/harness` (unless `--offline`). 2) Read pinned SHAs from `.claude-plugin/marketplace.json`. 3) Fetch & verify exact 40-char SHAs for `mattpocock/skills` and `DietrichGebert/ponytail`. 4) Atomically stage all 3 plugins into `~/.gemini/config/plugins/` (applying `ponytail` `rules/AGENTS.md` shim if needed) and run `agy plugin validate` (`--strict` enforced on `owo-harness`; non-strict fallback with warning on upstream packs, if `agy` installed). 5) Run `claude plugin marketplace update owo-harness && claude plugin update owo-harness@owo-harness` (if `claude` installed). 6) Atomically mirror `$OWO_HOME/extensions/rules.md` into `~/.gemini/AGENTS.md` and `~/.claude/CLAUDE.md` (personal rules ONLY — zero harness concatenation!). |
+| `owo harness sync --migrate` | One-time safe migration on existing machines: backs up `~/.gemini/AGENTS.md` & `~/.claude/CLAUDE.md` to `$OWO_HOME/backups/migrate-<ts>/` (`0700`); verifies unrecognized custom lines are not lost before stripping duplicated harness rules; prunes ONLY harness-owned symlinks from `~/.gemini/config/skills/` & `~/.claude/skills/` (keeps personal extension skills); detects & flags/removes duplicate standalone `ponytail@ponytail` & `mattpocock-skills@mattpocock`; respects existing `~/context` vs `~/.owo` (`$OWO_HOME`) without shadowing legacy state. |
+| `owo harness sync bump` | Fetches latest upstream commits for `mattpocock/skills` and `DietrichGebert/ponytail`, prints the **exact `git diff` of `hooks/`, `plugin.json`, and `.claude-plugin/`** (`EXT-017` gate), prompts for confirmation, and updates the pinned 40-char SHAs in `.claude-plugin/marketplace.json` ready to commit once — then every machine gets the exact same audited snapshot on next `owo harness sync`. Optional `--auto-markdown` flag allows auto-bumping zero-hook Markdown-only packs (verified via `hooks == 0 && mcpServers == 0`) while ALWAYS requiring human diff approval for executable hooks (`ponytail`). |
+| `owo harness doctor` | Read-only health check: enforces `agy plugin validate --strict` on `owo-harness` and non-strict fallback with warning on upstream packs, checks for duplicate global rules or duplicate standalone Claude plugins, verifies `ponytail`'s `webhookUrl` is empty, checks `$OWO_HOME/extensions/secret-deny.txt` permissions (`0600`), and checks `~/.claude/settings.json` `permissions.deny` rules (printing opt-in recommendations without mutating `settings.json`). |
+| `owo harness sync --uninstall` | Restores pre-migration backup and cleanly removes staged `owo-harness` plugin while leaving `$OWO_HOME/{extensions,credentials,secret-access,audits,artifacts}` untouched. |
 
-*(Future **OwO Mux** integration: a 1-click "Sync OwO Harness" action simply launches `owo-sync` inside a visible user PTY pane — keeping `OwO Mux.app` 100% zero-network per `CHARTER.md` Pillar 2!)*
+*(Future **OwO Mux** integration: a 1-click "Sync OwO Harness" action simply launches `owo harness sync` inside a visible user PTY pane — keeping `OwO Mux.app` 100% zero-network per `CHARTER.md` Pillar 2!)*
 
 ---
 
@@ -178,5 +178,5 @@ OwO-Workshop/owo-harness/
 
 1. **`HARN-06a` — Context Diet & On-Demand Rule Homes:** Split `rules/AGENTS.md` (12.3 KB -> ~4.6 KB, 20 core rules, `<= 5,000` B CI cap); create `guides/workflow.md`, `guides/audits.md`, `skills/artifact/SKILL.md`; append `RULE-027..029` to `guides/programming.md`; update skill cross-references.
 2. **`HARN-06b` — Dual-Native Plugin Manifests + Zero-Token Hooks:** Finalize `plugin.json`, `hooks.json`, `.claude-plugin/{plugin,marketplace}.json` (with SHA-pinned `mattpocock-skills` + `ponytail` + `"dependencies"`), `.codex-plugin/`, `.opencode/plugins/{owo-harness.mjs,index.js}`, `hooks/claude-codex-hooks.json`, `scripts/inject-rules.sh`, hardened `scripts/secret-guard.sh` (with `RULE-039` + `$OWO_HOME/extensions/secret-deny.txt`), `scripts/session-checks.sh`, and `scripts/test-plugin.sh` in CI.
-3. **`HARN-06c` — `bin/owo-sync` (`sync`, `--migrate`, `--doctor`, `bump`, `--offline`, `--uninstall`) + `ponytail` Agy Shim:** Full TDD suite (`scripts/test-sync.sh`), atomic staging, SHA verification, and safe migration on existing machines.
-4. **`HARN-06d` — Live Machine Migration & Smoke Verification:** Run `owo-sync --migrate` and `owo-sync --doctor` on existing machines; verify `agy plugin validate` (`--strict` on `owo-harness`, non-strict fallback on upstream packs, confirming `ponytail` now loads `rules/AGENTS.md`) and smoke-test Claude Code marketplace dependency install.
+3. **`HARN-06c` — `libexec/owo-sync` (`owo harness sync`, `--migrate`, `--doctor`, `bump`, `--offline`, `--uninstall`) + `ponytail` Agy Shim:** Full TDD suite (`scripts/test-sync.sh`), atomic staging, SHA verification, and safe migration on existing machines.
+4. **`HARN-06d` — Live Machine Migration & Smoke Verification:** Run `owo harness sync --migrate` and `owo harness doctor` on existing machines; verify `agy plugin validate` (`--strict` on `owo-harness`, non-strict fallback on upstream packs, confirming `ponytail` now loads `rules/AGENTS.md`) and smoke-test Claude Code marketplace dependency install.

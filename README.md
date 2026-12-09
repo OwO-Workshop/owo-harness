@@ -9,7 +9,7 @@ Agent-agnostic native plugin harness (~4.6 KB always-on core rules, zero-token g
 
 > Works with any CLI or MCP coding agent - Claude Code, Codex, Antigravity, OpenCode, Goose, Cursor, Aider, or your own shell scripts. Free and open source forever, zero telemetry, zero vendor lock-in.
 
-We dogfood **OwO Harness** to build every repository in `OwO-Workshop`. Host binaries (`owo-monitor`, `control-panel`) target **Apple Silicon M-series Macs (`aarch64-apple-darwin`)** with zero network calls and fail-closed defaults, while the rules, guides, skills, and shell tools stay portable and pull-only.
+We dogfood **OwO Harness** to build every repository in `OwO-Workshop`. Host binaries (`libexec/owo-monitor`, `libexec/control-panel`, invoked via `owo monitor` and `owo ui harness`) target **Apple Silicon M-series Macs (`aarch64-apple-darwin`)** with zero network calls and fail-closed defaults, while the rules, guides, skills, and shell tools stay portable and pull-only.
 
 ## The OwO Line
 
@@ -34,11 +34,11 @@ One repository installs natively as a plugin across **Claude Code**, **Antigravi
 | Agent | Rules & Skills Integration | Adapters & Telemetry |
 |---|---|---|
 | **Claude Code** | Native `.claude-plugin/{plugin,marketplace}.json` + `"dependencies"` (`mattpocock-skills`, `ponytail`) + `SessionStart`/`SubagentStart` hooks | `PreToolUse` secret/repo guard, optional `tools/statusline/statusline.py`, native artifact hook |
-| **Antigravity (`agy`)** | Native `plugin.json` + always-on `rules/AGENTS.md` + `hooks.json` staged via `bin/owo-sync` | `PreToolUse` secret/repo guard, local-only `SessionStart` drift/audit check, `ponytail` `rules/AGENTS.md` shim, **OwO Monitor** |
+| **Antigravity (`agy`)** | Native `plugin.json` + always-on `rules/AGENTS.md` + `hooks.json` staged via `owo harness sync` (`libexec/owo-sync`) | `PreToolUse` secret/repo guard, local-only `SessionStart` drift/audit check, `ponytail` `rules/AGENTS.md` shim, **OwO Monitor** |
 | **Codex** | Native `.codex-plugin/plugin.json` + `.agents/plugins/marketplace.json` sharing `hooks/claude-codex-hooks.json` | `tools/macros/`, `tools/artifact/`, `tools/ticket-close/`, and **OwO Monitor** session tracking |
 | **OpenCode** | Native `.opencode/plugins/index.js` + `owo-harness.mjs` (V2 + V1, zero external deps) | Full CLI tools (`artifact`, `ticket-close`, `macros`) and **OwO Monitor** |
-| **Goose / Cursor / Aider** | Manual `INSTALL.md` wiring (`rules/AGENTS.md` + `skills/`) | Full CLI tools (`ticket-close`, `artifact`, `owo-monitor`) |
-| **Any CLI / MCP / Shell** | Load `rules/AGENTS.md` directly; run `tools/` from any shell | Zero-dependency shell & Rust CLIs (`owo-monitor`, `artifact`, `new-ticket`, `new-chat`, `ticket-close`) |
+| **Goose / Cursor / Aider** | Manual `INSTALL.md` wiring (`rules/AGENTS.md` + `skills/`) | Full CLI tools (`ticket-close`, `artifact`, `owo monitor`) |
+| **Any CLI / MCP / Shell** | Load `rules/AGENTS.md` directly; run `owo harness` / `owo mcp --service harness` | Zero-dependency shell & Rust CLIs (`owo monitor`, `owo ui harness`, `artifact`, `new-ticket`, `new-chat`, `ticket-close`) |
 
 ## How It Sits on Your Machine
 
@@ -60,14 +60,15 @@ flowchart TB
 
 Each layer sits on the one below it: this harness is a native plugin layer over your coding harness, and your machine-local data (`$OWO_HOME/extensions/`, `credentials/`, `audits/`, `artifacts/`) sits beside it outside this repo. `$OWO_HOME` defaults to `~/.owo` and automatically falls back to `~/context` on existing installs when unset and `~/.owo` is absent.
 
-## Quick Install: Native Plugin + `owo-sync`
+## Quick Install: Native Plugin + `owo harness sync`
 
 One repo ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex (`codex`)**, and **OpenCode (`opencode`)** with zero file collisions, backed by a single SHA-pinned `.claude-plugin/marketplace.json`:
 
 - **Antigravity (`agy`) + cross-harness sync:**
   ```bash
   git clone https://github.com/OwO-Workshop/owo-harness.git ~/.owo/harness
-  ~/.owo/harness/bin/owo-sync
+  owo harness sync
+  # or without `owo` installed yet: ~/.owo/harness/libexec/owo-sync
   ```
 - **Claude Code (`claude`):**
   ```bash
@@ -82,14 +83,14 @@ One repo ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code
 
 - **~4.6 KB always-on core (`rules/AGENTS.md`):** 20 turn-1 behavioral invariants (`4,645` bytes / `~1,160` tokens, `~62%` cut from `12.3 KB`, hard CI ceiling `<= 5,000` bytes), keeping `~5 KB` permanent safety headroom below Claude Code's 10,000-char hook truncation limit.
 - **Zero-token hooks (`scripts/`):** deterministic enforcement of secret-path guards (`RULE-036`), read-only reference repos (`RULE-039`), local drift & driver-only daily audit nudges (`RULE-021`), and native artifact auto-open (`RULE-047`) at 0 idle prompt tokens.
-- **Required SHA-pinned upstream packs:** `.claude-plugin/marketplace.json` pins exact `ref` + 40-char commit `sha` for `mattpocock/skills` and `DietrichGebert/ponytail`. `bin/owo-sync` verifies every checked-out SHA against the manifest and applies the Antigravity `ponytail` `rules/AGENTS.md` compatibility shim automatically.
-- **Explicit operational CLI (`bin/owo-sync`):**
-  - `owo-sync` (`--offline`, `--dry-run`) — pull harness, fetch & verify pinned 40-char SHAs, stage Antigravity plugins + `agy plugin validate` (`--strict` on `owo-harness`; non-strict fallback with warning on upstream packs), update Claude Code when installed, and mirror ONLY `$OWO_HOME/extensions/rules.md` to global rules files (no harness concatenation).
-  - `owo-sync --migrate` — safe one-time migration for existing machines (`0700` backups, custom-line safety gate, harness-only skill symlink pruning, duplicate standalone Claude plugin cleanup, preserves `~/context`).
-  - `owo-sync bump` (`--auto-markdown`) — fetch upstream refs, print exact `git diff` of `hooks/`, `plugin.json`, and `.claude-plugin/` (`EXT-017` audit gate), and atomically update `.claude-plugin/marketplace.json`.
-  - `owo-sync --doctor` — read-only health check (plugin validation, duplicate rules/plugins, `ponytail` `webhookUrl`, `secret-deny.txt` `0600`, opt-in `permissions.deny` advice).
-  - `owo-sync --uninstall` — restore latest migration backup and remove staged `owo-harness` while preserving all `$OWO_HOME` personal data.
-- **Companion tools (`tools/`):** `owo-monitor`, `control-panel`, `statusline`, `macros`, `artifact`, and `ticket-close` stay untouched in-place for now (candidates for future OwO Mux integration).
+- **Required SHA-pinned upstream packs:** `.claude-plugin/marketplace.json` pins exact `ref` + 40-char commit `sha` for `mattpocock/skills` and `DietrichGebert/ponytail`. `owo harness sync` (`libexec/owo-sync`) verifies every checked-out SHA against the manifest and applies the Antigravity `ponytail` `rules/AGENTS.md` compatibility shim automatically.
+- **Explicit operational CLI (`owo harness` / `libexec/owo-sync`):**
+  - `owo harness sync` (`--offline`, `--dry-run`) — pull harness, fetch & verify pinned 40-char SHAs, stage Antigravity plugins + `agy plugin validate` (`--strict` on `owo-harness`; non-strict fallback with warning on upstream packs), update Claude Code when installed, and mirror ONLY `$OWO_HOME/extensions/rules.md` to global rules files (no harness concatenation).
+  - `owo harness sync --migrate` — safe one-time migration for existing machines (`0700` backups, custom-line safety gate, harness-only skill symlink pruning, duplicate standalone Claude plugin cleanup, preserves `~/context`).
+  - `owo harness sync bump` (`--auto-markdown`) — fetch upstream refs, print exact `git diff` of `hooks/`, `plugin.json`, and `.claude-plugin/` (`EXT-017` audit gate), and atomically update `.claude-plugin/marketplace.json`.
+  - `owo harness doctor` (`libexec/owo-sync --doctor`) — read-only health check (plugin validation, duplicate rules/plugins, `ponytail` `webhookUrl`, `secret-deny.txt` `0600`, opt-in `permissions.deny` advice).
+  - `owo harness sync --uninstall` — restore latest migration backup and remove staged `owo-harness` while preserving all `$OWO_HOME` personal data.
+- **One-CLI companion tools (`tools/`):** `libexec/owo-monitor` (`owo monitor`), `libexec/control-panel` (`owo ui harness`), `owo-harness-mcp` (`owo mcp --service harness`), `statusline`, `macros`, `artifact`, and `ticket-close`.
 
 For full machine setup (or agent-driven installation across all 7 harnesses), see [`INSTALL.md`](INSTALL.md) or tell your agent:
 
@@ -101,7 +102,7 @@ For architectural rationale and contracts, see [`docs/DESIGN-PLUGIN.md`](docs/DE
 
 ## What's Here
 
-- `bin/owo-sync` — explicit one-shot sync, migration, audited bump, doctor, and uninstall CLI.
+- `libexec/owo-sync` — explicit one-shot sync, migration, audited bump, doctor, and uninstall engine (invoked via `owo harness sync` / `owo harness doctor`).
 - `plugin.json`, `hooks.json`, `.claude-plugin/`, `.codex-plugin/`, `.agents/`, `.opencode/`, `hooks/` — native plugin manifests and hook wiring.
 - `scripts/` — zero-token hook scripts and offline CI test suites (`test-sync.sh`, `test-plugin.sh`, `test-context-diet.sh`).
 - `rules/AGENTS.md` — the ~4.6 KB core rules every agent loads.

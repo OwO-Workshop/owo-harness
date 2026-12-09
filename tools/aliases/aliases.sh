@@ -31,17 +31,17 @@ _owo_tools_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")/.." >/dev/nul
 }
 unset _owo_script _owo_dir _owo_tools_dir
 
-# OwO Monitor (tools/monitor) - keeps the machine awake while open
-alias caffeine='owo-monitor'
-alias monitor='owo-monitor'
-# Alias legacy system-tui only once owo-monitor is installed so pre-upgrade installs keep working
-if command -v owo-monitor >/dev/null 2>&1; then
-    alias system-tui='owo-monitor'
+# OwO Monitor (tools/monitor) via One-CLI - keeps the machine awake while open
+alias caffeine='owo monitor'
+alias monitor='owo monitor'
+
+# Start a chat or a ticket from a terminal, or reopen artifacts (One-CLI with local harness fallback)
+if command -v owo >/dev/null 2>&1; then
+    alias new-chat='owo harness new-chat'
+    alias new-ticket='owo harness new-ticket'
+    alias artifact='owo harness artifact'
+else
+    alias new-chat='"$OWO_HOME/harness/tools/macros/new-chat.sh"'
+    alias new-ticket='"$OWO_HOME/harness/tools/macros/new-ticket.sh"'
+    alias artifact='"$OWO_HOME/harness/tools/artifact/artifact.sh"'
 fi
-
-# Start a chat or a ticket from a terminal - the same scripts the macro keys run (tools/macros)
-alias new-chat='"$OWO_HOME/harness/tools/macros/new-chat.sh"'
-alias new-ticket='"$OWO_HOME/harness/tools/macros/new-ticket.sh"'
-
-# Reopen the newest artifact, or `artifact list` and `artifact <number>` for an older one (tools/artifact)
-alias artifact='"$OWO_HOME/harness/tools/artifact/artifact.sh"'
