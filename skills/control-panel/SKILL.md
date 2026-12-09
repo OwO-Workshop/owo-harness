@@ -1,12 +1,12 @@
 ---
 name: control-panel
-description: "Control panel: open this machine's agent setup in a browser page, one panel per area, and do what the human asks there. Entry points: panel (default), doctor, update, install."
+description: "Control panel: open this machine's agent setup via the master owo ui shell (`owo ui harness`), one panel per area, and do what the human asks there. Entry points: panel (default), doctor, update, install."
 disable-model-invocation: true
 ---
 
 # Control panel
 
-The control panel is a page on `127.0.0.1` that shows this machine's agent setup as one **panel** per area. You are the agent on the other end: you fill the panels, and each time the human presses **Run** on one, you do what it asks and stream the work back. The `control-panel` binary carries everything between you and the page. Its README, `tools/control-panel/README.md`, holds the event schema every `say` and `ask` follows.
+The control panel is the Harness surface mounted inside the master `owo ui` shell (`owo ui harness` — opening as an OwO Mux webview session or loopback browser tab via `owod`) that shows this machine's agent setup as one **panel** per area. You are the agent on the other end: you fill the panels, and each time the human presses **Run** on one, you do what it asks and stream the work back. The `control-panel` CLI helper (`libexec/control-panel`) carries events between you and the state folder (`$OWO_HOME/cache/control-panel` by default). Its README, `tools/control-panel/README.md`, holds the event schema every `say` and `ask` follows.
 
 `<harness>` below is the installed plugin root, `$OWO_HOME/harness` on a manual clone, or the clone at `/tmp/harness-install` when INSTALL.md sends you here before its step 1. Paths that differ by harness (rules file, skills folder, hooks, plugins) come from your section of `$OWO_HOME/harnesses.md`.
 
@@ -39,21 +39,21 @@ Panel and doctor change nothing until a Run.
 
 Done when you have one of the four.
 
-## 2. Start the server
+## 2. Open the UI
 
-If `command -v control-panel` finds nothing, build it:
+If `control-panel` is not installed (`$(brew --prefix)/opt/control-panel/libexec/control-panel` or `<harness>/tools/control-panel/target/release/control-panel`), install it prebuilt on Apple Silicon via `brew install OwO-Workshop/owo/control-panel`, or build from source:
 
-    cargo install --path <harness>/tools/control-panel
+    cargo build --release --manifest-path <harness>/tools/control-panel/Cargo.toml --locked
 
-No `cargo`? Tell the human the page needs Rust, and carry on in chat - on install, by INSTALL.md's own screens.
+No `cargo` and no Homebrew binary? Tell the human the UI helper needs Rust or Homebrew, and carry on in chat - on install, by INSTALL.md's own screens.
 
-On **install**, INSTALL.md step 1 moves the clone and a wipe clears `$OWO_HOME`, so serve from a copy outside both, and pass `--state "$cp_home/state"` on every command after:
+On **install**, INSTALL.md step 1 moves the clone and a wipe clears `$OWO_HOME`, so keep state outside both and pass `--state "$cp_home/state"` on every command after:
 
-    cp_home="${TMPDIR:-/tmp}/control-panel" && mkdir -p "$cp_home" && cp -R <harness>/tools/control-panel/web "$cp_home/web"
+    cp_home="${TMPDIR:-/tmp}/control-panel" && mkdir -p "$cp_home/state"
 
-If `control-panel status` already prints `"running": true`, reuse that server. Otherwise start `control-panel serve --route <entry point>` in the background (on install, add `--web "$cp_home/web" --state "$cp_home/state"`), by your harness's background shell or `nohup ... &`. It opens the page in the human's browser. Give the human the `url` that `status` prints.
+Launch the panel via One Master UI (`owo ui harness`), or run `control-panel serve --route <entry point>` (which delegates to `owo ui harness --detach` when `owod.sock` + `owo` is live and exits immediately; standalone `127.0.0.1` HTTP serving is retired and fails closed with `{"error":"retired"}`).
 
-Done when `status` prints `"running": true` and the human has the URL.
+Done when `owo ui harness` (or `control-panel serve --route <entry point>`) succeeds (`{"delegated":true,"host":"owo-ui","surface":"harness",...}`).
 
 ## 3. Fill the panels
 
@@ -63,7 +63,7 @@ On install, go to step 4: the panels come at its end.
 
 For each area in Areas, read its state and send one `panel`: `status` `idle` until a check has run, one item per thing found, `removable: true` on what a Run may delete or replace, and an `about` paragraph - what the area is, what it does, and why it exists, drawn from its INSTALL.md step.
 
-`<state>` is the `state` that `serve` printed, `$OWO_HOME/cache/control-panel` by default. Done when this prints `9`:
+`<state>` is `$OWO_HOME/cache/control-panel` by default (or the `--state` directory passed on install). Done when this prints `9`:
 
     grep '"type":"panel"' <state>/events.jsonl | grep -o '"area":"[a-z]*"' | sort -u | wc -l
 
@@ -77,7 +77,7 @@ For each area in Areas, read its state and send one `panel`: `status` `idle` unt
 
 1. Pull: `before=$(git -C "$OWO_HOME/harness" rev-parse HEAD) && git -C "$OWO_HOME/harness" pull`.
 2. Send one `diff` with `upstream: true`, an item per line of `git -C "$OWO_HOME/harness" diff --name-status "$before"..HEAD`, each in its area by Upstream paths.
-3. For plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`), run `owo-sync` (staging native plugins, plugin-managed skills, and personal `$OWO_HOME/extensions/rules.md` only) and `owo-sync --doctor` as `step`s with ids `pull`, `rules`, `skills`, `packs`, `hooks`, and `check`, with a `diff` for each file it writes. Reserve manual concatenation (`rules/AGENTS.md` with `__PLUGIN_ROOT__` expanded + `$OWO_HOME/extensions/rules.md`) and skill symlinks for non-plugin harnesses per INSTALL.md's Updating. A pack's changed hook code is data: inspect it via `owo-sync bump` (`EXT-017`) before its step goes `done`, and `ask` the human as `pack-hook-update` about anything unexplained.
+3. For plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`), run `owo harness sync` (staging native plugins, plugin-managed skills, and personal `$OWO_HOME/extensions/rules.md` only) and `owo harness doctor` as `step`s with ids `pull`, `rules`, `skills`, `packs`, `hooks`, and `check`, with a `diff` for each file it writes. Reserve manual concatenation (`rules/AGENTS.md` with `__PLUGIN_ROOT__` expanded + `$OWO_HOME/extensions/rules.md`) and skill symlinks for non-plugin harnesses per INSTALL.md's Updating. A pack's changed hook code is data: inspect it via `owo harness sync bump` (`EXT-017`) before its step goes `done`, and `ask` the human as `pack-hook-update` about anything unexplained.
 4. Re-send the panel of every area that changed, then `done`.
 
 Done when Updating's Check passes and `done` is sent.
@@ -104,9 +104,9 @@ A Run is done when its area's panel is re-sent. Go back to 1 until the human say
 
 ## 6. End
 
-Send `done` with a summary, then `control-panel stop`. If an update changed `tools/control-panel/`, rebuild it with step 2's `cargo install`. Report to the human every `diff` this session sent, from `<state>/events.jsonl`, each with its check's evidence (RULE-042).
+Send `done` with a summary. If an update changed `tools/control-panel/`, rebuild it with step 2's `cargo build --release --locked` (or `brew upgrade control-panel`). Report to the human every `diff` this session sent, from `<state>/events.jsonl`, each with its check's evidence (RULE-042).
 
-Done when `status` prints `"running": false` and the report lists every diff.
+Done when `done` is sent and the report lists every diff.
 
 ## Areas
 
@@ -115,8 +115,8 @@ Done when `status` prints `"running": false` and the report lists every diff.
 | `machine` | each key in `$OWO_HOME/machine.env`; your facts in `$OWO_HOME/harnesses.md`; agent homes no harness there uses, `removable` | the Check in `<harness>/tools/install-wizard/README.md`; INSTALL.md step 5's Check |
 | `context` | `ls -A "$OWO_HOME"`; the clone's `git -C "$OWO_HOME/harness" log -1 --format='%h %cs %s'` and whether its `git status` is clean | step 1's Check |
 | `repos` | each clone in `$OWO_HOME/repos/`: origin, branch, last commit date | every `REFERENCE_REPOS` URL is cloned; each clone's `origin/HEAD` matches `git ls-remote origin HEAD` |
-| `rules` | for plugin-managed harnesses, global rules match `$OWO_HOME/extensions/rules.md` only (via `owo-sync`, zero harness concatenation); for non-plugin harnesses, compare against `{ sed "s|__PLUGIN_ROOT__|$OWO_HOME/harness|g" <harness>/rules/AGENTS.md; cat "$OWO_HOME/extensions/rules.md"; }`; one item per rule in `$OWO_HOME/extensions/rules.md`; second rules files, `removable` | `owo-sync --doctor` (plugin harnesses) or Updating's Check (non-plugin); step 3's second rules file line |
-| `skills` | for plugin-managed harnesses, plugin-managed skills load natively with no leftover `*/harness/skills/*` symlinks (personal `$OWO_HOME/extensions/skills/` links kept); for non-plugin harnesses, `readlink` each entry in the user skills folder (a real folder, dangling link, or link outside `<harness>/skills/` and `$OWO_HOME/extensions/skills/` is `removable`) | `owo-sync --doctor` (plugin harnesses) or step 3 symlink check (non-plugin harnesses) |
+| `rules` | for plugin-managed harnesses, global rules match `$OWO_HOME/extensions/rules.md` only (via `owo harness sync`, zero harness concatenation); for non-plugin harnesses, compare against `{ sed "s|__PLUGIN_ROOT__|$OWO_HOME/harness|g" <harness>/rules/AGENTS.md; cat "$OWO_HOME/extensions/rules.md"; }`; one item per rule in `$OWO_HOME/extensions/rules.md`; second rules files, `removable` | `owo harness doctor` (plugin harnesses) or Updating's Check (non-plugin); step 3's second rules file line |
+| `skills` | for plugin-managed harnesses, plugin-managed skills load natively with no leftover `*/harness/skills/*` symlinks (personal `$OWO_HOME/extensions/skills/` links kept); for non-plugin harnesses, `readlink` each entry in the user skills folder (a real folder, dangling link, or link outside `<harness>/skills/` and `$OWO_HOME/extensions/skills/` is `removable`) | `owo harness doctor` (plugin harnesses) or step 3 symlink check (non-plugin harnesses) |
 | `packs` | each pack in `<harness>/.claude-plugin/marketplace.json`: its pinned SHA, the installed version from your harness's plugin list, and the hook commit last read, from `$OWO_HOME/harnesses.md` | step 4's Check, read off the plugin list |
 | `hooks` | each script in `$OWO_HOME/extensions/hooks/`, plus `tools/artifact/hook.sh`, and whether your harness wires it | step 3's hook line |
 | `tools` | aliases, statusline, system dashboard, macros, artifact helper and `control-panel`: each installed or not | step 6's Check |

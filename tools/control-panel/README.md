@@ -26,7 +26,7 @@ Examples:
     control-panel status
     control-panel stop
 
-An agent's loop: `serve` in the background, `say` what it finds, `inbox` for the next instruction, do the work with `say` for steps and logs, then `say` the area's `panel` with the result.
+An agent's loop: open the panel via `owo ui harness` (or `control-panel serve --route <route>`), `say` what it finds, `inbox` for the next instruction, do the work with `say` for steps and logs, then `say` the area's `panel` with the result.
 
 An event is one line, at most 64 KB, and a single JSON object; anything else is refused with `bad_event`.
 
@@ -39,21 +39,11 @@ An event is one line, at most 64 KB, and a single JSON object; anything else is 
 | 2 | a bad argument or event | `{"error": "usage" \| "bad_event", "message"}` |
 | 3 | `ask` or `inbox` timed out | `{"error": "timeout", "seconds": N}` |
 
-## HTTP
+## Host & State
 
-The page's URL is `http://127.0.0.1:<port>/?t=<token>#<route>`. The token is 32 hex characters from `/dev/urandom`, new each `serve`. The page sends it as the header `X-Control-Panel-Token` on every request after the page itself.
+The static bundle in `web/` is mounted inside the master `owo ui` shell via `share/owo/components/harness.json` (`ui_surface.bundle_dir`) and served over `owod` (inside `OwO Mux` as a `WKWebView` session over `0600` `AF_UNIX`, or as a hardened loopback browser tab via `owo ui harness`). Standalone `127.0.0.1` HTTP serving is retired.
 
-| Request | Does |
-|---|---|
-| `GET /?t=<token>` | `index.html` from the web folder |
-| `GET /<file>` | a file from the web folder, no token needed. Names are `[A-Za-z0-9._-]` segments that don't start with `.`; nothing outside the folder, symlinks included |
-| `GET /events?after=N` | `{"events": [...], "next": M}`: the log's events from index `N`. Token needed |
-| `POST /answer?id=<id>` | The body is the whole `answer` event. It's added to the log and written to `answers/<id>.json` for `ask`. Token needed |
-| `POST /instruction` | The body is the whole `instruction` event. It's added to the log and written to `inbox/<seq>.json` for `inbox`. Token needed |
-
-A wrong token or a foreign `Origin` gets `403` and `{"error": "forbidden"}`. A body over 64 KB gets `413`; one that isn't a single JSON object on one line gets `400`. No CORS headers are sent.
-
-The state folder holds `server.json` (`{"pid", "port", "token", "url"}`, mode 600), `server.lock` (held while `serve` runs), `events.jsonl`, `answers/` and `inbox/`.
+The state folder (`$OWO_HOME/cache/control-panel/` by default, or `--state DIR`) holds `events.jsonl` (append-only event log), `answers/` (written for `ask`), and `inbox/` (queued instructions moved to `inbox/done/` by `inbox`).
 
 ## Events
 
@@ -88,11 +78,11 @@ A panel shows its run (an instruction with `run: true`) as going from the `instr
 
     cargo build --release --manifest-path "$OWO_HOME/harness/tools/control-panel/Cargo.toml"
 
-`cargo test` runs the unit tests, the check that keeps `src/guard.rs` free of I/O, and end-to-end tests that start real servers in temp folders.
+`cargo test` runs the unit tests, the check that keeps `src/guard.rs` free of I/O, and end-to-end CLI tests verifying standalone HTTP server retirement, `owo ui` delegation, and state commands.
 
 ## Install
 
-No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/owo/control-panel` installs `libexec/control-panel` off `$PATH` (`tools/homebrew/README.md`) for invocation via `owo ui harness`; `brew uninstall control-panel` removes it. Its page is in `$(brew --prefix)/share/control-panel/web`, so pass that to `serve --web` when there's no harness clone.
+No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/owo/control-panel` installs `libexec/control-panel` off `$PATH` (`tools/homebrew/README.md`) for invocation via `owo ui harness`; `brew uninstall control-panel` removes it. Its static web bundle is installed in `$(brew --prefix)/share/control-panel/web` alongside `share/owo/components/harness.json` and mounted automatically by `owo ui harness`.
 
 From source: `cargo build --release --manifest-path "$OWO_HOME/harness/tools/control-panel/Cargo.toml" --locked`.
 

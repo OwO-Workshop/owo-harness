@@ -24,6 +24,7 @@ load_agent_config() {
         echo "macros: no machine settings at $MACHINE_SETTINGS_FILE - write it as $OWO_HOME/harness/INSTALL.md says" >&2
         exit 1
     fi
+    # shellcheck source=/dev/null
     source "$MACHINE_SETTINGS_FILE"
     if [ -z "${AGENT_COMMAND[*]:-}" ] || [ -z "${QUICK_MODEL_COMMAND[*]:-}" ] || [ -z "${WORKSPACE_FOLDER:-}" ]; then
         echo "macros: $MACHINE_SETTINGS_FILE needs AGENT_COMMAND, QUICK_MODEL_COMMAND and WORKSPACE_FOLDER set" >&2

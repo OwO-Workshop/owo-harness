@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shell aliases for every machine (Bash 3.2+ and Zsh compatible).
 # ~/.zshrc or ~/.bashrc sources this file - INSTALL.md adds the line.
 # Turn one off, or add your own, in $OWO_HOME/extensions/aliases.zsh - this clone is pull-only.

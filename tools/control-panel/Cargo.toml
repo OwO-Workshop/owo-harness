@@ -3,7 +3,7 @@ name = "control-panel"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "A local server and agent CLI that let a coding agent drive a browser control panel"
+description = "Agent CLI helper and static web panel bundle for the Harness UI mounted in owo ui"
 publish = false
 
 [dependencies]

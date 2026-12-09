@@ -58,7 +58,7 @@ _artifact_expand_path() {
         local home_prefix="${HOME%/}"
         case "$expanded" in
             '~') expanded="${home_prefix:-/}" ;;
-            '~/'*) expanded="${home_prefix}/${expanded#'~/'}" ;;
+            '~'/*) expanded="${home_prefix}/${expanded#'~'/}" ;;
         esac
     fi
     while [ "${#expanded}" -gt 1 ] && [ "${expanded%"/"}" != "$expanded" ]; do
@@ -371,7 +371,7 @@ short_path() {
         local home_prefix="${HOME%/}"
         if [ -n "$home_prefix" ]; then
             case "$1" in
-                "$home_prefix"/*) printf '~/%s' "${1#"$home_prefix"/}"; return 0 ;;
+                "$home_prefix"/*) printf '%s/%s' '~' "${1#"$home_prefix"/}"; return 0 ;;
             esac
         fi
     fi
@@ -530,8 +530,9 @@ open_target() {
 check_strict_csp() {
     local html_file="$1"
     [ "$ARTIFACT_STRICT_CSP" = "true" ] || return 0
-    if tr '\r\n' '  ' < "$html_file" | grep -iEq \
-        '(<[a-z][^>]*[[:space:]]src(set)?[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|<[a-z][^>]*[[:space:]]srcset[[:space:]]*=[[:space:]]*["'\''][^"'\'']*(https?:)?//|<link[^>]*[[:space:]]href[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|@import[[:space:]]+(url\()?["'\'']?(https?:)?//|url\([[:space:]]*["'\'']?(https?:)?//)'; then
+    if grep -iEq \
+        '(<[a-z][^>]*[[:space:]]src(set)?[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|<[a-z][^>]*[[:space:]]srcset[[:space:]]*=[[:space:]]*["'\''][^"'\'']*(https?:)?//|<link[^>]*[[:space:]]href[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|@import[[:space:]]+(url\()?["'\'']?(https?:)?//|url\([[:space:]]*["'\'']?(https?:)?//)' \
+        < <(tr '\r\n' '  ' < "$html_file"); then
         fail "artifact violates strict_csp: external network resource fetch detected in $html_file - inline assets or set artifact.strict_csp = false"
     fi
 }
@@ -607,7 +608,8 @@ pull_latest() {
     esac
     _PULL_STAGE_DIR="$(mktemp -d "$stage_base/.pull.XXXXXX")" || fail "could not stage pull in $ARTIFACT_FOLDER - check permissions"
     trap 'if [ -n "${_PULL_STAGE_DIR:-}" ]; then rm -rf -- "$_PULL_STAGE_DIR"; fi' EXIT
-    local staged_copy="$_PULL_STAGE_DIR/$(safe_name "$title").html"
+    local staged_copy
+    staged_copy="$_PULL_STAGE_DIR/$(safe_name "$title").html"
     local first_error=""
     if ! first_error="$(scp -q "$host:.owo/artifacts/latest.html" "$staged_copy" 2>&1)"; then
         case "$first_error" in

@@ -64,6 +64,24 @@ print(f"Python AST bare-except check passed ({len(files)} file(s)).")
 PY
 }
 
+run_shellcheck() {
+    if ! command -v shellcheck >/dev/null 2>&1; then
+        echo "shellcheck is required for shell linting." >&2
+        exit 1
+    fi
+    local scripts=()
+    local file
+    while IFS= read -r -d '' file; do
+        case "$file" in
+            */test*.sh|test*.sh) continue ;;
+        esac
+        scripts+=("$file")
+    done < <(git ls-files -z '*.sh' 'libexec/owo-sync')
+    if [ "${#scripts[@]}" -gt 0 ]; then
+        shellcheck -S warning "${scripts[@]}"
+    fi
+}
+
 run_privacy_leak_gate() {
     local matches rc filtered filter_rc
     set +e
@@ -106,6 +124,9 @@ run_check() {
     git ls-files -z '*.sh' | xargs -0 -n1 bash -n
     bash -n libexec/owo-sync
 
+    section "ShellCheck (production shell scripts)"
+    run_shellcheck
+
     section "Python AST bare-except gate"
     check_python_bare_except
 
@@ -114,6 +135,9 @@ run_check() {
 
     section "Dependency pins and lockfile checker tests"
     bash templates/repo/test-check-pins-and-lockfiles.sh
+
+    section "Unit graph checker tests"
+    bash templates/repo/test-check-unit-graph.sh
 
     section "CI script regression tests"
     bash scripts/test-ci.sh

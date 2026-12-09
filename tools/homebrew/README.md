@@ -1,9 +1,10 @@
 # Homebrew companions
 
-Packs the four optional companions as prebuilt Apple Silicon (`aarch64-apple-darwin`) tarballs and renders their Homebrew formulas, so users install them from `OwO-Workshop/homebrew-owo` with no Rust toolchain. Binaries install off `$PATH` under `$(brew --prefix)/opt/<formula>/libexec/` and are invoked through the One-CLI (`owo monitor`, `owo ui harness`, `owo harness ...`):
+Packs the five optional companions as prebuilt Apple Silicon (`aarch64-apple-darwin`) tarballs and renders their Homebrew formulas, so users install them from `OwO-Workshop/homebrew-owo` with no Rust toolchain. Binaries install off `$PATH` under `$(brew --prefix)/opt/<formula>/libexec/` and are invoked through the One-CLI (`owo monitor`, `owo ui harness`, `owo mcp --service harness`, `owo harness ...`):
 
     brew install OwO-Workshop/owo/owo-monitor        # tools/monitor -> libexec/owo-monitor (invoked via `owo monitor`)
     brew install OwO-Workshop/owo/control-panel      # tools/control-panel -> libexec/control-panel, page in $(brew --prefix)/share/control-panel/web (invoked via `owo ui harness`)
+    brew install OwO-Workshop/owo/owo-harness-mcp    # tools/mcp -> libexec/owo-harness-mcp (invoked via `owo mcp --service harness`)
     brew install OwO-Workshop/owo/owo-statusline     # tools/statusline/statusline.py -> libexec/owo-statusline
     brew install OwO-Workshop/owo/owo-harness-macros # tools/macros -> libexec/macros/new-ticket.sh and libexec/macros/new-chat.sh
 
@@ -20,9 +21,9 @@ Each formula is standalone (no other `owo-*` formula, no `rust`), `arm64` and ma
 
 ## Release
 
-1. Push an annotated tag above the tap's current version (its source-built `owo-monitor` is 0.1.0, so start at 0.2.0): `git tag -a companions-v0.2.0 -m "companions-v0.2.0" && git push origin companions-v0.2.0`. The workflow publishes the tarballs, `SHA256SUMS.txt`, `.sigstore.json` bundles, and `Formula/*.rb` as that release after CI self-verification.
+1. Bump the companion `Cargo.toml` versions (`tools/monitor/Cargo.toml`, `tools/control-panel/Cargo.toml`, `tools/mcp/Cargo.toml`) in sync and push an annotated tag matching that version: `git tag -a companions-vX.Y.Z -m "companions-vX.Y.Z" && git push origin companions-vX.Y.Z`. The `release-companions.yml` workflow signs and notarizes the companion binaries, publishes the tarballs, `SHA256SUMS.txt`, `.sigstore.json` bundles, and `Formula/*.rb` as that GitHub release after CI self-verification, and dispatches `bump-release` to `OwO-Workshop/homebrew-owo` (when `HOMEBREW_TAP_DISPATCH_TOKEN` is configured).
    A failed publish leaves a partial release: delete it and the tag, then push the tag again.
-2. Copy the release's `*.rb` files into the tap's `Formula/` in a PR there, and update the tap README's product table (`owo-monitor` no longer carries `statusline.py`); its CI runs `brew style`, `brew audit` and `scripts/audit-tap.sh`.
+2. For any formula not updated via automated tap dispatch, open a PR in `OwO-Workshop/homebrew-owo` updating `Formula/*.rb` from the release artifacts; tap CI validates the formulas before merge.
 
 ## Check
 
