@@ -82,13 +82,49 @@
 
   const retryDelay = (previous) => (previous ? Math.min(previous * 2, MAX_RETRY_MS) : POLL_MS);
 
-  // status: 'live', 'disconnected' (the server is unreachable; retrying) or 'ended' (403: the token is no good).
-  const createBridge = ({ flow, token, onStatus, fetchFn = (...args) => fetch(...args), setTimer = (fn, ms) => setTimeout(fn, ms) }) => {
+  const detectOwoUiHost = (win) => {
+    if (!win || !win.OwOUI || typeof win.OwOUI.call !== 'function') return null;
+    if (typeof win.OwOUI.transport === 'function' && win.OwOUI.transport() === 'offline') return null;
+    return win.OwOUI;
+  };
+
+  // shortcut: harness.panel_* RPC handlers activate once owo-control mounts external bundle_dir panels.
+  // Adapts the master `owo ui` shell's `window.OwOUI` host bridge so the panel never assumes a
+  // standalone 127.0.0.1 `control-panel serve` HTTP daemon.
+  const createOwoUiTransport = (owoUi) => ({
+    pollEvents: async (after, flow) => {
+      const res = await owoUi.call('/api/console/invoke', {
+        command: 'harness.panel_events',
+        arguments: { after, flow },
+      });
+      return res && res.output ? res.output : res;
+    },
+    sendAnswer: (body) => owoUi.call('/api/console/invoke', {
+      command: 'harness.panel_answer',
+      arguments: body,
+    }),
+    sendInstruction: (body) => owoUi.call('/api/console/invoke', {
+      command: 'harness.panel_instruction',
+      arguments: body,
+    }),
+  });
+
+  // status: 'live', 'disconnected' (the host is unreachable; retrying) or 'ended' (403: the session ended).
+  const createBridge = ({
+    flow,
+    token,
+    hostBridge = null,
+    onStatus,
+    onTheme = null,
+    fetchFn = (...args) => fetch(...args),
+    setTimer = (fn, ms) => setTimeout(fn, ms),
+  }) => {
     const events = [];
     const subscribers = [];
     let folded = emptyState();
     let stopped = false;
     let status = 'live';
+    const mode = hostBridge ? 'owo-ui' : 'http';
 
     const setStatus = (next) => {
       if (next === status || status === 'ended') return;
@@ -102,6 +138,9 @@
 
     const emit = (event) => {
       if (stopped) return;
+      if (event && event.type === 'theme.set' && typeof onTheme === 'function') {
+        deliver(onTheme, event);
+      }
       const seq = events.length;
       events.push(event);
       folded = fold(folded, withSeq(event, seq));
@@ -115,11 +154,18 @@
       let next = after;
       let backoff = 0;
       try {
-        const response = await request(`/events?after=${after}`);
-        if (response.status === 403) { setStatus('ended'); return; }
-        if (!response.ok) throw new Error(`/events answered ${response.status}`);
-        const body = await response.json();
-        if (!Array.isArray(body.events) || !Number.isInteger(body.next)) throw new Error('/events sent a body without events and next');
+        let body;
+        if (hostBridge) {
+          body = await hostBridge.pollEvents(after, flow);
+        } else {
+          const response = await request(`/events?after=${after}`);
+          if (response.status === 403) { setStatus('ended'); return; }
+          if (!response.ok) throw new Error(`/events answered ${response.status}`);
+          body = await response.json();
+        }
+        if (!body || !Array.isArray(body.events) || !Number.isInteger(body.next)) {
+          throw new Error('/events sent a body without events and next');
+        }
         if (stopped) return;
         setStatus('live');
         body.events.forEach(emit);
@@ -132,28 +178,38 @@
       if (!stopped) setTimer(() => poll(next, backoff), backoff || POLL_MS);
     };
 
-    // Posts until the server takes it: a network failure retries with backoff, a 403 ends the session,
+    // Posts until the host takes it: a network failure retries with backoff, a 403 ends the session,
     // any other refusal is logged (the body was bad, which only a bug here can cause).
-    const post = async (path, body, delay = 0) => {
+    const post = async (path, body, delay = 0, hostSend = null) => {
+      if (stopped) return;
       try {
+        if (hostBridge && hostSend) {
+          await hostSend(body);
+          return;
+        }
         const response = await request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         if (response.status === 403) { setStatus('ended'); return; }
         if (!response.ok) { console.error(`${path} refused with ${response.status}`, body); return; }
       } catch (err) {
+        if (stopped) return;
         console.warn(`${path} failed, retrying`, err);
         setStatus('disconnected');
         const wait = retryDelay(delay);
-        setTimer(() => post(path, body, wait), wait);
+        if (!stopped) setTimer(() => post(path, body, wait, hostSend), wait);
       }
     };
 
     const answer = (questionId, value, note) => {
       if (!folded.questions.some((q) => q.id === questionId)) return;
-      post(`/answer?id=${encodeURIComponent(questionId)}`, { type: 'answer', id: questionId, value, ...(note ? { note } : {}) });
+      const body = { type: 'answer', id: questionId, value, ...(note ? { note } : {}) };
+      post(`/answer?id=${encodeURIComponent(questionId)}`, body, 0, hostBridge ? hostBridge.sendAnswer : null);
     };
 
     // Run sends run true; a note (a stepper screen's Notes box) sends run false: the agent takes it on board.
-    const instruct = (area, text, keep = [], run = true) => post('/instruction', { type: 'instruction', area, text, keep, run });
+    const instruct = (area, text, keep = [], run = true) => {
+      const body = { type: 'instruction', area, text, keep, run };
+      post('/instruction', body, 0, hostBridge ? hostBridge.sendInstruction : null);
+    };
 
     const subscribe = (fn) => {
       events.slice().forEach((event) => deliver(fn, event));
@@ -163,6 +219,7 @@
 
     return {
       flow,
+      mode,
       subscribe,
       answer,
       instruct,
@@ -172,7 +229,10 @@
     };
   };
 
-  const api = { esc, emptyState, fold, foldAll, answerValue, nextPick, retryDelay, createBridge };
+  const api = {
+    esc, emptyState, fold, foldAll, answerValue, nextPick, retryDelay,
+    detectOwoUiHost, createOwoUiTransport, createBridge,
+  };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.cp = api;
 })();

@@ -378,3 +378,59 @@ test('a stopped bridge folds nothing more and polls no more', async () => {
   assert.deepEqual(bridge.state().logs, []);
   assert.equal(t.timers.length, 0);
 });
+
+// ---- master owo ui host bridge ----
+
+test('hostBridge mode mounts without standalone HTTP token and routes theme.set events', async () => {
+  const { createOwoUiTransport, detectOwoUiHost } = require('../bridge.js');
+  const calls = [];
+  const owoUi = {
+    transport: () => 'owo-ui',
+    call: async (endpoint, body) => {
+      calls.push({ endpoint, body });
+      if (body.command === 'harness.panel_events') {
+        return {
+          output: {
+            events: [
+              { type: 'hello', flow: 'panel' },
+              { type: 'theme.set', preset: 'slate_light', follow_system: false },
+              { type: 'question', id: 'q1', prompt: 'Proceed?' },
+            ],
+            next: 3,
+          },
+        };
+      }
+      return { ok: true };
+    },
+  };
+  assert.equal(detectOwoUiHost({ OwOUI: owoUi }), owoUi);
+  assert.equal(detectOwoUiHost({ OwOUI: { transport: () => 'offline', call: () => {} } }), null);
+
+  const timers = [];
+  const themes = [];
+  const statuses = [];
+  const bridge = createBridge({
+    flow: 'panel',
+    hostBridge: createOwoUiTransport(owoUi),
+    onStatus: (s) => statuses.push(s),
+    onTheme: (ev) => themes.push(ev),
+    setTimer: (fn, ms) => timers.push({ fn, ms }),
+  });
+  assert.equal(bridge.mode, 'owo-ui');
+  bridge.start();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(calls[0].endpoint, '/api/console/invoke');
+  assert.equal(calls[0].body.command, 'harness.panel_events');
+  assert.equal(bridge.state().hello.flow, 'panel');
+  assert.deepEqual(themes, [{ type: 'theme.set', preset: 'slate_light', follow_system: false }]);
+
+  bridge.answer('q1', 'yes');
+  bridge.instruct('skills', 'Sync');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls[1].body.command, 'harness.panel_answer');
+  assert.equal(calls[2].body.command, 'harness.panel_instruction');
+  assert.deepEqual(statuses, []);
+  bridge.stop();
+});

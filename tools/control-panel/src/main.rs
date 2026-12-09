@@ -1,25 +1,22 @@
-//! `control-panel`: a local server and agent CLI that let a coding agent drive a browser control panel.
+//! `control-panel`: agent CLI helper for the Harness control panel mounted inside the master `owo ui` shell.
 //! Every command prints one JSON line on stdout. A failure prints `{"error": ...}` there too and exits nonzero:
 //! 2 for a bad argument, 3 for a timeout, 1 for anything else.
 
 mod guard;
-mod server;
 mod store;
 
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
-use std::net::TcpListener;
+use std::fs;
+use std::io::{self, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use store::{ServerRecord, State};
+use store::State;
 
 /// Default harness home directory name under `$HOME` when `OWO_HOME` is unset.
 const DEFAULT_OWO_DIR_NAME: &str = ".owo";
@@ -30,20 +27,14 @@ const LEGACY_OWO_DIR_NAME: &str = "context";
 /// The state folder under `$OWO_HOME` when `--state` isn't given.
 const DEFAULT_STATE_FROM_OWO_HOME: &str = "cache/control-panel";
 
-/// The web folder under `$OWO_HOME` when `--web` isn't given: where the harness clone keeps the page.
-const DEFAULT_WEB_FROM_OWO_HOME: &str = "harness/tools/control-panel/web";
-
 /// The page routes `--route` may pick; the first is the default.
 const ROUTES: [&str; 4] = ["panel", "doctor", "update", "install"];
 
 /// How often `ask` and `inbox` look for their file. Fast enough to feel instant, slow enough to cost nothing.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-/// How long `stop` waits for the server to let go of its lock.
+/// How long `stop` waits for a legacy server to let go of its lock.
 const STOP_WAIT: Duration = Duration::from_secs(5);
-
-/// Random bytes in a token: 16 bytes make the contract's 32 hex characters.
-const TOKEN_BYTES: usize = 16;
 
 /// How long `open_ui` waits for `owo ui` or `owo-mux ctl ui open` before falling back to the browser.
 const MUX_OPEN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -68,7 +59,7 @@ enum Failure {
     Usage(String),
     BadEvent(String),
     Timeout(u64),
-    AlreadyRunning,
+    Retired(String),
     NotRunning,
     Io(String),
 }
@@ -78,7 +69,7 @@ impl Failure {
         match self {
             Failure::Usage(_) | Failure::BadEvent(_) => 2,
             Failure::Timeout(_) => 3,
-            Failure::AlreadyRunning | Failure::NotRunning | Failure::Io(_) => 1,
+            Failure::Retired(_) | Failure::NotRunning | Failure::Io(_) => 1,
         }
     }
 
@@ -89,10 +80,7 @@ impl Failure {
             }
             Failure::Usage(message) => ("usage", message.as_str()),
             Failure::BadEvent(message) => ("bad_event", message.as_str()),
-            Failure::AlreadyRunning => (
-                "already_running",
-                "a server is already running on this state folder",
-            ),
+            Failure::Retired(message) => ("retired", message.as_str()),
             Failure::NotRunning => ("not_running", "no server is running on this state folder"),
             Failure::Io(message) => ("io", message.as_str()),
         };
@@ -125,8 +113,6 @@ fn main() -> ExitCode {
 struct Options {
     given: Vec<&'static str>,
     state: Option<PathBuf>,
-    web: Option<PathBuf>,
-    port: Option<u16>,
     route: Option<String>,
     timeout: Option<u64>,
     positionals: Vec<String>,
@@ -174,15 +160,14 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, Failure> {
                 "--state"
             }
             "--web" => {
-                options.web = Some(PathBuf::from(value("--web")?));
+                let _ = value("--web")?;
                 "--web"
             }
             "--port" => {
                 let text = value("--port")?;
-                options.port = Some(
-                    text.parse()
-                        .map_err(|_| Failure::Usage(format!("--port {text} is not a port")))?,
-                );
+                let _: u16 = text
+                    .parse()
+                    .map_err(|_| Failure::Usage(format!("--port {text} is not a port")))?;
                 "--port"
             }
             "--route" => {
@@ -306,68 +291,58 @@ fn serve(options: &Options, rest: &[String]) -> Result<(), Failure> {
         &["--port", "--web", "--route", "--no-browser"],
         0,
     )?;
-    let state = state_of(options)?;
-    let web = match &options.web {
-        Some(web) => web.clone(),
-        None => owo_home_path(DEFAULT_WEB_FROM_OWO_HOME)?,
-    };
-    let web_root = fs::canonicalize(&web)
-        .ok()
-        .filter(|root| root.is_dir())
-        .ok_or_else(|| Failure::Usage(format!("--web {} is not a folder", web.display())))?;
     let route = options.route.as_deref().unwrap_or(ROUTES[0]);
-    let open_browser = !options.given.contains(&"--no-browser");
-
-    state
-        .create_root()
-        .map_err(io_failure("create state folder"))?;
-    let Some(_server_lock) = state
-        .try_lock_server()
-        .map_err(io_failure("lock state folder"))?
-    else {
-        return Err(Failure::AlreadyRunning);
-    };
-    state.reset().map_err(io_failure("reset state folder"))?;
-    let token = random_token().map_err(io_failure("read /dev/urandom"))?;
-    let listener = TcpListener::bind(("127.0.0.1", options.port.unwrap_or(0)))
-        .map_err(io_failure("bind 127.0.0.1"))?;
-    let port = listener
-        .local_addr()
-        .map_err(io_failure("read bound port"))?
-        .port();
-    let url = format!("http://127.0.0.1:{port}/?t={token}#{route}");
-    state
-        .write_server_record(&ServerRecord {
-            pid: std::process::id(),
-            port,
-            token: token.clone(),
-            url: url.clone(),
-        })
-        .map_err(io_failure("write server.json"))?;
-    print_line(&format!(
-        "{{\"url\":{},\"port\":{port},\"state\":{}}}",
-        json_string(&url),
-        json_string(&state.root().to_string_lossy())
-    ))?;
-    if open_browser {
-        open_ui(url);
+    if !options.given.contains(&"--no-browser")
+        && let Some(host) = try_delegate_to_master_ui()
+    {
+        return print_line(&format!(
+            "{{\"delegated\":true,\"host\":{},\"surface\":\"harness\",\"route\":{}}}",
+            json_string(host),
+            json_string(route)
+        ));
     }
-    server::run(
-        listener,
-        Arc::new(server::Context {
-            token,
-            port,
-            web_root,
-            state,
-        }),
-    );
-    Ok(())
+    Err(Failure::Retired(
+        "standalone control-panel HTTP server is retired; launch the panel via 'owo ui harness'"
+            .to_string(),
+    ))
 }
 
-fn random_token() -> io::Result<String> {
-    let mut bytes = [0u8; TOKEN_BYTES];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+/// Attempts to open the Harness panel in the master `owo ui` shell (or legacy OwO Mux fallback)
+/// without binding a standalone loopback HTTP server.
+fn try_delegate_to_master_ui() -> Option<&'static str> {
+    let ctl_socket_override = env::var_os("OWO_CTL_SOCK");
+    let runtime_dir = env::var_os("OWO_RUNTIME_DIR");
+    let owo_bin_override = env::var_os("OWO_BIN");
+    let mux_socket_override = env::var_os("OWO_MUX_SOCKET");
+    let mux_bin_override = env::var_os("OWO_MUX_BIN");
+    let home = env::var_os("HOME");
+    let xdg_runtime_dir = env::var_os("XDG_RUNTIME_DIR");
+    let mut open_env = OpenEnv {
+        ctl_socket_override: ctl_socket_override.as_deref(),
+        runtime_dir: runtime_dir.as_deref(),
+        darwin_user_temp_dir: None,
+        owo_bin_override: owo_bin_override.as_deref(),
+        mux_socket_override: mux_socket_override.as_deref(),
+        mux_bin_override: mux_bin_override.as_deref(),
+        home: home.as_deref(),
+        xdg_runtime_dir: xdg_runtime_dir.as_deref(),
+    };
+    let darwin_temp = (cfg!(target_os = "macos")
+        && matches!(owod_socket_path_from(&open_env), Ok(None)))
+    .then(darwin_user_temp_dir)
+    .flatten();
+    open_env.darwin_user_temp_dir = darwin_temp.as_deref();
+    match select_open_target(&open_env) {
+        OpenTarget::OwoUi { bin, socket }
+            if try_open_in_owo_ui(&bin, &socket, MUX_OPEN_TIMEOUT) =>
+        {
+            Some("owo-ui")
+        }
+        OpenTarget::Mux { bin, socket } if try_open_in_mux(&bin, &socket, MUX_OPEN_TIMEOUT) => {
+            Some("owo-mux")
+        }
+        _ => None,
+    }
 }
 
 /// Where `serve` opens the control panel UI.
@@ -703,22 +678,6 @@ fn try_open_in_mux(bin: &Path, socket: &Path, timeout: Duration) -> bool {
     run_opener_with_timeout(&mut command, "open mux", timeout)
 }
 
-fn open_ui_with(
-    target: OpenTarget,
-    url: &str,
-    timeout: Duration,
-    open_browser: impl FnOnce(&str),
-) {
-    let opened = match target {
-        OpenTarget::OwoUi { bin, socket } => try_open_in_owo_ui(&bin, &socket, timeout),
-        OpenTarget::Mux { bin, socket } => try_open_in_mux(&bin, &socket, timeout),
-        OpenTarget::Browser => false,
-    };
-    if !opened {
-        open_browser(url);
-    }
-}
-
 /// Queries macOS `_CS_DARWIN_USER_TEMP_DIR` via `/usr/bin/getconf` only when needed for `SUN_LEN > 103`.
 fn darwin_user_temp_dir() -> Option<OsString> {
     if !cfg!(target_os = "macos") {
@@ -752,55 +711,6 @@ fn darwin_user_temp_dir() -> Option<OsString> {
     };
     let trimmed = text.trim_end_matches(['\r', '\n']);
     (!trimmed.is_empty()).then(|| OsString::from(trimmed))
-}
-
-/// Opens the panel via `owod.sock` (`owo ui harness --detach`), canonical/compat `OwO Mux` socket,
-/// or the default browser, off the main thread. A failure is logged, never fatal: the URL is already printed.
-fn open_ui(url: String) {
-    let ctl_socket_override = env::var_os("OWO_CTL_SOCK");
-    let runtime_dir = env::var_os("OWO_RUNTIME_DIR");
-    let owo_bin_override = env::var_os("OWO_BIN");
-    let mux_socket_override = env::var_os("OWO_MUX_SOCKET");
-    let mux_bin_override = env::var_os("OWO_MUX_BIN");
-    let home = env::var_os("HOME");
-    let xdg_runtime_dir = env::var_os("XDG_RUNTIME_DIR");
-    let mut open_env = OpenEnv {
-        ctl_socket_override: ctl_socket_override.as_deref(),
-        runtime_dir: runtime_dir.as_deref(),
-        darwin_user_temp_dir: None,
-        owo_bin_override: owo_bin_override.as_deref(),
-        mux_socket_override: mux_socket_override.as_deref(),
-        mux_bin_override: mux_bin_override.as_deref(),
-        home: home.as_deref(),
-        xdg_runtime_dir: xdg_runtime_dir.as_deref(),
-    };
-    let darwin_temp = (cfg!(target_os = "macos")
-        && matches!(owod_socket_path_from(&open_env), Ok(None)))
-    .then(darwin_user_temp_dir)
-    .flatten();
-    open_env.darwin_user_temp_dir = darwin_temp.as_deref();
-    let target = select_open_target(&open_env);
-    thread::spawn(move || open_ui_with(target, &url, MUX_OPEN_TIMEOUT, open_in_browser));
-}
-
-/// Opens the URL in the default browser. A failure is logged, never fatal: the URL is printed.
-fn open_in_browser(url: &str) {
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    match Command::new(opener)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-    {
-        Ok(status) if status.success() => {}
-        Ok(status) => log_error("open browser", &format!("{opener} exited with {status}")),
-        Err(error) => log_error("open browser", &error),
-    }
 }
 
 fn say(options: &Options, rest: &[String]) -> Result<(), Failure> {
@@ -1018,7 +928,7 @@ mod tests {
         );
         assert_eq!(Failure::Usage(String::new()).exit_code(), 2);
         assert_eq!(Failure::BadEvent(String::new()).exit_code(), 2);
-        assert_eq!(Failure::AlreadyRunning.exit_code(), 1);
+        assert_eq!(Failure::Retired(String::new()).exit_code(), 1);
         assert_eq!(
             Failure::NotRunning.to_json(),
             r#"{"error":"not_running","message":"no server is running on this state folder"}"#
@@ -1416,7 +1326,7 @@ mod tests {
     }
 
     #[test]
-    fn open_ui_with_invokes_owo_ui_and_falls_back_on_failure() -> Result<(), String> {
+    fn try_open_in_owo_ui_invokes_cli_and_reports_failure() -> Result<(), String> {
         let base = TestDir::new("owo-ui-open")?;
         let argv_file = base.0.join("argv.txt");
         let sock_env_file = base.0.join("sock_env.txt");
@@ -1431,17 +1341,7 @@ mod tests {
         )?;
 
         let sock_path = base.0.join("owod.sock");
-        let mut browser_url = None;
-        open_ui_with(
-            OpenTarget::OwoUi {
-                bin: ok_bin,
-                socket: sock_path.clone(),
-            },
-            "http://127.0.0.1:1234/?t=abc#panel",
-            MUX_OPEN_TIMEOUT,
-            |url| browser_url = Some(url.to_string()),
-        );
-        assert_eq!(browser_url, None);
+        assert!(try_open_in_owo_ui(&ok_bin, &sock_path, MUX_OPEN_TIMEOUT));
         let recorded = fs::read_to_string(&argv_file).map_err(|error| error.to_string())?;
         assert_eq!(
             recorded.lines().collect::<Vec<_>>(),
@@ -1453,25 +1353,12 @@ mod tests {
 
         let fail_bin = base.0.join("owo-fail");
         write_exec(&fail_bin, "#!/bin/sh\nexit 1\n")?;
-        let mut fallback_url = None;
-        open_ui_with(
-            OpenTarget::OwoUi {
-                bin: fail_bin,
-                socket: sock_path,
-            },
-            "http://127.0.0.1:1234/?t=abc#panel",
-            MUX_OPEN_TIMEOUT,
-            |url| fallback_url = Some(url.to_string()),
-        );
-        assert_eq!(
-            fallback_url.as_deref(),
-            Some("http://127.0.0.1:1234/?t=abc#panel")
-        );
+        assert!(!try_open_in_owo_ui(&fail_bin, &sock_path, MUX_OPEN_TIMEOUT));
         Ok(())
     }
 
     #[test]
-    fn open_ui_with_invokes_mux_ctl_and_falls_back_on_failure() -> Result<(), String> {
+    fn try_open_in_mux_invokes_mux_ctl_and_reports_failure() -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
 
         let base = TestDir::new("mux-open")?;
@@ -1489,17 +1376,7 @@ mod tests {
             .map_err(|error| error.to_string())?;
 
         let sock_path = base.0.join("control.sock");
-        let mut browser_url = None;
-        open_ui_with(
-            OpenTarget::Mux {
-                bin: ok_bin,
-                socket: sock_path.clone(),
-            },
-            "http://127.0.0.1:1234/?t=abc#panel",
-            MUX_OPEN_TIMEOUT,
-            |url| browser_url = Some(url.to_string()),
-        );
-        assert_eq!(browser_url, None);
+        assert!(try_open_in_mux(&ok_bin, &sock_path, MUX_OPEN_TIMEOUT));
         let recorded = fs::read_to_string(&argv_file).map_err(|error| error.to_string())?;
         assert_eq!(
             recorded.lines().collect::<Vec<_>>(),
@@ -1514,38 +1391,11 @@ mod tests {
             ]
         );
 
-        // Failing owo-mux falls back to the browser with the URL.
         let fail_bin = base.0.join("mux-fail");
         fs::write(&fail_bin, "#!/bin/sh\nexit 1\n").map_err(|error| error.to_string())?;
         fs::set_permissions(&fail_bin, fs::Permissions::from_mode(0o700))
             .map_err(|error| error.to_string())?;
-        let mut fallback_url = None;
-        open_ui_with(
-            OpenTarget::Mux {
-                bin: fail_bin,
-                socket: sock_path,
-            },
-            "http://127.0.0.1:1234/?t=abc#panel",
-            MUX_OPEN_TIMEOUT,
-            |url| fallback_url = Some(url.to_string()),
-        );
-        assert_eq!(
-            fallback_url.as_deref(),
-            Some("http://127.0.0.1:1234/?t=abc#panel")
-        );
-
-        // Browser target calls browser directly.
-        let mut direct_url = None;
-        open_ui_with(
-            OpenTarget::Browser,
-            "http://127.0.0.1:1234/?t=abc#doctor",
-            MUX_OPEN_TIMEOUT,
-            |url| direct_url = Some(url.to_string()),
-        );
-        assert_eq!(
-            direct_url.as_deref(),
-            Some("http://127.0.0.1:1234/?t=abc#doctor")
-        );
+        assert!(!try_open_in_mux(&fail_bin, &sock_path, MUX_OPEN_TIMEOUT));
         Ok(())
     }
 }

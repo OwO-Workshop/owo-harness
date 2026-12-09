@@ -73,6 +73,16 @@ check "control-panel tarball holds the web page" \
     lists_tarball "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz" "control-panel-1.2.3/web/index.html"
 check "control-panel tarball leaves out the web tests" \
     bash -c '! tar -tzf "$1" | grep -q "/web/test"' _ "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz"
+check "control-panel tarball holds the drop-in component manifest" \
+    lists_tarball "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz" "control-panel-1.2.3/share/owo/components/harness.json"
+check "control-panel tarball holds the harness config schema" \
+    lists_tarball "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz" "control-panel-1.2.3/share/owo/schemas/v1/harness.schema.json"
+check "control-panel formula installs share/owo/components/harness.json" \
+    grep -qF '(share/"owo/components").install "share/owo/components/harness.json"' "$out/Formula/control-panel.rb"
+check "control-panel formula installs share/owo/schemas/v1/harness.schema.json" \
+    grep -qF '(share/"owo/schemas/v1").install "share/owo/schemas/v1/harness.schema.json"' "$out/Formula/control-panel.rb"
+check "control-panel formula caveats omit retired standalone serve command" \
+    bash -c '! grep -qF "control-panel serve" "$1"' _ "$out/Formula/control-panel.rb"
 check "owo-statusline tarball holds statusline.py under libexec" \
     lists_tarball "$out/owo-statusline-1.2.3-aarch64-apple-darwin.tar.gz" "owo-statusline-1.2.3/libexec/statusline.py"
 check "owo-harness-macros tarball holds the macros" \

@@ -14,7 +14,9 @@
   const routeOf = () => { const name = location.hash.slice(1); return name in ROUTES ? name : 'panel'; };
 
   const boot = () => {
-    const { esc, createBridge } = window.cp;
+    const { esc, createBridge, detectOwoUiHost, createOwoUiTransport } = window.cp;
+    const owoUiHost = detectOwoUiHost(window);
+    const hostBridge = window.owoHarnessBridge || (owoUiHost ? createOwoUiTransport(owoUiHost) : null);
     const css = document.getElementById('view-css');
     const notice = document.getElementById('cp-notice');
     let bridge = null;
@@ -23,8 +25,8 @@
     let hintTimer = null;
 
     const noticeFor = (route) => {
-      if (connection === 'ended') return { tone: 'ended', title: 'This session has ended', text: 'Ask your agent to open the control panel again.' };
-      if (connection === 'disconnected') return { tone: 'down', title: 'Disconnected - retrying', text: 'The control panel server isn\'t answering. This page reconnects by itself.' };
+      if (connection === 'ended') return { tone: 'ended', title: 'This session has ended', text: 'Reopen the Harness panel via `owo ui harness`.' };
+      if (connection === 'disconnected') return { tone: 'down', title: 'Disconnected - retrying', text: 'Waiting for `owo ui` / `owod` to answer. This panel reconnects by itself.' };
       const hello = bridge.state().hello;
       if (hintDue && (!hello || hello.flow !== route)) return { tone: 'hint', title: 'Nothing running here yet', text: HINTS[route] };
       return null;
@@ -51,6 +53,8 @@
       const mine = createBridge({
         flow: route,
         token,
+        hostBridge,
+        onTheme: (event) => { if (window.cpTheme) window.cpTheme.applyHostEvent(event); },
         onStatus: (status) => { if (bridge === mine) { connection = status; showNotice(); } },
       });
       bridge = mine;
@@ -63,7 +67,7 @@
       mine.subscribe(showNotice);
       hintTimer = setTimeout(() => { hintDue = true; showNotice(); }, HINT_AFTER_MS);
       showNotice();
-      mine.start();
+      if (hostBridge || token) mine.start();
     };
 
     window.addEventListener('hashchange', mount);

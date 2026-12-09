@@ -58,10 +58,12 @@ stage_companion() {
             cp "$bin_dir/owo-monitor" "$dest/libexec/"
             ;;
         control-panel)
-            mkdir -p "$dest/libexec"
+            mkdir -p "$dest/libexec" "$dest/share/owo/components" "$dest/share/owo/schemas/v1"
             cp "$bin_dir/control-panel" "$dest/libexec/"
             cp -R "$repo_root/tools/control-panel/web" "$dest/web"
             rm -rf "$dest/web/test"
+            cp "$repo_root/share/owo/components/harness.json" "$dest/share/owo/components/harness.json"
+            cp "$repo_root/.owo-spec/schemas/v1/harness.schema.json" "$dest/share/owo/schemas/v1/harness.schema.json"
             ;;
         owo-statusline)
             mkdir -p "$dest/libexec"

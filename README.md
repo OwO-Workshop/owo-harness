@@ -114,7 +114,7 @@ For architectural rationale and contracts, see [`docs/DESIGN-PLUGIN.md`](docs/DE
 - `templates/` — minimal machine-local blanks (`credentials/`, `extensions/{rules,voice}.md`).
 - `tools/` — companion tools kept untouched in-place for now:
   - `tools/monitor/` — **OwO Monitor**, the native Apple Silicon Rust TUI dashboard.
-  - `tools/control-panel/` — zero-dependency local-only (`127.0.0.1`) Rust browser control panel.
+  - `tools/control-panel/` — Harness control panel web bundle (mounted in `owo ui harness` via `share/owo/components/harness.json`) and zero-dependency Rust CLI helper.
   - `tools/statusline/` — stdlib Python status-line writer feeding `$OWO_HOME/cache/usage.txt`.
   - `tools/artifact/`, `tools/macros/`, `tools/ticket-close/`, `tools/aliases/`, `tools/lib/` — shell tools with opt-in `owo-mux` bridge support.
 - `.owo-spec/` — read-only synced mirror of [`OwO-Workshop/owo-spec`](https://github.com/OwO-Workshop/owo-spec) verified in CI (`check-owo-spec.yml`). See [`.owo-spec/products/owo-harness.md`](.owo-spec/products/owo-harness.md) for the full product design doc.

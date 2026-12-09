@@ -1,8 +1,8 @@
 # control-panel
 
-A local server and an agent CLI that let a coding agent drive a control panel in the browser. The agent writes events with `say` and `ask`; the page shows them and sends back answers and instructions, which the agent reads with `ask` and `inbox`. One Rust binary, standard library only, no dependencies. macOS and Linux.
+An agent CLI helper and static web panel bundle (`web/`) mounted inside the master `owo ui` shell via `share/owo/components/harness.json` (`ui_surface.bundle_dir`). One Rust binary, standard library only, no dependencies. macOS and Linux.
 
-The server binds `127.0.0.1` only. Every data request needs the token `serve` makes, and a browser `Origin` other than the server's own is refused, so no other site can read or post.
+The standalone `127.0.0.1` loopback HTTP server is retired in favor of the single master `owo ui` host (`owo ui harness`). Theme selection syncs with `owod` (`theme.set` / `/api/theme`) with `localStorage["control-panel-theme"]` kept only as an offline fallback cache.
 
 ## Commands
 
@@ -10,7 +10,7 @@ Every command takes `--state DIR`, the state folder, which defaults to `$OWO_HOM
 
 | Command | Does |
 |---|---|
-| `serve [--port N] [--web DIR] [--route panel\|doctor\|update\|install] [--no-browser]` | Runs the server in the foreground and opens the panel as an OwO Mux webview session (`owo ui harness`) when Mux is live, else in the default browser, unless `--no-browser`. Refuses if a server already runs on this state folder. Starts with an empty event log, `answers/` and `inbox/`. `--port` defaults to a free one, `--web` to `$OWO_HOME/harness/tools/control-panel/web`, `--route` to `panel` (the URL's `#` part). Its first line is `{"url", "port", "state"}` |
+| `serve [--route panel\|doctor\|update\|install] [--no-browser]` | Delegates to the master `owo ui` shell (`owo ui harness --detach`) when `owod.sock` + `owo` is live; otherwise fails closed with `{"error":"retired"}` directing callers to `owo ui harness`. Standalone HTTP serving is retired |
 | `say '<event json>'` | Appends one event to the log. Prints `{"ok": true, "seq": N}`, the event's place in the log |
 | `ask <id> '<question json>' [--timeout SECONDS]` | Appends the question unchanged, waits for its answer and prints it. The JSON is the whole event and must hold `"id":"<id>"` exactly |
 | `inbox [--timeout SECONDS]` | Waits for the next instruction from the page, prints it and moves it to `inbox/done/` |
@@ -35,7 +35,7 @@ An event is one line, at most 64 KB, and a single JSON object; anything else is 
 | Code | When | stdout |
 |---|---|---|
 | 0 | it worked | the result |
-| 1 | any other failure: a server already running, none to stop, I/O | `{"error": "already_running" \| "not_running" \| "io", "message"}` |
+| 1 | any other failure: retired standalone server, none to stop, I/O | `{"error": "retired" \| "not_running" \| "io", "message"}` |
 | 2 | a bad argument or event | `{"error": "usage" \| "bad_event", "message"}` |
 | 3 | `ask` or `inbox` timed out | `{"error": "timeout", "seconds": N}` |
 
@@ -112,9 +112,8 @@ prints:
 
 | File | What |
 |---|---|
-| `src/guard.rs` | the critical path, pure functions only: token compare, origin, id, static path, body size, event shape, and `route`, which decides every request |
-| `src/server.rs` | the HTTP server: reads a request, asks `guard::route`, serves it |
-| `src/store.rs` | the state folder: the locked event log, answer and inbox files, `server.json` |
-| `src/main.rs` | the commands |
-| `tests/guard_isolation.rs` | fails if `guard.rs` imports beyond `std::path::Path` or names I/O, the clock or logging |
-| `tests/server.rs` | end to end through the binary |
+| `src/guard.rs` | the critical path, pure functions only: id and event JSON validation |
+| `src/store.rs` | the state folder: the locked event log, answer and inbox files, legacy `server.json` read/cleanup |
+| `src/main.rs` | the commands (`serve` delegation to `owo ui harness`, `say`, `ask`, `inbox`, `status`, `stop`) |
+| `tests/guard_isolation.rs` | fails if `guard.rs` imports external items or names I/O, the clock or logging |
+| `tests/server.rs` | end to end CLI tests verifying standalone HTTP server retirement, `owo ui` delegation, and state commands |

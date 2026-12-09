@@ -11,19 +11,25 @@ class ControlPanel < Formula
   def install
     libexec.install "libexec/control-panel"
     pkgshare.install "web"
+    (share/"owo/components").install "share/owo/components/harness.json"
+    (share/"owo/schemas/v1").install "share/owo/schemas/v1/harness.schema.json"
   end
 
   def caveats
     <<~EOS
-      control-panel installs off $PATH at #{opt_libexec}/control-panel, with web
-      assets at #{opt_pkgshare}/web. Launch via `owo ui harness`, or run directly:
-        #{opt_libexec}/control-panel serve --web #{opt_pkgshare}/web
+      control-panel installs its UI panel bundle at #{opt_pkgshare}/web,
+      component manifest at #{HOMEBREW_PREFIX}/share/owo/components/harness.json,
+      and helper CLI off $PATH at #{opt_libexec}/control-panel.
+      Launch the panel inside the master UI shell via:
+        owo ui harness
     EOS
   end
 
   test do
     assert_match "arm64", shell_output("file #{libexec}/control-panel")
     assert_path_exists pkgshare/"web/index.html"
+    assert_path_exists share/"owo/components/harness.json"
+    assert_path_exists share/"owo/schemas/v1/harness.schema.json"
     assert_match '"running":false', shell_output("#{libexec}/control-panel status --state #{testpath}/state").delete(" ")
   end
 end
