@@ -11,13 +11,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use owo_ctl::{
     AbilityManifest, BackoffConfig, CallerOrigin, ClientIdentity, CommandInvokeParams,
-    CommandInvokeResult, CommandSpec, ConfigChangedParams, ConfigFile, CtlClient, CtlError,
-    DirWatcher, Envelope, ErrorCode, ErrorObject, EventSpec, FleetHealthEntry, FleetHealthStatus,
+    CommandInvokeResult, CommandSpec, ConfigChangedParams, CtlClient, CtlError, DirWatcher,
+    Envelope, ErrorCode, ErrorObject, EventSpec, FleetHealthEntry, FleetHealthStatus,
     HANDSHAKE_TIMEOUT_MS, HealthGetParams, HealthGetResult, HealthReportParams, HelloParams,
     HelloResult, HubDrainingParams, MAX_FRAME_BYTES, MAX_SUN_PATH_BYTES, PING_INTERVAL_MS,
     PROTOCOL_NAME, PROTOCOL_VERSION, PeerAuthPolicy, PeerRole, PollInterest, ReconnectMachine,
-    RegisterParams, RegisterResult, RiskTier, ServiceHealthStatus, SubsystemHealth, SurfaceKind,
-    SurfaceSpec, ThemePreset, ThemeSetParams, ThemeSetResult, UpdateDrainParams, UpdateDrainResult,
+    RegisterParams, RegisterResult, RiskTier, ServiceHealthStatus, SubsystemHealth, SurfaceSpec,
+    ThemePreset, ThemeSetParams, ThemeSetResult, UpdateDrainParams, UpdateDrainResult,
     UpdatePrepareParams, UpdatePrepareResult, VerifiedPeer, is_valid_approval_id,
     resolve_socket_path, wait_ready,
 };
@@ -197,7 +197,7 @@ pub fn build_ability_manifest() -> AbilityManifest {
     ];
 
     let surfaces = vec![SurfaceSpec {
-        surface: SurfaceKind::Harness,
+        surface: SERVICE_NAME.to_string(),
         path: None,
         title: "OwO Harness".to_string(),
         description: "Inspect $OWO_HOME skills, rules, audits, artifacts, and monitor telemetry."
@@ -258,7 +258,7 @@ pub struct HarnessCtlState {
     ctx: Arc<HarnessContext>,
     approvals_dir: Option<PathBuf>,
     current_theme: Option<ThemePreset>,
-    last_config: Option<(ConfigFile, u64, String)>,
+    last_config: Option<(String, u64, String)>,
     draining: bool,
     hub_reconnect_after_ms: Option<u64>,
 }
@@ -283,9 +283,9 @@ impl HarnessCtlState {
         self.current_theme
     }
 
-    /// Returns the last `(ConfigFile, generation, blake3)` applied via `config.changed`.
+    /// Returns the last `(file, generation, blake3)` applied via `config.changed`.
     #[must_use]
-    pub fn last_config(&self) -> Option<&(ConfigFile, u64, String)> {
+    pub fn last_config(&self) -> Option<&(String, u64, String)> {
         self.last_config.as_ref()
     }
 

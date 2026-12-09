@@ -16,13 +16,11 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use owo_ctl::{
-    BackoffConfig, CallerOrigin, ConfigFile, CtlClient, CtlError, CtlServerSession,
-    CtlUnixListener, Envelope, ErrorCode, ErrorObject, HealthGetResult, HealthReportParams,
-    HelloSnapshot, HubDrainingReason, HubHandoffMode, PROTOCOL_NAME, PROTOCOL_VERSION, PeerRole,
-    RegisterParams,
-    RegisterResult, RiskTier, ServerConfig, ServiceHealthStatus, SurfaceKind, ThemePreset,
-    ThemeSetResult, UpdateDrainResult, UpdatePrepareResult, VerifiedPeer, is_valid_approval_id,
-    read_frame, write_frame,
+    BackoffConfig, CallerOrigin, CtlClient, CtlError, CtlServerSession, CtlUnixListener, Envelope,
+    ErrorCode, ErrorObject, HealthGetResult, HealthReportParams, HelloSnapshot, HubDrainingReason,
+    HubHandoffMode, PROTOCOL_NAME, PROTOCOL_VERSION, PeerRole, RegisterParams, RegisterResult,
+    RiskTier, ServerConfig, ServiceHealthStatus, ThemePreset, ThemeSetResult, UpdateDrainResult,
+    UpdatePrepareResult, VerifiedPeer, is_valid_approval_id, read_frame, write_frame,
 };
 use owo_harness_mcp::ctl::{
     HarnessCtlState, HubClientConfig, HubClientStatus, build_ability_manifest, build_hello_params,
@@ -188,12 +186,7 @@ fn hello_and_register_conform_to_hello_schema_and_ability_manifest() -> Result<(
                 && c.requires_approval)
     );
     assert!(!manifest.events.is_empty());
-    assert!(
-        manifest
-            .surfaces
-            .iter()
-            .any(|s| s.surface == SurfaceKind::Harness)
-    );
+    assert!(manifest.surfaces.iter().any(|s| s.surface == "harness"));
 
     let register = build_register_params(Some(Path::new("/tmp/control.sock")));
     register.validate()?;
@@ -721,7 +714,10 @@ fn outbound_owod_sock_handshake_register_and_inbound_handlers_round_trip()
     }
 
     assert_eq!(state.current_theme(), Some(ThemePreset::Nord));
-    assert!(matches!(state.last_config(), Some((ConfigFile::HarnessToml, 2, _))));
+    assert!(matches!(
+        state.last_config(),
+        Some((file, 2, _)) if file == "harness.toml"
+    ));
     assert!(state.is_draining());
     assert_eq!(state.take_hub_reconnect_after_ms(), Some(100));
 
