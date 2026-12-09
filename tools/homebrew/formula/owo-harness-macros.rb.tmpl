@@ -10,21 +10,20 @@ class OwoHarnessMacros < Formula
 
   def install
     libexec.install "macros", "lib"
-    # The macros find macro-helpers.sh next to $0, so bin gets exec wrappers, not symlinks
-    %w[new-ticket new-chat].each do |macro|
-      (bin/macro).write_env_script libexec/"macros/#{macro}.sh", {}
-    end
+    chmod 0755, libexec/"macros/new-ticket.sh", libexec/"macros/new-chat.sh"
   end
 
   def caveats
     <<~EOS
       The macros read $OWO_HOME/machine.env; see #{opt_libexec}/macros/README.md.
-      Bind hotkeys to #{opt_bin}/new-ticket and #{opt_bin}/new-chat.
+      They install off $PATH under #{opt_libexec}/macros/ (new-ticket.sh, new-chat.sh)
+      for `owo harness` or hotkey bindings.
     EOS
   end
 
   test do
-    assert_predicate bin/"new-ticket", :executable?
+    assert_predicate libexec/"macros/new-ticket.sh", :executable?
+    assert_predicate libexec/"macros/new-chat.sh", :executable?
     helpers = libexec/"macros/macro-helpers.sh"
     system "bash", "-c", "OWO_HOME=#{testpath}/owo source #{helpers} && declare -F open_in_terminal"
   end

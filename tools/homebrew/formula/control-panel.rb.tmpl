@@ -9,21 +9,21 @@ class ControlPanel < Formula
   depends_on :macos
 
   def install
-    bin.install "bin/control-panel"
+    libexec.install "libexec/control-panel"
     pkgshare.install "web"
   end
 
   def caveats
     <<~EOS
-      The page ships at #{opt_pkgshare}/web. Point serve at it unless
-      $OWO_HOME/harness/tools/control-panel/web exists:
-        control-panel serve --web #{opt_pkgshare}/web
+      control-panel installs off $PATH at #{opt_libexec}/control-panel, with web
+      assets at #{opt_pkgshare}/web. Launch via `owo ui harness`, or run directly:
+        #{opt_libexec}/control-panel serve --web #{opt_pkgshare}/web
     EOS
   end
 
   test do
-    assert_match "arm64", shell_output("file #{bin}/control-panel")
+    assert_match "arm64", shell_output("file #{libexec}/control-panel")
     assert_path_exists pkgshare/"web/index.html"
-    assert_match '"running":false', shell_output("#{bin}/control-panel status --state #{testpath}/state").delete(" ")
+    assert_match '"running":false', shell_output("#{libexec}/control-panel status --state #{testpath}/state").delete(" ")
   end
 end

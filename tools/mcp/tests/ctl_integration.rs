@@ -34,7 +34,7 @@ use owo_harness_mcp::ipc::{
 use owo_harness_mcp::security::{
     McpPolicyTier, default_socket_path, legacy_socket_path, load_harness_mcp_policy,
 };
-use owo_harness_mcp::tools::HarnessContext;
+use owo_harness_mcp::tools::{HarnessContext, resolve_monitor_bin_with};
 use serde_json::{Map, Value, json};
 
 static NEXT_CTL_TMP_ID: AtomicU64 = AtomicU64::new(1);
@@ -858,6 +858,405 @@ fn standalone_control_sock_works_without_owod_and_security_errors_halt_without_f
         Arc::new(AtomicBool::new(false)),
     );
     assert_eq!(sec_status, HubClientStatus::SecurityHalted);
+
+    Ok(())
+}
+
+#[test]
+fn ability_manifest_has_complete_draft_2020_12_schemas_including_sync() -> Result<(), Box<dyn Error>>
+{
+    let manifest = build_ability_manifest();
+    manifest.validate()?;
+
+    let expected_commands = [
+        "harness.info",
+        "harness.list_skills",
+        "harness.list_docs",
+        "harness.read_doc",
+        "harness.list_audits",
+        "harness.list_artifacts",
+        "harness.monitor_snapshot",
+        "harness.propose_config_edit",
+        "harness.request_script_action",
+        "harness.sync",
+    ];
+    for name in expected_commands {
+        assert!(
+            manifest.commands.iter().any(|c| c.name == name),
+            "AbilityManifest missing expected command '{name}'"
+        );
+    }
+
+    for cmd in &manifest.commands {
+        assert_eq!(
+            cmd.input_schema.get("$schema").and_then(Value::as_str),
+            Some("https://json-schema.org/draft/2020-12/schema"),
+            "{} input_schema must declare Draft 2020-12 $schema",
+            cmd.name
+        );
+        assert_eq!(
+            cmd.input_schema.get("type").and_then(Value::as_str),
+            Some("object"),
+            "{} input_schema must have type=object",
+            cmd.name
+        );
+        assert_eq!(
+            cmd.input_schema
+                .get("additionalProperties")
+                .and_then(Value::as_bool),
+            Some(false),
+            "{} input_schema must set additionalProperties=false",
+            cmd.name
+        );
+        let props = cmd
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("{} missing properties object", cmd.name))?;
+        for (prop_name, prop_schema) in props {
+            let prop_obj = prop_schema
+                .as_object()
+                .ok_or_else(|| format!("{}.{prop_name} must be an object", cmd.name))?;
+            let desc = prop_obj
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            assert!(
+                !desc.is_empty(),
+                "{}.{prop_name} must include a non-empty description",
+                cmd.name
+            );
+            assert!(
+                prop_obj.contains_key("type"),
+                "{}.{prop_name} must include an explicit JSON Schema type",
+                cmd.name
+            );
+        }
+    }
+
+    let list_artifacts = manifest
+        .commands
+        .iter()
+        .find(|c| c.name == "harness.list_artifacts")
+        .ok_or("missing harness.list_artifacts")?;
+    assert_eq!(
+        list_artifacts.input_schema["properties"]["limit"]["default"],
+        json!(50)
+    );
+
+    let propose = manifest
+        .commands
+        .iter()
+        .find(|c| c.name == "harness.propose_config_edit")
+        .ok_or("missing harness.propose_config_edit")?;
+    assert!(
+        propose.input_schema["properties"]["key"]["enum"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty()),
+        "harness.propose_config_edit.key must declare enum of allowlisted keys"
+    );
+
+    let sync_cmd = manifest
+        .commands
+        .iter()
+        .find(|c| c.name == "harness.sync")
+        .ok_or("missing harness.sync")?;
+    assert_eq!(sync_cmd.risk_tier, RiskTier::Privileged);
+    assert!(sync_cmd.requires_approval);
+    assert_eq!(
+        sync_cmd.input_schema["properties"]["mode"]["default"],
+        json!("sync")
+    );
+    assert_eq!(
+        sync_cmd.input_schema["properties"]["mode"]["enum"],
+        json!(["sync", "doctor", "migrate", "bump", "uninstall"])
+    );
+    for flag in [
+        "doctor",
+        "offline",
+        "migrate",
+        "bump",
+        "uninstall",
+        "dry_run",
+        "auto_markdown",
+        "accept_personal",
+        "yes",
+    ] {
+        assert_eq!(
+            sync_cmd.input_schema["properties"][flag]["type"],
+            json!("boolean"),
+            "harness.sync.{flag} must be boolean"
+        );
+        assert_eq!(
+            sync_cmd.input_schema["properties"][flag]["default"],
+            json!(false),
+            "harness.sync.{flag} must default to false"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn harness_sync_doctor_runs_directly_and_mutating_modes_require_approval()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("sync")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(
+        tmp.path(),
+        Some("schema_version = 1\n[services.harness]\nmode = \"read-only\"\n"),
+    )?;
+
+    // Place fake libexec/owo-sync under $OWO_HOME/harness/libexec/owo-sync (off $PATH).
+    let libexec_dir = owo_home.join("harness/libexec");
+    fs::create_dir_all(&libexec_dir)?;
+    let fake_sync = libexec_dir.join("owo-sync");
+    fs::write(
+        &fake_sync,
+        "#!/bin/sh\necho \"fake-owo-sync args=$* owo_home=$OWO_HOME\"\nexit 0\n",
+    )?;
+    fs::set_permissions(&fake_sync, fs::Permissions::from_mode(0o755))?;
+
+    let ctx = Arc::new(HarnessContext::new(
+        owo_home.clone(),
+        config_dir.clone(),
+        None,
+    ));
+    let mut state = HarnessCtlState::new(ctx, Some(approvals_dir.clone()));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+
+    // 1. Read-only --doctor executes directly even under read-only mcp-policy.toml.
+    let doctor_res = state.handle_envelope(
+        Envelope::Req {
+            id: 1,
+            method: "command.invoke".to_string(),
+            params: json_map(json!({
+                "command": "harness.sync",
+                "arguments": { "doctor": true }
+            })),
+        },
+        &peer,
+    );
+    match doctor_res {
+        Some(Envelope::ResOk { result, .. }) => {
+            assert_eq!(result["output"]["mode"], json!("doctor"));
+            assert_eq!(result["output"]["ok"], json!(true));
+            let stdout = result["output"]["stdout"].as_str().unwrap_or("");
+            assert!(stdout.contains("--doctor"), "expected --doctor arg: {stdout}");
+        }
+        other => return Err(format!("expected ResOk for harness.sync --doctor, got {other:?}").into()),
+    }
+
+    // 2. Mutating sync/migrate/uninstall are PolicyDenied under read-only mcp-policy.toml.
+    for (req_id, args) in [
+        (2, json!({})),
+        (3, json!({ "offline": true })),
+        (4, json!({ "migrate": true })),
+        (5, json!({ "bump": true })),
+        (6, json!({ "uninstall": true })),
+    ] {
+        let denied = state.handle_envelope(
+            Envelope::Req {
+                id: req_id,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.sync",
+                    "arguments": args
+                })),
+            },
+            &peer,
+        );
+        match denied {
+            Some(Envelope::ResErr { error, .. }) => {
+                assert_eq!(error.code, ErrorCode::PolicyDenied);
+            }
+            other => return Err(format!("expected PolicyDenied for {args}, got {other:?}").into()),
+        }
+    }
+
+    // 3. Switch policy to prompt-user: mutating modes require Pillar 5 approval_token.
+    fs::write(
+        config_dir.join("mcp-policy.toml"),
+        "schema_version = 1\n[services.harness]\nmode = \"prompt-user\"\n",
+    )?;
+    for (req_id, args) in [
+        (7, json!({ "offline": true })),
+        (8, json!({ "migrate": true })),
+        (9, json!({ "uninstall": true })),
+    ] {
+        let gated = state.handle_envelope(
+            Envelope::Req {
+                id: req_id,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.sync",
+                    "arguments": args
+                })),
+            },
+            &peer,
+        );
+        match gated {
+            Some(Envelope::ResErr { error, .. }) => {
+                assert_eq!(error.code, ErrorCode::ApprovalRequired);
+                assert!(
+                    error
+                        .approval_id
+                        .as_deref()
+                        .is_some_and(is_valid_approval_id)
+                );
+            }
+            other => {
+                return Err(
+                    format!("expected ApprovalRequired for {args}, got {other:?}").into(),
+                );
+            }
+        }
+    }
+
+    // 4. With valid single-use approval_token, mutating sync stages a Micro-Approval Card (never auto-executes).
+    let apr_id = "apr_1170000000000001";
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let apr_path = approvals_dir.join(format!("{apr_id}.json"));
+    fs::write(
+        &apr_path,
+        serde_json::to_string(&json!({
+            "approved": true,
+            "service_id": "harness",
+            "command": "harness.sync",
+            "expires_at_unix_ms": now_ms + 60_000,
+        }))?,
+    )?;
+    fs::set_permissions(&apr_path, fs::Permissions::from_mode(0o600))?;
+
+    let approved = state.handle_envelope(
+        Envelope::Req {
+            id: 10,
+            method: "command.invoke".to_string(),
+            params: json_map(json!({
+                "command": "harness.sync",
+                "arguments": { "offline": true, "dry_run": true },
+                "approval_token": apr_id
+            })),
+        },
+        &peer,
+    );
+    match approved {
+        Some(Envelope::ResOk { result, .. }) => {
+            assert_eq!(result["output"]["status"], json!("prompt_user_required"));
+            assert_eq!(result["output"]["auto_execute_in_zone_b"], json!(false));
+            assert_eq!(result["output"]["card"]["executed"], json!(false));
+            assert_eq!(result["output"]["card"]["mode"], json!("sync"));
+            assert_eq!(
+                result["output"]["card"]["args"],
+                json!(["--offline", "--dry-run"])
+            );
+        }
+        other => return Err(format!("expected ResOk with staged card, got {other:?}").into()),
+    }
+
+    // 5. Conflicting modes are rejected with InvalidParams.
+    let conflict = state.handle_envelope(
+        Envelope::Req {
+            id: 11,
+            method: "command.invoke".to_string(),
+            params: json_map(json!({
+                "command": "harness.sync",
+                "arguments": { "doctor": true, "migrate": true }
+            })),
+        },
+        &peer,
+    );
+    match conflict {
+        Some(Envelope::ResErr { error, .. }) => {
+            assert_eq!(error.code, ErrorCode::InvalidParams);
+        }
+        other => return Err(format!("expected InvalidParams on conflict, got {other:?}").into()),
+    }
+
+    Ok(())
+}
+
+#[test]
+fn resolve_monitor_bin_finds_libexec_when_not_on_path() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("mon-resolve")?;
+    let owo_home = tmp.path().join("owo_home");
+    let config_dir = tmp.path().join("config");
+    fs::create_dir_all(&owo_home)?;
+    fs::create_dir_all(&config_dir)?;
+
+    // 1. Sibling libexec/owo-monitor next to `owo` on PATH (owo-monitor itself NOT on PATH).
+    let owo_prefix = tmp.path().join("prefix");
+    fs::create_dir_all(owo_prefix.join("bin"))?;
+    fs::create_dir_all(owo_prefix.join("libexec"))?;
+    let fake_owo = owo_prefix.join("bin/owo");
+    let sibling_monitor = owo_prefix.join("libexec/owo-monitor");
+    fs::write(&fake_owo, "#!/bin/sh\nexit 0\n")?;
+    fs::write(&sibling_monitor, "#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&fake_owo, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(&sibling_monitor, fs::Permissions::from_mode(0o755))?;
+
+    let found_sibling = resolve_monitor_bin_with(
+        None,
+        None,
+        None,
+        None,
+        &owo_home,
+        Some(owo_prefix.join("bin").as_os_str()),
+    );
+    assert_eq!(found_sibling.as_deref(), Some(sibling_monitor.as_path()));
+
+    // 2. Homebrew opt/owo/libexec/owo-monitor with empty PATH.
+    let brew_prefix = tmp.path().join("brew");
+    let brew_monitor = brew_prefix.join("opt/owo/libexec/owo-monitor");
+    fs::create_dir_all(brew_monitor.parent().ok_or("missing parent")?)?;
+    fs::write(&brew_monitor, "#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&brew_monitor, fs::Permissions::from_mode(0o755))?;
+
+    let found_brew = resolve_monitor_bin_with(
+        None,
+        None,
+        None,
+        Some(brew_prefix.as_path()),
+        &owo_home,
+        None,
+    );
+    assert_eq!(found_brew.as_deref(), Some(brew_monitor.as_path()));
+
+    // 3. $OWO_HOME/harness/tools/monitor/target/release/owo-monitor with empty PATH and no Homebrew match.
+    let release_monitor = owo_home.join("harness/tools/monitor/target/release/owo-monitor");
+    fs::create_dir_all(release_monitor.parent().ok_or("missing parent")?)?;
+    fs::write(
+        &release_monitor,
+        "#!/bin/sh\necho '{\"source\":\"fake-libexec-monitor\",\"ok\":true}'\n",
+    )?;
+    fs::set_permissions(&release_monitor, fs::Permissions::from_mode(0o755))?;
+
+    let found_release = resolve_monitor_bin_with(
+        None,
+        None,
+        None,
+        Some(tmp.path().join("empty-brew").as_path()),
+        &owo_home,
+        None,
+    );
+    assert_eq!(found_release.as_deref(), Some(release_monitor.as_path()));
+
+    // 4. Sibling libexec/owo-monitor next to current exe in libexec/.
+    let exe_libexec = tmp.path().join("exe-libexec");
+    fs::create_dir_all(&exe_libexec)?;
+    let exe_monitor = exe_libexec.join("owo-monitor");
+    fs::write(&exe_monitor, "#!/bin/sh\nexit 0\n")?;
+    fs::set_permissions(&exe_monitor, fs::Permissions::from_mode(0o755))?;
+    let fake_exe = exe_libexec.join("owo-harness-mcp");
+
+    let found_exe_sibling = resolve_monitor_bin_with(
+        None,
+        None,
+        Some(fake_exe.as_path()),
+        None,
+        &owo_home,
+        None,
+    );
+    assert_eq!(found_exe_sibling.as_deref(), Some(exe_monitor.as_path()));
 
     Ok(())
 }

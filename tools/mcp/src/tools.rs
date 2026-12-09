@@ -6,6 +6,7 @@
 //!   (`workspace.auto_execute_in_zone_b: false`): they stage Pillar 5 `prompt-user`
 //!   Micro-Approval Cards for explicit human confirmation (`owo ui approve`).
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -26,6 +27,174 @@ use crate::security::{
 
 /// Canonical service identifier advertised over Service RPC v1.
 pub const SERVICE_NAME: &str = "harness";
+
+/// JSON Schema Draft 2020-12 dialect URI declared on all `AbilityManifest` command schemas.
+pub const DRAFT_2020_12_SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
+
+/// Supported `harness.sync` operation modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncMode {
+    Sync,
+    Doctor,
+    Migrate,
+    Bump,
+    Uninstall,
+}
+
+impl SyncMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sync => "sync",
+            Self::Doctor => "doctor",
+            Self::Migrate => "migrate",
+            Self::Bump => "bump",
+            Self::Uninstall => "uninstall",
+        }
+    }
+}
+
+/// Validated arguments for `harness.sync` / `owo_harness_sync`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncRequest {
+    pub mode: SyncMode,
+    pub offline: bool,
+    pub dry_run: bool,
+    pub auto_markdown: bool,
+    pub accept_personal: bool,
+    pub yes: bool,
+}
+
+impl SyncRequest {
+    /// Returns `true` for read-only `--doctor` mode (executes directly without approval).
+    #[must_use]
+    pub const fn is_read_only(&self) -> bool {
+        matches!(self.mode, SyncMode::Doctor)
+    }
+
+    /// Builds the `libexec/owo-sync` CLI argument vector for this request.
+    #[must_use]
+    pub fn cli_args(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        match self.mode {
+            SyncMode::Sync => {}
+            SyncMode::Doctor => {
+                out.push("--doctor".to_string());
+                return out;
+            }
+            SyncMode::Migrate => out.push("--migrate".to_string()),
+            SyncMode::Bump => out.push("bump".to_string()),
+            SyncMode::Uninstall => out.push("--uninstall".to_string()),
+        }
+        if self.offline {
+            out.push("--offline".to_string());
+        }
+        if self.dry_run {
+            out.push("--dry-run".to_string());
+        }
+        if self.auto_markdown {
+            out.push("--auto-markdown".to_string());
+        }
+        if self.accept_personal {
+            out.push("--accept-personal".to_string());
+        }
+        if self.yes {
+            out.push("--yes".to_string());
+        }
+        out
+    }
+}
+
+/// Parses and validates `harness.sync` arguments, rejecting conflicting modes.
+pub fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncRequest, String> {
+    reject_extra_keys(
+        args,
+        &[
+            "mode",
+            "doctor",
+            "offline",
+            "migrate",
+            "bump",
+            "uninstall",
+            "dry_run",
+            "auto_markdown",
+            "accept_personal",
+            "yes",
+            "reason",
+        ],
+    )?;
+
+    let mut chosen_mode: Option<SyncMode> = None;
+    let mut set_mode = |next: SyncMode| -> Result<(), String> {
+        if let Some(prev) = chosen_mode
+            && prev != next
+        {
+            return Err(format!(
+                "conflicting sync modes: '{}' and '{}'",
+                prev.as_str(),
+                next.as_str()
+            ));
+        }
+        chosen_mode = Some(next);
+        Ok(())
+    };
+
+    if let Some(raw_mode) = args.get("mode") {
+        let s = raw_mode
+            .as_str()
+            .ok_or_else(|| "'mode' must be a string".to_string())?;
+        let parsed = match s {
+            "sync" => SyncMode::Sync,
+            "doctor" => SyncMode::Doctor,
+            "migrate" => SyncMode::Migrate,
+            "bump" => SyncMode::Bump,
+            "uninstall" => SyncMode::Uninstall,
+            other => {
+                return Err(format!(
+                    "unsupported sync mode '{other}' (expected sync, doctor, migrate, bump, or uninstall)"
+                ));
+            }
+        };
+        set_mode(parsed)?;
+    }
+
+    let parse_bool = |key: &str| -> Result<bool, String> {
+        match args.get(key) {
+            None => Ok(false),
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| format!("'{key}' must be a boolean")),
+        }
+    };
+
+    if parse_bool("doctor")? {
+        set_mode(SyncMode::Doctor)?;
+    }
+    if parse_bool("migrate")? {
+        set_mode(SyncMode::Migrate)?;
+    }
+    if parse_bool("bump")? {
+        set_mode(SyncMode::Bump)?;
+    }
+    if parse_bool("uninstall")? {
+        set_mode(SyncMode::Uninstall)?;
+    }
+
+    let offline = parse_bool("offline")?;
+    let dry_run = parse_bool("dry_run")?;
+    let auto_markdown = parse_bool("auto_markdown")?;
+    let accept_personal = parse_bool("accept_personal")?;
+    let yes = parse_bool("yes")?;
+
+    Ok(SyncRequest {
+        mode: chosen_mode.unwrap_or(SyncMode::Sync),
+        offline,
+        dry_run,
+        auto_markdown,
+        accept_personal,
+        yes,
+    })
+}
 
 /// Allowlisted Zone A harness actions that may be staged via `prompt-user` Micro-Approval Cards.
 const ALLOWED_SCRIPT_ACTIONS: &[&str] = &[
@@ -91,6 +260,7 @@ impl HarnessContext {
                 name: "owo_harness_info".to_string(),
                 description: "Inspect $OWO_HOME layout, non-secret harness.toml status (auto_execute_in_zone_b: false), and non-secret machine.env key names (read-only).".to_string(),
                 input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {},
                     "additionalProperties": false
@@ -102,6 +272,7 @@ impl HarnessContext {
                 name: "owo_harness_list_skills".to_string(),
                 description: "List installed OwO Harness and extension skills under $OWO_HOME (read-only).".to_string(),
                 input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {},
                     "additionalProperties": false
@@ -113,6 +284,7 @@ impl HarnessContext {
                 name: "owo_harness_list_docs".to_string(),
                 description: "List OwO Harness rules, guides, and audit markdown files under $OWO_HOME (read-only).".to_string(),
                 input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {},
                     "additionalProperties": false
@@ -124,6 +296,7 @@ impl HarnessContext {
                 name: "owo_harness_read_doc".to_string(),
                 description: "Read a safe, non-symlink, relative document inside $OWO_HOME (max 64 KiB; refuses RULE-036 secret/credential paths; read-only).".to_string(),
                 input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {
                         "path": {
@@ -143,6 +316,7 @@ impl HarnessContext {
                 name: "owo_harness_list_audits".to_string(),
                 description: "List audit log files in $OWO_HOME/audits/ with size and modified timestamp metadata (read-only).".to_string(),
                 input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {},
                     "additionalProperties": false
@@ -154,12 +328,14 @@ impl HarnessContext {
                 name: "owo_harness_list_artifacts".to_string(),
                 description: "List recorded local artifact metadata from $OWO_HOME/artifacts/log.tsv and latest.html status (read-only).".to_string(),
                 input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {
                         "limit": {
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 200,
+                            "default": 50,
                             "description": "Optional max number of recent artifact entries to return (default 50)."
                         }
                     },
@@ -172,6 +348,7 @@ impl HarnessContext {
                 name: "owo_harness_monitor_snapshot".to_string(),
                 description: "Capture a read-only OwO Monitor telemetry snapshot (CPU, memory, Apple Silicon IOReport metrics, disks, agent usage cache, active sessions).".to_string(),
                 input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {},
                     "additionalProperties": false
@@ -183,15 +360,18 @@ impl HarnessContext {
                 name: "owo_harness_propose_config_edit".to_string(),
                 description: "Stage a Pillar 5 prompt-user Micro-Approval Card to edit a non-secret key in ~/.config/owo/harness.toml (never writes silently; rejects workspace.auto_execute_in_zone_b=true).".to_string(),
                 input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {
                         "key": {
                             "type": "string",
+                            "enum": ALLOWED_CONFIG_KEYS,
                             "minLength": 1,
                             "maxLength": 128,
                             "description": "Dotted harness.toml key (e.g. 'monitor.refresh_interval_ms')."
                         },
                         "value": {
+                            "type": ["string", "integer", "number", "boolean"],
                             "description": "Proposed non-secret scalar value for the key."
                         },
                         "reason": {
@@ -210,17 +390,19 @@ impl HarnessContext {
                 name: "owo_harness_request_script_action".to_string(),
                 description: "Stage a Pillar 5 prompt-user Micro-Approval Card for an allowlisted Zone A harness action (never auto-executed from Zone B; workspace.auto_execute_in_zone_b=false).".to_string(),
                 input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["sync", "artifact_open", "ticket_close", "new_ticket", "new_chat"],
+                            "enum": ALLOWED_SCRIPT_ACTIONS,
                             "description": "Allowlisted Zone A harness action name."
                         },
                         "args": {
                             "type": "array",
                             "items": { "type": "string", "maxLength": 256 },
                             "maxItems": 16,
+                            "default": [],
                             "description": "Optional validated arguments for the staged action."
                         },
                         "reason": {
@@ -230,6 +412,75 @@ impl HarnessContext {
                         }
                     },
                     "required": ["action"],
+                    "additionalProperties": false
+                }),
+                read_only: false,
+                destructive: true,
+            },
+            ServiceToolDef {
+                name: "owo_harness_sync".to_string(),
+                description: "Run or stage OwO Harness sync via libexec/owo-sync: read-only --doctor executes directly; mutating modes (sync, migrate, bump, uninstall) require Pillar 5 prompt-user approval.".to_string(),
+                input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
+                    "type": "object",
+                    "properties": {
+                        "mode": {
+                            "type": "string",
+                            "enum": ["sync", "doctor", "migrate", "bump", "uninstall"],
+                            "default": "sync",
+                            "description": "Sync operation mode ('doctor' is read-only; other modes require Pillar 5 approval)."
+                        },
+                        "doctor": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Run read-only harness health check (--doctor) directly without approval."
+                        },
+                        "offline": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Use local repo and cached $OWO_HOME/packs with zero network (--offline)."
+                        },
+                        "migrate": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Run one-time migration from legacy concatenated rules (--migrate; requires approval)."
+                        },
+                        "bump": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Inspect upstream pack diffs and bump pinned SHAs (bump; requires approval)."
+                        },
+                        "uninstall": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Restore latest migrate backup and remove staged plugin (--uninstall; requires approval)."
+                        },
+                        "dry_run": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Print planned actions without mutating files (--dry-run)."
+                        },
+                        "auto_markdown": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Auto-approve verified 0-hook/0-MCP packs during bump (--auto-markdown)."
+                        },
+                        "accept_personal": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Accept personal rules during migrate (--accept-personal)."
+                        },
+                        "yes": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Assume yes on bump prompts (--yes)."
+                        },
+                        "reason": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "Short rationale displayed on the Micro-Approval Card for mutating sync modes."
+                        }
+                    },
                     "additionalProperties": false
                 }),
                 read_only: false,
@@ -296,6 +547,7 @@ impl HarnessContext {
                 reject_extra_keys(args_obj, &["action", "args", "reason"])?;
                 self.tool_request_script_action(args_obj)
             }
+            "sync" => self.tool_sync(args_obj),
             other => Err(format!("unknown owo_harness tool '{other}'")),
         }
     }
@@ -588,19 +840,85 @@ impl HarnessContext {
         stage_prompt_user_reply(&approval_id, card)
     }
 
+    fn tool_sync(&self, args: &Map<String, Value>) -> Result<ToolCallResult, String> {
+        let req = parse_sync_request(args)?;
+        let sync_bin = self.resolve_sync_bin();
+
+        if req.is_read_only() {
+            let Some(bin) = sync_bin else {
+                return Err("libexec/owo-sync not found".to_string());
+            };
+            let output = Command::new(&bin)
+                .args(req.cli_args())
+                .env("OWO_HOME", &self.owo_home)
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| format!("failed to execute '{}': {e}", bin.display()))?;
+            let stdout = String::from_utf8_lossy(
+                &output.stdout[..output.stdout.len().min(MAX_DOC_BYTES)],
+            )
+            .into_owned();
+            let stderr = String::from_utf8_lossy(
+                &output.stderr[..output.stderr.len().min(MAX_DOC_BYTES)],
+            )
+            .into_owned();
+            return json_ok(&json!({
+                "mode": "doctor",
+                "ok": output.status.success(),
+                "exit_code": output.status.code(),
+                "sync_bin": bin,
+                "stdout": stdout,
+                "stderr": stderr,
+            }));
+        }
+
+        let reason = validate_optional_reason(
+            args,
+            "Agent requested mutating OwO Harness sync operation",
+        )?;
+        let approval_id = next_approval_id("harness-sync");
+        let card = json!({
+            "id": approval_id,
+            "service": SERVICE_NAME,
+            "kind": "zone_a_sync_action",
+            "mode": req.mode.as_str(),
+            "args": req.cli_args(),
+            "sync_bin": sync_bin,
+            "reason": reason,
+            "auto_execute_in_zone_b": false,
+            "executed": false,
+        });
+
+        stage_prompt_user_reply(&approval_id, card)
+    }
+
     fn resolve_monitor_bin(&self) -> Option<PathBuf> {
-        if let Some(ref bin) = self.monitor_bin
-            && bin.is_file()
-        {
-            return Some(bin.clone());
-        }
-        if let Some(env_bin) = std::env::var_os("OWO_MONITOR_BIN").filter(|v| !v.is_empty()) {
-            let p = PathBuf::from(env_bin);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        find_on_path("owo-monitor")
+        let env_bin = std::env::var_os("OWO_MONITOR_BIN");
+        let current_exe = std::env::current_exe().ok();
+        let homebrew_prefix = std::env::var_os("HOMEBREW_PREFIX").map(PathBuf::from);
+        let path_var = std::env::var_os("PATH");
+        resolve_monitor_bin_with(
+            self.monitor_bin.as_deref(),
+            env_bin.as_deref(),
+            current_exe.as_deref(),
+            homebrew_prefix.as_deref(),
+            &self.owo_home,
+            path_var.as_deref(),
+        )
+    }
+
+    fn resolve_sync_bin(&self) -> Option<PathBuf> {
+        let env_bin = std::env::var_os("OWO_SYNC_BIN");
+        let current_exe = std::env::current_exe().ok();
+        let homebrew_prefix = std::env::var_os("HOMEBREW_PREFIX").map(PathBuf::from);
+        let path_var = std::env::var_os("PATH");
+        resolve_sync_bin_with(
+            env_bin.as_deref(),
+            current_exe.as_deref(),
+            homebrew_prefix.as_deref(),
+            &self.owo_home,
+            path_var.as_deref(),
+        )
     }
 }
 
@@ -787,9 +1105,143 @@ fn read_usage_tsv(path: &Path) -> Value {
     })
 }
 
-fn find_on_path(binary: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
+/// Resolves `libexec/owo-monitor` off `$PATH` before falling back to `$PATH`:
+/// 1. Explicit `monitor_bin` path
+/// 2. `OWO_MONITOR_BIN` override
+/// 3. Sibling `libexec/owo-monitor` next to the current executable or `owo` on `$PATH`
+/// 4. Homebrew `opt/owo/libexec/owo-monitor` and `opt/owo-monitor/libexec/owo-monitor`
+/// 5. `$OWO_HOME/harness/tools/monitor/target/release/owo-monitor`
+/// 6. `$PATH` fallback (`owo-monitor`)
+#[must_use]
+pub fn resolve_monitor_bin_with(
+    explicit: Option<&Path>,
+    env_bin: Option<&OsStr>,
+    current_exe: Option<&Path>,
+    homebrew_prefix: Option<&Path>,
+    owo_home: &Path,
+    path_var: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(bin) = explicit
+        && bin.is_file()
+    {
+        return Some(bin.to_path_buf());
+    }
+    if let Some(raw) = env_bin.filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(raw);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(found) = find_sibling_libexec("owo-monitor", current_exe, path_var) {
+        return Some(found);
+    }
+    if let Some(found) = find_homebrew_libexec(
+        "owo-monitor",
+        &["owo", "owo-monitor"],
+        homebrew_prefix,
+    ) {
+        return Some(found);
+    }
+    let release_bin = owo_home.join("harness/tools/monitor/target/release/owo-monitor");
+    if release_bin.is_file() {
+        return Some(release_bin);
+    }
+    find_on_path_in("owo-monitor", path_var)
+}
+
+/// Resolves `libexec/owo-sync` off `$PATH` (env override, sibling `libexec/`, Homebrew `opt/owo/libexec/`,
+/// `$OWO_HOME/harness/libexec/owo-sync`, and legacy `$OWO_HOME/harness/bin/owo-sync` fallback).
+#[must_use]
+pub fn resolve_sync_bin_with(
+    env_bin: Option<&OsStr>,
+    current_exe: Option<&Path>,
+    homebrew_prefix: Option<&Path>,
+    owo_home: &Path,
+    path_var: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(raw) = env_bin.filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(raw);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(found) = find_sibling_libexec("owo-sync", current_exe, path_var) {
+        return Some(found);
+    }
+    if let Some(found) = find_homebrew_libexec("owo-sync", &["owo"], homebrew_prefix) {
+        return Some(found);
+    }
+    let harness_libexec = owo_home.join("harness/libexec/owo-sync");
+    if harness_libexec.is_file() {
+        return Some(harness_libexec);
+    }
+    let legacy_bin = owo_home.join("harness/bin/owo-sync");
+    if legacy_bin.is_file() {
+        return Some(legacy_bin);
+    }
+    None
+}
+
+fn find_sibling_libexec(
+    binary: &str,
+    current_exe: Option<&Path>,
+    path_var: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(exe) = current_exe
+        && let Some(dir) = exe.parent()
+    {
+        let same_dir = dir.join(binary);
+        if same_dir.is_file() {
+            return Some(same_dir);
+        }
+        if let Some(prefix) = dir.parent() {
+            let sibling_libexec = prefix.join("libexec").join(binary);
+            if sibling_libexec.is_file() {
+                return Some(sibling_libexec);
+            }
+        }
+    }
+    if let Some(owo_bin) = find_on_path_in("owo", path_var)
+        && let Some(bin_dir) = owo_bin.parent()
+    {
+        if let Some(prefix) = bin_dir.parent() {
+            let sibling_libexec = prefix.join("libexec").join(binary);
+            if sibling_libexec.is_file() {
+                return Some(sibling_libexec);
+            }
+        }
+        let nested_libexec = bin_dir.join("libexec").join(binary);
+        if nested_libexec.is_file() {
+            return Some(nested_libexec);
+        }
+    }
+    None
+}
+
+fn find_homebrew_libexec(
+    binary: &str,
+    formula_names: &[&str],
+    homebrew_prefix: Option<&Path>,
+) -> Option<PathBuf> {
+    let default_prefixes = [Path::new("/opt/homebrew"), Path::new("/usr/local")];
+    let prefixes: Vec<&Path> = match homebrew_prefix {
+        Some(p) if !p.as_os_str().is_empty() => vec![p],
+        _ => default_prefixes.to_vec(),
+    };
+    for prefix in prefixes {
+        for formula in formula_names {
+            let candidate = prefix.join("opt").join(formula).join("libexec").join(binary);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn find_on_path_in(binary: &str, path_var: Option<&OsStr>) -> Option<PathBuf> {
+    let path_var = path_var?;
+    for dir in std::env::split_paths(path_var) {
         let candidate = dir.join(binary);
         if candidate.is_file() {
             return Some(candidate);

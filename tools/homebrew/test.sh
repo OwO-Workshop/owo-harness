@@ -52,6 +52,8 @@ for name in $names; do
     check "$name formula needs no Rust toolchain" bash -c '! grep -q "\"rust\"" "$1"' _ "$formula"
     check "$name formula pulls in no other OwO product" bash -c '! grep -qE "depends_on \"[^\"]*owo" "$1"' _ "$formula"
     check "$name formula is valid Ruby" bash -c 'ruby -c "$1" >/dev/null' _ "$formula"
+    check "$name formula installs into libexec" grep -qF "libexec.install" "$formula"
+    check "$name formula has no standalone bin.install" bash -c '! grep -qE "bin\.install|\(bin/" "$1"' _ "$formula"
     check "SHA256SUMS.txt lists $name" grep -qF "$sha  $name-1.2.3-aarch64-apple-darwin.tar.gz" "$out/SHA256SUMS.txt"
 done
 
@@ -59,16 +61,20 @@ check "SHA256SUMS.txt passes shasum -a 256 -c" bash -c 'cd "$1" && shasum -a 256
 check "SHA256SUMS.txt is sorted by filename" bash -c 'awk "{print \$2}" "$1/SHA256SUMS.txt" | LC_ALL=C sort -c' _ "$out"
 check "legacy SHA256SUMS is not emitted" test ! -e "$out/SHA256SUMS"
 
-check "owo-monitor tarball holds the binary" \
-    lists_tarball "$out/owo-monitor-1.2.3-aarch64-apple-darwin.tar.gz" "owo-monitor-1.2.3/bin/owo-monitor"
-check "control-panel tarball holds the binary" \
-    lists_tarball "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz" "control-panel-1.2.3/bin/control-panel"
+check "owo-monitor tarball holds the binary under libexec" \
+    lists_tarball "$out/owo-monitor-1.2.3-aarch64-apple-darwin.tar.gz" "owo-monitor-1.2.3/libexec/owo-monitor"
+check "owo-monitor tarball has no bin/ entry" \
+    bash -c '! tar -tzf "$1" | grep -q "/bin/"' _ "$out/owo-monitor-1.2.3-aarch64-apple-darwin.tar.gz"
+check "control-panel tarball holds the binary under libexec" \
+    lists_tarball "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz" "control-panel-1.2.3/libexec/control-panel"
+check "control-panel tarball has no bin/ entry" \
+    bash -c '! tar -tzf "$1" | grep -q "/bin/"' _ "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz"
 check "control-panel tarball holds the web page" \
     lists_tarball "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz" "control-panel-1.2.3/web/index.html"
 check "control-panel tarball leaves out the web tests" \
     bash -c '! tar -tzf "$1" | grep -q "/web/test"' _ "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz"
-check "owo-statusline tarball holds statusline.py" \
-    lists_tarball "$out/owo-statusline-1.2.3-aarch64-apple-darwin.tar.gz" "owo-statusline-1.2.3/statusline.py"
+check "owo-statusline tarball holds statusline.py under libexec" \
+    lists_tarball "$out/owo-statusline-1.2.3-aarch64-apple-darwin.tar.gz" "owo-statusline-1.2.3/libexec/statusline.py"
 check "owo-harness-macros tarball holds the macros" \
     lists_tarball "$out/owo-harness-macros-1.2.3-aarch64-apple-darwin.tar.gz" "owo-harness-macros-1.2.3/macros/new-ticket.sh"
 check "owo-harness-macros tarball holds the shared lib the macros source" \

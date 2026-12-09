@@ -1,12 +1,12 @@
 #!/bin/bash
 set -euo pipefail
-# Offline integration test suite for bin/owo-sync (RULE-030 / PROG-006).
+# Offline integration test suite for libexec/owo-sync (RULE-030 / PROG-006).
 # Uses local bare git repos + mock agy/claude stubs on PATH — zero internet access.
 # Run: bash scripts/test-sync.sh
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
-owo_sync_bin="$repo_root/bin/owo-sync"
+owo_sync_bin="$repo_root/libexec/owo-sync"
 
 scratch_root="$(mktemp -d)"
 trap 'rm -rf -- "$scratch_root"' EXIT
@@ -316,14 +316,14 @@ base_clean_path="$(clean_system_path "$scratch_root/clean-bin")"
 # ---------------------------------------------------------------------------
 # 1. Binary presence, syntax, help, and CLI argument validation
 # ---------------------------------------------------------------------------
-check "bin/owo-sync exists and is executable" [ -x "$owo_sync_bin" ]
+check "libexec/owo-sync exists and is executable" [ -x "$owo_sync_bin" ]
 
 if [ ! -x "$owo_sync_bin" ]; then
-    echo "FAIL  bin/owo-sync missing or not executable — skipping runtime tests"
+    echo "FAIL  libexec/owo-sync missing or not executable — skipping runtime tests"
     exit 1
 fi
 
-check "bin/owo-sync passes bash -n" bash -n "$owo_sync_bin"
+check "libexec/owo-sync passes bash -n" bash -n "$owo_sync_bin"
 
 help_out="$("$owo_sync_bin" --help 2>&1)"
 check_contains "--help mentions --migrate" "--migrate" "$help_out"

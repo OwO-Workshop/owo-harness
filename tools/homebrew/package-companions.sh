@@ -54,17 +54,19 @@ stage_companion() {
     mkdir -p "$dest"
     case "$1" in
         owo-monitor)
-            mkdir -p "$dest/bin"
-            cp "$bin_dir/owo-monitor" "$dest/bin/"
+            mkdir -p "$dest/libexec"
+            cp "$bin_dir/owo-monitor" "$dest/libexec/"
             ;;
         control-panel)
-            mkdir -p "$dest/bin"
-            cp "$bin_dir/control-panel" "$dest/bin/"
+            mkdir -p "$dest/libexec"
+            cp "$bin_dir/control-panel" "$dest/libexec/"
             cp -R "$repo_root/tools/control-panel/web" "$dest/web"
             rm -rf "$dest/web/test"
             ;;
         owo-statusline)
-            cp "$repo_root/tools/statusline/statusline.py" "$repo_root/tools/statusline/README.md" "$dest/"
+            mkdir -p "$dest/libexec"
+            cp "$repo_root/tools/statusline/statusline.py" "$dest/libexec/"
+            cp "$repo_root/tools/statusline/README.md" "$dest/"
             ;;
         owo-harness-macros)
             cp -R "$repo_root/tools/macros" "$dest/macros"

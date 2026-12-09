@@ -9,9 +9,9 @@ class OwoStatusline < Formula
   depends_on :macos
 
   def install
-    libexec.install "statusline.py"
+    libexec.install "libexec/statusline.py"
     chmod 0755, libexec/"statusline.py"
-    bin.install_symlink libexec/"statusline.py" => "owo-statusline"
+    libexec.install_symlink libexec/"statusline.py" => "owo-statusline"
     doc.install "README.md"
   end
 
@@ -19,7 +19,7 @@ class OwoStatusline < Formula
     payload = '{"model":{"display_name":"TestModel"},"context_window":{"used_percentage":42}}'
     ENV["NO_COLOR"] = "1"
     ENV["OWO_HOME"] = (testpath/"owo").to_s
-    output = pipe_output("#{bin}/owo-statusline", payload)
+    output = pipe_output("#{libexec}/owo-statusline", payload)
     assert_match "TestModel", output
     assert_match "ctx 42%", output
   end

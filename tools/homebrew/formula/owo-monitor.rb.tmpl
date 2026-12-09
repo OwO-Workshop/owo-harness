@@ -9,18 +9,19 @@ class OwoMonitor < Formula
   depends_on :macos
 
   def install
-    bin.install "bin/owo-monitor"
+    libexec.install "libexec/owo-monitor"
   end
 
   def caveats
     <<~EOS
-      statusline.py no longer ships in this formula's libexec. If your status line
-      ran #{opt_libexec}/statusline.py, install OwO-Workshop/tap/owo-statusline and
-      point it at #{HOMEBREW_PREFIX}/bin/owo-statusline instead.
+      owo-monitor installs off $PATH at #{opt_libexec}/owo-monitor.
+      Run it via `owo monitor` (or `owo harness monitor_snapshot`).
+      statusline.py ships separately in OwO-Workshop/tap/owo-statusline at
+      #{HOMEBREW_PREFIX}/opt/owo-statusline/libexec/owo-statusline.
     EOS
   end
 
   test do
-    assert_match "arm64", shell_output("file #{bin}/owo-monitor")
+    assert_match "arm64", shell_output("file #{libexec}/owo-monitor")
   end
 end
