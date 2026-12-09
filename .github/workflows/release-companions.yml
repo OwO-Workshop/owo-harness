@@ -41,8 +41,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
 
       - name: Verify annotated tag
         if: github.event_name == 'push'
@@ -132,10 +130,10 @@ jobs:
           NOTARY_KEY_PATH="${SIGNING_DIR}/notary-api-key.p8"
           NOTARY_ZIP="${SIGNING_DIR}/companions-notary.zip"
           cleanup_signing() {
-            rm -rf -- "$SIGNING_DIR"
             if [ -e "$KEYCHAIN_PATH" ]; then
               security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
             fi
+            rm -rf -- "$SIGNING_DIR"
           }
           trap cleanup_signing EXIT
 
@@ -188,15 +186,16 @@ jobs:
                 cp "${bin_dir}/${binary}" "${notary_stage}/${binary}"
               done
               ditto -c -k --keepParent -- "$notary_stage" "$NOTARY_ZIP"
+              notary_rc=0
               notary_out="$(xcrun notarytool submit "$NOTARY_ZIP" \
                 --key "$NOTARY_KEY_PATH" \
                 --key-id "$NOTARY_KEY_ID" \
                 --issuer "$NOTARY_ISSUER_ID" \
-                --wait 2>&1)"
+                --wait 2>&1)" || notary_rc=$?
               printf '%s\n' "$notary_out"
               rm -f -- "$NOTARY_ZIP" "$NOTARY_KEY_PATH"
-              if ! grep -q "status: Accepted" <<< "$notary_out"; then
-                echo "ERROR: Companion binaries notarization did not succeed (expected status: Accepted)" >&2
+              if [ "$notary_rc" -ne 0 ] || ! grep -q "status: Accepted" <<< "$notary_out"; then
+                printf 'ERROR: Companion binaries notarization failed (exit=%s, expected status: Accepted)\n' "$notary_rc" >&2
                 exit 1
               fi
             else
