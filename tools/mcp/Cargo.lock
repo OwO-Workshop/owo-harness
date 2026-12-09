@@ -33,7 +33,6 @@ dependencies = [
 name = "owo-harness-mcp"
 version = "0.1.0"
 dependencies = [
- "libc",
  "owo-ctl",
  "serde",
  "serde_json",

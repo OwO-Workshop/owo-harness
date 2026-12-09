@@ -3,11 +3,11 @@
 
 use std::env;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use owo_ctl::is_valid_approval_id;
+use owo_ctl::{is_valid_approval_id, verify_socket_dir};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -477,7 +477,13 @@ pub enum McpPolicyTier {
 
 impl McpPolicyTier {
     fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().trim_matches('"') {
+        let trimmed = raw.trim();
+        let unquoted = trimmed
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(trimmed);
+        match unquoted {
             "off" => Some(Self::Off),
             "read-only" | "read_only" => Some(Self::ReadOnly),
             "prompt-user" | "prompt_user" => Some(Self::PromptUser),
@@ -531,6 +537,14 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> McpPolicyTier {
         let val = v.trim();
         match (section.as_str(), key) {
             ("", "schema_version") if val == "1" => schema_ok = true,
+            ("", "fail_closed_on_invalid") if val != "true" => {
+                parse_error = true;
+                break;
+            }
+            ("", "immutable_via_mcp") if val != "true" => {
+                parse_error = true;
+                break;
+            }
             ("", "default_action") => match McpPolicyTier::parse(val) {
                 Some(tier) => default_tier = Some(tier),
                 None => {
@@ -538,7 +552,11 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> McpPolicyTier {
                     break;
                 }
             },
-            ("services", "harness") | ("services.harness", "tier" | "action") => {
+            ("services.harness", "allow_execution") if val != "false" => {
+                parse_error = true;
+                break;
+            }
+            ("services", "harness") | ("services.harness", "mode" | "tier" | "action") => {
                 match McpPolicyTier::parse(val) {
                     Some(tier) => harness_tier = Some(tier),
                     None => {
@@ -605,8 +623,8 @@ fn is_secret_string(s: &str) -> bool {
     false
 }
 
-/// Verifies an on-disk Pillar 5 Micro-Approval Card (`<approvals_dir>/<token>.json`)
-/// for standalone mode when `owod` is absent.
+/// Verifies and consumes a single-use on-disk Pillar 5 Micro-Approval Card
+/// (`<approvals_dir>/<token>.json`) for standalone mode when `owod` is absent.
 pub fn verify_standalone_approval_token(
     approvals_dir: &Path,
     token: &str,
@@ -615,11 +633,19 @@ pub fn verify_standalone_approval_token(
     if !is_valid_approval_id(token) {
         return Err(format!("invalid approval_token format '{token}'"));
     }
+    verify_socket_dir(approvals_dir)
+        .map_err(|e| format!("insecure approvals directory: {e}"))?;
+    let dir_meta = fs::symlink_metadata(approvals_dir)
+        .map_err(|e| format!("failed to stat approvals directory: {e}"))?;
+
     let path = approvals_dir.join(format!("{token}.json"));
     let meta = fs::symlink_metadata(&path)
         .map_err(|_| format!("approval token '{token}' not found"))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err("approval record must be a regular non-symlink file".to_string());
+    }
+    if meta.uid() != dir_meta.uid() {
+        return Err("approval record is not owned by current user".to_string());
     }
     let mode = meta.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
@@ -654,14 +680,21 @@ pub fn verify_standalone_approval_token(
             "approval record command '{command}' does not match '{expected_command}'"
         ));
     }
-    if let Some(expires_at_ms) = parsed.get("expires_at_unix_ms").and_then(Value::as_u64) {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        if now_ms > expires_at_ms {
-            return Err("approval token has expired".to_string());
-        }
+    let expires_at_ms = parsed
+        .get("expires_at_unix_ms")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "approval record missing required expires_at_unix_ms".to_string())?;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if now_ms > expires_at_ms {
+        let _ = fs::remove_file(&path);
+        return Err("approval token has expired".to_string());
     }
+
+    // Consume single-use token atomically so it cannot be replayed.
+    fs::remove_file(&path)
+        .map_err(|e| format!("failed to consume single-use approval token: {e}"))?;
     Ok(())
 }

@@ -7,7 +7,6 @@ description = "Pillar 5 standalone MCP server, 0600 AF_UNIX Service RPC v1 endpo
 publish = false
 
 [dependencies]
-libc = "=0.2.191"
 owo-ctl = { path = "../../.owo-spec/crates/owo-ctl" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"

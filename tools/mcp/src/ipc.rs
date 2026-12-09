@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use owo_ctl::{CtlUnixListener, PeerAuthPolicy, VerifiedPeer};
+pub use owo_ctl::{CtlUnixListener, VerifiedPeer};
 
 /// OwO Service RPC protocol version (matches `owo-ipc::SERVICE_RPC_VERSION`).
 pub const SERVICE_RPC_VERSION: u32 = 1;
@@ -253,11 +253,6 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, value: &T) -> Result<
 /// Verifies peer credentials on a connected `AF_UNIX` stream socket via `owo-ctl` (fail-closed).
 pub fn verify_peer(fd: RawFd) -> Result<PeerCredentials, String> {
     owo_ctl::verify_peer(fd).map_err(|e| e.to_string())
-}
-
-/// Ensures `dir` exists as a non-symlink directory owned by `geteuid()` with mode `0700`.
-pub fn ensure_secure_socket_dir(dir: &Path) -> Result<(), String> {
-    owo_ctl::ensure_socket_dir(dir).map_err(|e| e.to_string())
 }
 
 /// Binds a hardened `0600` `AF_UNIX` listener at `socket_path` via `owo-ctl::CtlUnixListener`.

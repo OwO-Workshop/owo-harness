@@ -7,7 +7,7 @@ use std::env;
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::thread;
 
 use owo_harness_mcp::ctl::{HubClientConfig, HubClientStatus, run_hub_client_loop};
@@ -130,10 +130,8 @@ fn main() {
                 }
             };
 
-            let hub_shutdown = Arc::new(AtomicBool::new(false));
             if env::var_os("OWO_DISABLE_HUB").as_deref() != Some(std::ffi::OsStr::new("1")) {
                 let hub_ctx = Arc::clone(&ctx);
-                let hub_flag = Arc::clone(&hub_shutdown);
                 let hub_cfg = HubClientConfig {
                     direct_socket_path: Some(socket_path.clone()),
                     approvals_dir: default_approvals_dir(),
@@ -142,7 +140,8 @@ fn main() {
                 if let Err(e) = thread::Builder::new()
                     .name("owo-harness-ctl".to_string())
                     .spawn(move || {
-                        let status = run_hub_client_loop(hub_ctx, hub_cfg, hub_flag);
+                        let status =
+                            run_hub_client_loop(hub_ctx, hub_cfg, Arc::new(AtomicBool::new(false)));
                         if status == HubClientStatus::SecurityHalted {
                             eprintln!(
                                 "owo-harness-mcp: owod.sock client halted on security violation (fail-closed)"
@@ -175,10 +174,6 @@ fn main() {
                         eprintln!("owo-harness-mcp: accept error: {e}");
                     }
                 }
-            }
-            #[allow(unreachable_code)]
-            {
-                hub_shutdown.store(true, Ordering::Relaxed);
             }
         }
         Mode::PrintTools | Mode::Help | Mode::Version => {}

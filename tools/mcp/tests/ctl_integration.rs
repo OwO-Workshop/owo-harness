@@ -247,18 +247,29 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
     fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o644))?;
     assert_eq!(load_harness_mcp_policy(&config_off), McpPolicyTier::Off);
 
-    // 3. Valid 0600 mcp-policy.toml with prompt-user tier.
+    // 2b. Canonical schema form with allow_execution = true fails closed to Off.
+    fs::write(
+        &policy_path,
+        "schema_version = 1\n[services.harness]\nmode = \"prompt-user\"\nallow_execution = true\n",
+    )?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
+    assert_eq!(load_harness_mcp_policy(&config_off), McpPolicyTier::Off);
+
+    // 3. Valid 0600 canonical mcp-policy.toml with [services.harness] mode = "prompt-user".
     let tmp2 = TempDir::new("cmd-ok")?;
     let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(
         tmp2.path(),
-        Some("schema_version = 1\n[services]\nharness = \"prompt-user\"\n"),
+        Some(
+            "schema_version = 1\ndefault_action = \"off\"\nfail_closed_on_invalid = true\nimmutable_via_mcp = true\n[services.harness]\nmode = \"prompt-user\"\nallow_execution = false\n",
+        ),
     )?;
+    fs::write(owo_home.join("harness/rules/sample.json"), "{\"ok\":true}\n")?;
     assert_eq!(
         load_harness_mcp_policy(&config_dir),
         McpPolicyTier::PromptUser
     );
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
-    let mut state = HarnessCtlState::new(ctx, Some(approvals_dir.clone()));
+    let mut state = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir.clone()));
 
     // 3a. Read-only harness.info routes directly.
     let info_reply = state
@@ -293,6 +304,30 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
             );
         }
         other => return Err(format!("expected ResOk for harness.info, got {other:?}").into()),
+    }
+
+    // 3a-2. harness.read_doc on a .json file still returns {"content": "<string>"} per output_schema.
+    let doc_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 5,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.read_doc",
+                    "arguments": { "path": "harness/rules/sample.json" }
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing read_doc reply")?;
+    match doc_reply {
+        Envelope::ResOk { result, .. } => {
+            assert_eq!(
+                result.get("output").and_then(|o| o.get("content")),
+                Some(&Value::String("{\"ok\":true}\n".to_string()))
+            );
+        }
+        other => return Err(format!("expected ResOk for read_doc json, got {other:?}").into()),
     }
 
     // 3b. RULE-036 secret path & secret payload -> SECRET_REJECTED.
@@ -403,6 +438,47 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
             );
         }
         other => return Err(format!("expected ResOk with approval_token, got {other:?}").into()),
+    }
+
+    // 3e-2. Replaying the consumed single-use token is rejected with ApprovalRequired.
+    let replay_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 13,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.request_script_action",
+                    "arguments": { "action": "sync", "args": ["--check"] },
+                    "approval_token": token
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing replay reply")?;
+    match replay_reply {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::ApprovalRequired),
+        other => return Err(format!("expected ApprovalRequired on token replay, got {other:?}").into()),
+    }
+
+    // 3e-3. Missing approvals_dir fails closed with ApprovalRequired even with valid token syntax.
+    let mut state_no_dir = HarnessCtlState::new(Arc::clone(&ctx), None);
+    let no_dir_reply = state_no_dir
+        .handle_envelope(
+            Envelope::Req {
+                id: 15,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.request_script_action",
+                    "arguments": { "action": "sync" },
+                    "approval_token": "apr_fedcba9876543210fedc"
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing no_dir reply")?;
+    match no_dir_reply {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::ApprovalRequired),
+        other => return Err(format!("expected ApprovalRequired without approvals_dir, got {other:?}").into()),
     }
 
     // 3f. Attempting workspace.auto_execute_in_zone_b = true is ALWAYS PolicyDenied even with a token.
