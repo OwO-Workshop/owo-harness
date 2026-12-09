@@ -30,32 +30,19 @@ owo_mux_bin() {
         printf '%s' "$resolved"
         return 0
     fi
-    local candidate
+    set --
     if [ -n "${HOME:-}" ]; then
-        candidate="$HOME/Applications/OwO Mux.app/Contents/MacOS/owo-mux"
-        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-            printf '%s' "$candidate"
-            return 0
-        fi
-    fi
-    candidate="/Applications/OwO Mux.app/Contents/MacOS/owo-mux"
-    if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-        printf '%s' "$candidate"
-        return 0
-    fi
-    if [ -n "${HOME:-}" ]; then
-        for candidate in \
+        set -- \
+            "$HOME/Applications/OwO Mux.app/Contents/MacOS/owo-mux" \
             "$HOME/.local/bin/owo-mux" \
-            "$HOME/.cargo/bin/owo-mux"; do
-            if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-                printf '%s' "$candidate"
-                return 0
-            fi
-        done
+            "$HOME/.cargo/bin/owo-mux"
     fi
-    for candidate in \
+    set -- "$@" \
+        "/Applications/OwO Mux.app/Contents/MacOS/owo-mux" \
         "/opt/homebrew/bin/owo-mux" \
-        "/usr/local/bin/owo-mux"; do
+        "/usr/local/bin/owo-mux"
+    local candidate
+    for candidate in "$@"; do
         if [ -f "$candidate" ] && [ -x "$candidate" ]; then
             printf '%s' "$candidate"
             return 0

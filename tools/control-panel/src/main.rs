@@ -399,17 +399,12 @@ struct OpenEnv<'a> {
     xdg_runtime_dir: Option<&'a OsStr>,
 }
 
-/// Validates a control socket path against `SPEC.md` §2.1: absolute UTF-8, `<= 103` bytes,
-/// no NUL or ASCII control bytes (`< 0x20`), and no `..` path segments.
-fn is_valid_ctl_socket_path(path: &Path) -> bool {
+/// Validates socket path syntax: absolute UTF-8, no ASCII control bytes (`< 0x20`), no `..` segments.
+fn is_safe_socket_path_syntax(path: &Path) -> bool {
     let Some(text) = path.to_str() else {
         return false;
     };
-    if text.is_empty()
-        || !text.starts_with('/')
-        || text.len() > MAX_SUN_PATH_BYTES
-        || text.bytes().any(|byte| byte < 0x20)
-    {
+    if text.is_empty() || !text.starts_with('/') || text.bytes().any(|byte| byte < 0x20) {
         return false;
     }
     !path
@@ -417,8 +412,38 @@ fn is_valid_ctl_socket_path(path: &Path) -> bool {
         .any(|component| matches!(component, std::path::Component::ParentDir))
 }
 
+/// Validates a control socket path against `SPEC.md` §2.1: safe syntax and `<= 103` UTF-8 bytes.
+fn is_valid_ctl_socket_path(path: &Path) -> bool {
+    is_safe_socket_path_syntax(path)
+        && path
+            .to_str()
+            .is_some_and(|text| text.len() <= MAX_SUN_PATH_BYTES)
+}
+
+/// Builds a platform-standard per-user socket path under `Library/Application Support/` (macOS)
+/// or `$XDG_RUNTIME_DIR` / `~/.local/share/` (Linux).
+fn platform_socket_path(
+    home: Option<&OsStr>,
+    xdg_runtime_dir: Option<&OsStr>,
+    relative: &str,
+) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        home.filter(|value| !value.is_empty())
+            .map(|dir| Path::new(dir).join("Library/Application Support").join(relative))
+    } else {
+        xdg_runtime_dir
+            .filter(|value| !value.is_empty())
+            .map(|dir| Path::new(dir).join(relative))
+            .or_else(|| {
+                home.filter(|value| !value.is_empty())
+                    .map(|dir| Path::new(dir).join(".local/share").join(relative))
+            })
+    }
+}
+
 /// Resolves `owod.sock` per `SPEC.md` §2.1 (`SUN_LEN <= 103`).
-/// Returns `Err(())` when an explicit `OWO_CTL_SOCK` fails validation (fail-closed).
+/// Returns `Err(())` when an explicit `OWO_CTL_SOCK` or `OWO_RUNTIME_DIR` fails syntax validation
+/// (or `OWO_CTL_SOCK` exceeds 103 bytes), failing closed.
 fn owod_socket_path_from(env: &OpenEnv<'_>) -> Result<Option<PathBuf>, ()> {
     if let Some(explicit) = env.ctl_socket_override.filter(|value| !value.is_empty()) {
         let path = PathBuf::from(explicit);
@@ -428,25 +453,14 @@ fn owod_socket_path_from(env: &OpenEnv<'_>) -> Result<Option<PathBuf>, ()> {
     }
     if let Some(runtime_dir) = env.runtime_dir.filter(|value| !value.is_empty()) {
         let candidate = Path::new(runtime_dir).join("owod.sock");
+        if !is_safe_socket_path_syntax(&candidate) {
+            return Err(());
+        }
         if is_valid_ctl_socket_path(&candidate) {
             return Ok(Some(candidate));
         }
-    }
-    let default_candidate = if cfg!(target_os = "macos") {
-        env.home
-            .filter(|value| !value.is_empty())
-            .map(|dir| Path::new(dir).join("Library/Application Support/owo/owod.sock"))
-    } else {
-        env.xdg_runtime_dir
-            .filter(|value| !value.is_empty())
-            .map(|dir| Path::new(dir).join("owo/owod.sock"))
-            .or_else(|| {
-                env.home
-                    .filter(|value| !value.is_empty())
-                    .map(|dir| Path::new(dir).join(".local/share/owo/owod.sock"))
-            })
-    };
-    if let Some(candidate) = default_candidate
+    } else if let Some(candidate) =
+        platform_socket_path(env.home, env.xdg_runtime_dir, "owo/owod.sock")
         && is_valid_ctl_socket_path(&candidate)
     {
         return Ok(Some(candidate));
@@ -466,18 +480,7 @@ fn canonical_mux_socket_path_from(
     home: Option<&OsStr>,
     xdg_runtime_dir: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        home.filter(|value| !value.is_empty())
-            .map(|dir| Path::new(dir).join("Library/Application Support/owo/mux/control.sock"))
-    } else {
-        xdg_runtime_dir
-            .filter(|value| !value.is_empty())
-            .map(|dir| Path::new(dir).join("owo/mux/control.sock"))
-            .or_else(|| {
-                home.filter(|value| !value.is_empty())
-                    .map(|dir| Path::new(dir).join(".local/share/owo/mux/control.sock"))
-            })
-    }
+    platform_socket_path(home, xdg_runtime_dir, "owo/mux/control.sock")
 }
 
 /// 1-release compat fallback for legacy `owo-mux/control.sock`; remove in Wave 4b.
@@ -485,18 +488,7 @@ fn legacy_mux_socket_path_from(
     home: Option<&OsStr>,
     xdg_runtime_dir: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        home.filter(|value| !value.is_empty())
-            .map(|dir| Path::new(dir).join("Library/Application Support/owo-mux/control.sock"))
-    } else {
-        xdg_runtime_dir
-            .filter(|value| !value.is_empty())
-            .map(|dir| Path::new(dir).join("owo-mux/control.sock"))
-            .or_else(|| {
-                home.filter(|value| !value.is_empty())
-                    .map(|dir| Path::new(dir).join(".local/share/owo-mux/control.sock"))
-            })
-    }
+    platform_socket_path(home, xdg_runtime_dir, "owo-mux/control.sock")
 }
 
 /// Fail-closed check that `path` is a non-symlink `0600` Unix socket in a non-symlink,
@@ -569,30 +561,24 @@ fn resolve_owo_mux_binary_from(
             .then(|| PathBuf::from(explicit))
             .filter(|path| is_executable_file(path));
     }
-    let app_bundle_candidates = home
-        .filter(|value| !value.is_empty())
-        .map(|dir| Path::new(dir).join("Applications/OwO Mux.app/Contents/MacOS/owo-mux"))
-        .into_iter()
-        .chain([PathBuf::from(
-            "/Applications/OwO Mux.app/Contents/MacOS/owo-mux",
-        )]);
-    let legacy_home_candidates = home
+    let home_candidates = home
         .filter(|value| !value.is_empty())
         .into_iter()
         .flat_map(|dir| {
             let base = Path::new(dir);
             [
+                base.join("Applications/OwO Mux.app/Contents/MacOS/owo-mux"),
                 base.join(".local/bin/owo-mux"),
                 base.join(".cargo/bin/owo-mux"),
             ]
         });
-    let legacy_system_candidates = [
+    let system_candidates = [
+        PathBuf::from("/Applications/OwO Mux.app/Contents/MacOS/owo-mux"),
         PathBuf::from("/opt/homebrew/bin/owo-mux"),
         PathBuf::from("/usr/local/bin/owo-mux"),
     ];
-    app_bundle_candidates
-        .chain(legacy_home_candidates)
-        .chain(legacy_system_candidates)
+    home_candidates
+        .chain(system_candidates)
         .find(|path| is_executable_file(path))
 }
 
@@ -625,7 +611,11 @@ fn select_open_target(env: &OpenEnv<'_>) -> OpenTarget {
         .mux_socket_override
         .filter(|value| !value.is_empty())
     {
-        match probe_socket(Path::new(explicit)) {
+        let path = Path::new(explicit);
+        if !is_safe_socket_path_syntax(path) {
+            return OpenTarget::Browser;
+        }
+        match probe_socket(path) {
             SocketProbe::Safe(socket) => Some(socket),
             SocketProbe::Absent | SocketProbe::Unsafe => return OpenTarget::Browser,
         }
@@ -694,10 +684,12 @@ fn run_opener_with_timeout(command: &mut Command, context: &str, timeout: Durati
     }
 }
 
-/// Invokes `owo ui harness --detach` with null stdio and a timeout.
-fn try_open_in_owo_ui(bin: &Path, timeout: Duration) -> bool {
+/// Invokes `owo ui harness --detach` bound to the validated `owod.sock` with null stdio and a timeout.
+fn try_open_in_owo_ui(bin: &Path, socket: &Path, timeout: Duration) -> bool {
     let mut command = Command::new(bin);
-    command.args(["ui", "harness", "--detach"]);
+    command
+        .env("OWO_CTL_SOCK", socket)
+        .args(["ui", "harness", "--detach"]);
     run_opener_with_timeout(&mut command, "open owo ui", timeout)
 }
 
@@ -718,7 +710,7 @@ fn open_ui_with(
     open_browser: impl FnOnce(&str),
 ) {
     let opened = match target {
-        OpenTarget::OwoUi { bin, .. } => try_open_in_owo_ui(&bin, timeout),
+        OpenTarget::OwoUi { bin, socket } => try_open_in_owo_ui(&bin, &socket, timeout),
         OpenTarget::Mux { bin, socket } => try_open_in_mux(&bin, &socket, timeout),
         OpenTarget::Browser => false,
     };
@@ -732,17 +724,33 @@ fn darwin_user_temp_dir() -> Option<OsString> {
     if !cfg!(target_os = "macos") {
         return None;
     }
-    let output = Command::new("/usr/bin/getconf")
+    let output = match Command::new("/usr/bin/getconf")
         .arg("DARWIN_USER_TEMP_DIR")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .ok()?;
+    {
+        Ok(output) => output,
+        Err(error) => {
+            log_error("getconf DARWIN_USER_TEMP_DIR", &error);
+            return None;
+        }
+    };
     if !output.status.success() {
+        log_error(
+            "getconf DARWIN_USER_TEMP_DIR",
+            &format!("exited with {}", output.status),
+        );
         return None;
     }
-    let trimmed = String::from_utf8(output.stdout).ok()?;
-    let trimmed = trimmed.trim_end_matches(['\r', '\n']);
+    let text = match String::from_utf8(output.stdout) {
+        Ok(text) => text,
+        Err(error) => {
+            log_error("decode DARWIN_USER_TEMP_DIR", &error);
+            return None;
+        }
+    };
+    let trimmed = text.trim_end_matches(['\r', '\n']);
     (!trimmed.is_empty()).then(|| OsString::from(trimmed))
 }
 
@@ -756,25 +764,22 @@ fn open_ui(url: String) {
     let mux_bin_override = env::var_os("OWO_MUX_BIN");
     let home = env::var_os("HOME");
     let xdg_runtime_dir = env::var_os("XDG_RUNTIME_DIR");
-    let needs_darwin_fallback = cfg!(target_os = "macos")
-        && ctl_socket_override.as_deref().is_none_or(OsStr::is_empty)
-        && runtime_dir.as_deref().is_none_or(OsStr::is_empty)
-        && home.as_deref().is_some_and(|dir| {
-            !is_valid_ctl_socket_path(
-                &Path::new(dir).join("Library/Application Support/owo/owod.sock"),
-            )
-        });
-    let darwin_temp = needs_darwin_fallback.then(darwin_user_temp_dir).flatten();
-    let target = select_open_target(&OpenEnv {
+    let mut open_env = OpenEnv {
         ctl_socket_override: ctl_socket_override.as_deref(),
         runtime_dir: runtime_dir.as_deref(),
-        darwin_user_temp_dir: darwin_temp.as_deref(),
+        darwin_user_temp_dir: None,
         owo_bin_override: owo_bin_override.as_deref(),
         mux_socket_override: mux_socket_override.as_deref(),
         mux_bin_override: mux_bin_override.as_deref(),
         home: home.as_deref(),
         xdg_runtime_dir: xdg_runtime_dir.as_deref(),
-    });
+    };
+    let darwin_temp = (cfg!(target_os = "macos")
+        && matches!(owod_socket_path_from(&open_env), Ok(None)))
+    .then(darwin_user_temp_dir)
+    .flatten();
+    open_env.darwin_user_temp_dir = darwin_temp.as_deref();
+    let target = select_open_target(&open_env);
     thread::spawn(move || open_ui_with(target, &url, MUX_OPEN_TIMEOUT, open_in_browser));
 }
 
@@ -1112,14 +1117,18 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         static SHORT_COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let seq = SHORT_COUNTER.fetch_add(1, Ordering::SeqCst);
-        // Keep macOS sun_path <= 103 bytes when binding Library/Application Support/... sockets.
-        let path = env::temp_dir().join(format!("o{seq}"));
-        if path.exists() {
-            fs::remove_dir_all(&path).map_err(|error| error.to_string())?;
+        let pid_tag = (std::process::id() as usize) % 256;
+        // Keep macOS sun_path <= 103 bytes while avoiding collisions across concurrent test runs.
+        for _ in 0..64 {
+            let seq = SHORT_COUNTER.fetch_add(1, Ordering::SeqCst);
+            let path = env::temp_dir().join(format!("o{:02x}{seq}", pid_tag));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(TestDir(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.to_string()),
+            }
         }
-        fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-        Ok(TestDir(path))
+        Err("could not allocate unique short test directory".to_string())
     }
 
     fn bind_test_socket(
@@ -1352,12 +1361,35 @@ mod tests {
             Ok(Some(runtime_sock))
         );
 
+        // Invalid OWO_RUNTIME_DIR syntax must fail closed (Err), never fall through to HOME.
+        for bad_runtime in ["/tmp/../evil", "relative/dir", "/tmp/bad\tdir"] {
+            assert_eq!(
+                owod_socket_path_from(&OpenEnv {
+                    runtime_dir: Some(OsStr::new(bad_runtime)),
+                    home: Some(base.0.as_os_str()),
+                    ..OpenEnv::default()
+                }),
+                Err(())
+            );
+        }
+
         if cfg!(target_os = "macos") {
             let long_home = format!("/Users/{}", "x".repeat(70));
             let expected = base.0.join("owo/owod.sock");
             assert_eq!(
                 owod_socket_path_from(&OpenEnv {
                     home: Some(OsStr::new(&long_home)),
+                    darwin_user_temp_dir: Some(base.0.as_os_str()),
+                    ..OpenEnv::default()
+                }),
+                Ok(Some(expected.clone()))
+            );
+            // Overlong OWO_RUNTIME_DIR falls back to DARWIN_USER_TEMP_DIR, not HOME.
+            let long_runtime = format!("/{}", "r".repeat(MAX_SUN_PATH_BYTES));
+            assert_eq!(
+                owod_socket_path_from(&OpenEnv {
+                    runtime_dir: Some(OsStr::new(&long_runtime)),
+                    home: Some(base.0.as_os_str()),
                     darwin_user_temp_dir: Some(base.0.as_os_str()),
                     ..OpenEnv::default()
                 }),
@@ -1387,12 +1419,14 @@ mod tests {
     fn open_ui_with_invokes_owo_ui_and_falls_back_on_failure() -> Result<(), String> {
         let base = TestDir::new("owo-ui-open")?;
         let argv_file = base.0.join("argv.txt");
+        let sock_env_file = base.0.join("sock_env.txt");
         let ok_bin = base.0.join("owo-ok");
         write_exec(
             &ok_bin,
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nexit 0\n",
-                argv_file.display()
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nprintf '%s' \"$OWO_CTL_SOCK\" > \"{}\"\nexit 0\n",
+                argv_file.display(),
+                sock_env_file.display(),
             ),
         )?;
 
@@ -1413,6 +1447,9 @@ mod tests {
             recorded.lines().collect::<Vec<_>>(),
             vec!["ui", "harness", "--detach"]
         );
+        let recorded_sock =
+            fs::read_to_string(&sock_env_file).map_err(|error| error.to_string())?;
+        assert_eq!(recorded_sock, sock_path.to_string_lossy());
 
         let fail_bin = base.0.join("owo-fail");
         write_exec(&fail_bin, "#!/bin/sh\nexit 1\n")?;
