@@ -143,6 +143,8 @@ run_check() {
     section "Aliases bash tests"
     bash -n tools/aliases/aliases.sh
     bash -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && alias new-chat >/dev/null && alias new-ticket >/dev/null && alias caffeine | grep -q "owo monitor" && alias monitor | grep -q "owo monitor" && ! alias system-tui >/dev/null 2>&1 && test -n "$OWO_HOME"'
+    bash -c 'tmp_bin="$(mktemp -d)" && trap "rm -rf -- \"$tmp_bin\"" EXIT && printf "#!/bin/sh\nexit 0\n" > "$tmp_bin/owo" && chmod +x "$tmp_bin/owo" && PATH="$tmp_bin:$PATH" source tools/aliases/aliases.sh && alias new-chat | grep -q "owo harness new-chat" && alias new-ticket | grep -q "owo harness new-ticket" && alias artifact | grep -q "owo harness artifact"'
+    bash -c 'PATH="/usr/bin:/bin" source tools/aliases/aliases.sh && alias new-chat | grep -q "tools/macros/new-chat.sh" && alias new-ticket | grep -q "tools/macros/new-ticket.sh" && alias artifact | grep -q "tools/artifact/artifact.sh"'
 
     section "OWO_HOME, OwO Mux, and aliases zsh tests"
     if command -v zsh >/dev/null 2>&1; then

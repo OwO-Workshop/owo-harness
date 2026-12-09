@@ -60,7 +60,7 @@ fn main() {
         }
     };
 
-    match mode {
+    let explicit_path = match mode {
         Mode::Help => {
             println!(
                 "owo-harness-mcp {}\n\
@@ -89,8 +89,8 @@ fn main() {
             }
             return;
         }
-        Mode::ServeSocket(_) => {}
-    }
+        Mode::ServeSocket(path) => path,
+    };
 
     let Some(owo_home) = resolve_owo_home() else {
         eprintln!("owo-harness-mcp: cannot resolve $OWO_HOME (both OWO_HOME and HOME are unset)");
@@ -103,66 +103,61 @@ fn main() {
 
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
 
-    match mode {
-        Mode::ServeSocket(explicit_path) => {
-            let Some(socket_path) = explicit_path.or_else(default_socket_path) else {
-                eprintln!("owo-harness-mcp: cannot resolve default socket path");
-                std::process::exit(1);
-            };
-            let listener = match bind_secure_unix_socket(&socket_path) {
-                Ok(l) => l,
-                Err(e) => {
-                    eprintln!("owo-harness-mcp: {e}");
-                    std::process::exit(1);
-                }
-            };
+    let Some(socket_path) = explicit_path.or_else(default_socket_path) else {
+        eprintln!("owo-harness-mcp: cannot resolve default socket path");
+        std::process::exit(1);
+    };
+    let listener = match bind_secure_unix_socket(&socket_path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("owo-harness-mcp: {e}");
+            std::process::exit(1);
+        }
+    };
 
-            if env::var_os("OWO_DISABLE_HUB").as_deref() != Some(std::ffi::OsStr::new("1")) {
-                let hub_ctx = Arc::clone(&ctx);
-                let hub_cfg = HubClientConfig {
-                    direct_socket_path: Some(socket_path.clone()),
-                    approvals_dir: default_approvals_dir(),
-                    ..HubClientConfig::default()
-                };
+    if env::var_os("OWO_DISABLE_HUB").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        let hub_ctx = Arc::clone(&ctx);
+        let hub_cfg = HubClientConfig {
+            direct_socket_path: Some(socket_path.clone()),
+            approvals_dir: default_approvals_dir(),
+            ..HubClientConfig::default()
+        };
+        if let Err(e) = thread::Builder::new()
+            .name("owo-harness-ctl".to_string())
+            .spawn(move || {
+                let status =
+                    run_hub_client_loop(hub_ctx, hub_cfg, Arc::new(AtomicBool::new(false)));
+                if status == HubClientStatus::SecurityHalted {
+                    eprintln!(
+                        "owo-harness-mcp: owod.sock client halted on security violation (fail-closed)"
+                    );
+                }
+            })
+        {
+            eprintln!("owo-harness-mcp: failed to spawn owod.sock client: {e}");
+        }
+    }
+
+    loop {
+        match listener.accept_verified() {
+            Ok((stream, peer)) => {
+                let handler = Arc::clone(&ctx);
                 if let Err(e) = thread::Builder::new()
-                    .name("owo-harness-ctl".to_string())
+                    .name("owo-harness-rpc".to_string())
                     .spawn(move || {
-                        let status =
-                            run_hub_client_loop(hub_ctx, hub_cfg, Arc::new(AtomicBool::new(false)));
-                        if status == HubClientStatus::SecurityHalted {
-                            eprintln!(
-                                "owo-harness-mcp: owod.sock client halted on security violation (fail-closed)"
-                            );
+                        if let Err(err) =
+                            serve_verified_rpc_connection(stream, peer, handler.as_ref())
+                        {
+                            eprintln!("owo-harness-mcp: rpc connection error: {err}");
                         }
                     })
                 {
-                    eprintln!("owo-harness-mcp: failed to spawn owod.sock client: {e}");
+                    eprintln!("owo-harness-mcp: failed to spawn rpc worker: {e}");
                 }
             }
-
-            loop {
-                match listener.accept_verified() {
-                    Ok((stream, peer)) => {
-                        let handler = Arc::clone(&ctx);
-                        if let Err(e) = thread::Builder::new()
-                            .name("owo-harness-rpc".to_string())
-                            .spawn(move || {
-                                if let Err(err) =
-                                    serve_verified_rpc_connection(stream, peer, handler.as_ref())
-                                {
-                                    eprintln!("owo-harness-mcp: rpc connection error: {err}");
-                                }
-                            })
-                        {
-                            eprintln!("owo-harness-mcp: failed to spawn rpc worker: {e}");
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("owo-harness-mcp: accept error: {e}");
-                    }
-                }
+            Err(e) => {
+                eprintln!("owo-harness-mcp: accept error: {e}");
             }
         }
-        Mode::PrintTools | Mode::Help | Mode::Version => {}
     }
 }

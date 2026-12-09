@@ -23,23 +23,6 @@ pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 /// Default read/write timeout applied to accepted Service RPC v1 server connections.
 const SERVER_IO_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Error category returned while reading a bounded NDJSON frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FrameReadError {
-    /// Underlying stream I/O failure (caller should terminate the loop).
-    Io(String),
-    /// Single frame exceeded `MAX_FRAME_BYTES` (remaining bytes through `\n` have been drained).
-    TooLarge(String),
-}
-
-impl std::fmt::Display for FrameReadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(msg) | Self::TooLarge(msg) => f.write_str(msg),
-        }
-    }
-}
-
 /// Verified peer credentials extracted from a connected `AF_UNIX` stream socket via `owo-ctl`.
 pub type PeerCredentials = VerifiedPeer;
 
@@ -188,27 +171,19 @@ pub struct ToolCallResult {
 }
 
 /// Reads a single newline-delimited frame strictly bounded to `MAX_FRAME_BYTES`.
-/// If a frame exceeds `MAX_FRAME_BYTES`, drains the remainder of the line up to `\n`/EOF
-/// so subsequent frames stay synchronized.
-pub fn read_frame_bytes<R: BufRead>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameReadError> {
+fn read_frame_bytes<R: BufRead>(reader: &mut R) -> Result<Option<Vec<u8>>, String> {
     let mut buf = Vec::new();
     let n = {
         let mut limited = reader.take((MAX_FRAME_BYTES + 1) as u64);
         limited
             .read_until(b'\n', &mut buf)
-            .map_err(|e| FrameReadError::Io(format!("failed to read frame: {e}")))?
+            .map_err(|e| format!("failed to read frame: {e}"))?
     };
     if n == 0 {
         return Ok(None);
     }
     if buf.len() > MAX_FRAME_BYTES {
-        if buf.last() != Some(&b'\n') {
-            let mut discard = Vec::new();
-            let _ = reader.read_until(b'\n', &mut discard);
-        }
-        return Err(FrameReadError::TooLarge(format!(
-            "frame exceeds {MAX_FRAME_BYTES}-byte limit"
-        )));
+        return Err(format!("frame exceeds {MAX_FRAME_BYTES}-byte limit"));
     }
     if buf.last() == Some(&b'\n') {
         buf.pop();
@@ -221,7 +196,7 @@ pub fn read_frame_bytes<R: BufRead>(reader: &mut R) -> Result<Option<Vec<u8>>, F
 
 /// Reads and deserializes one bounded NDJSON frame.
 pub fn read_frame<R: BufRead, T: DeserializeOwned>(reader: &mut R) -> Result<Option<T>, String> {
-    let Some(bytes) = read_frame_bytes(reader).map_err(|e| e.to_string())? else {
+    let Some(bytes) = read_frame_bytes(reader)? else {
         return Ok(None);
     };
     if bytes.is_empty() {
