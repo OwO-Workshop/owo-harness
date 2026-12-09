@@ -24,9 +24,7 @@ use crate::security::{
     MAX_DOC_BYTES, inspect_harness_toml, is_secret_path, list_non_secret_machine_env_keys,
     read_safe_doc,
 };
-use crate::state::{
-    parse_usage_tsv_path_from_harness_toml, read_usage_summary, resolve_usage_tsv_path,
-};
+use crate::state::{read_usage_summary, resolve_usage_tsv_path};
 
 /// Canonical service identifier advertised over Service RPC v1.
 pub const SERVICE_NAME: &str = "harness";
@@ -711,7 +709,7 @@ impl HarnessContext {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let configured_usage = parse_usage_tsv_path_from_harness_toml(&self.config_dir);
+        let configured_usage = inspect_harness_toml(&self.config_dir).usage_tsv_path;
         let home_dir = std::env::var_os("HOME")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
@@ -721,8 +719,7 @@ impl HarnessContext {
             home_dir.as_deref(),
         );
         let now_i64 = i64::try_from(now_epoch).unwrap_or(i64::MAX);
-        let usage = read_usage_summary(&usage_path, now_i64)
-            .map_or(Value::Null, |u| u.to_snapshot_json());
+        let usage = read_usage_summary(&usage_path, now_i64);
 
         json!({
             "source": "owo-harness-mcp-fallback",

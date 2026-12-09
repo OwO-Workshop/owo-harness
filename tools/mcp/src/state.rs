@@ -2,7 +2,7 @@
 //! `RULE-036` payload sanitization, and `state.publish` payload builder for `owod` `StateTable`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use owo_ctl::{
@@ -10,7 +10,7 @@ use owo_ctl::{
     is_valid_approval_id, verify_socket_dir,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::security::{contains_secret_payload, is_secret_path};
 use crate::tools::SERVICE_NAME;
@@ -27,6 +27,9 @@ const MAX_SESSION_LABEL_CHARS: usize = 80;
 /// Maximum Unicode scalar values retained for a published session working directory.
 const MAX_SESSION_CWD_CHARS: usize = 160;
 
+/// Maximum Unicode scalar values retained for usage reset countdown strings (`"6d8h"`, `"3h36m"`).
+const MAX_RESET_LABEL_CHARS: usize = 32;
+
 /// Age threshold (seconds) below which an active session is considered actively `Working`.
 pub const ACTIVE_WORKING_AGE_SECS: i64 = 120;
 
@@ -39,8 +42,8 @@ pub const USAGE_STALE_SECS: i64 = 1800;
 /// Maximum accepted size for the 6-column usage TSV file (`RULE-025`).
 const MAX_USAGE_TSV_BYTES: u64 = 4096;
 
-/// Maximum accepted size for `~/.config/owo/harness.toml`.
-const MAX_HARNESS_TOML_BYTES: u64 = 64 * 1024;
+/// Maximum accepted size for an on-disk Pillar 5 approval JSON file.
+const MAX_APPROVAL_FILE_BYTES: u64 = 8192;
 
 /// Maximum approval files inspected per scan to bound filesystem work.
 const MAX_APPROVAL_SCAN_FILES: usize = 256;
@@ -67,22 +70,6 @@ pub struct UsageSummary {
     pub seven_day_reset: Option<String>,
     pub pace: Option<i32>,
     pub stale: bool,
-}
-
-impl UsageSummary {
-    /// Serializes this usage summary into the canonical `agent_usage` JSON shape shared with `--snapshot`.
-    #[must_use]
-    pub fn to_snapshot_json(&self) -> Value {
-        json!({
-            "epoch": self.epoch,
-            "five_hour_pct": self.five_hour_pct,
-            "five_hour_reset": self.five_hour_reset,
-            "seven_day_pct": self.seven_day_pct,
-            "seven_day_reset": self.seven_day_reset,
-            "pace": self.pace,
-            "stale": self.stale,
-        })
-    }
 }
 
 /// Counts of harness flows awaiting human attention or blocked/stalled.
@@ -119,7 +106,7 @@ pub struct HarnessStateSnapshot {
 /// Deterministically derives the canonical 6-state [`SummaryState`] for `owod`'s `StateTable`.
 ///
 /// Priority order:
-/// 1. `Alert` — degraded health, any pending attention/blocked count > 0, or critical quota (`>= 90%`).
+/// 1. `Alert` — degraded health, any pending attention/blocked count > 0, or fresh critical quota (`>= 90%`).
 /// 2. `Working` — at least one active session modified within `ACTIVE_WORKING_AGE_SECS` (2 min).
 /// 3. `Thinking` — active session(s) present, all at or above `ACTIVE_WORKING_AGE_SECS`.
 /// 4. `Sleeping` — no active sessions and usage telemetry is absent or stale (`> USAGE_STALE_SECS`).
@@ -164,6 +151,9 @@ fn is_quota_critical(usage: Option<&UsageSummary>) -> bool {
     let Some(u) = usage else {
         return false;
     };
+    if u.stale {
+        return false;
+    }
     u.five_hour_pct.is_some_and(|p| p >= 90.0) || u.seven_day_pct.is_some_and(|p| p >= 90.0)
 }
 
@@ -206,12 +196,21 @@ pub fn sanitize_session_summary(raw: &SessionSummary) -> SessionSummary {
     }
 }
 
+fn sanitize_reset_label(raw: &str) -> Option<String> {
+    let clean = collapse_single_line(raw);
+    if clean.is_empty() || clean == "--" {
+        return None;
+    }
+    Some(truncate_chars(&clean, MAX_RESET_LABEL_CHARS))
+}
+
 fn label_contains_secret(label: &str) -> bool {
     if contains_secret_payload(&Value::String(label.to_string())) {
         return true;
     }
     label.split_whitespace().any(|tok| {
-        let trimmed = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')'));
+        let trimmed =
+            tok.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')'));
         !trimmed.is_empty() && is_secret_path(Path::new(trimmed))
     })
 }
@@ -237,13 +236,7 @@ fn collapse_single_line(raw: &str) -> String {
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let mut iter = s.chars();
-    let prefix: String = iter.by_ref().take(max_chars).collect();
-    if iter.next().is_some() {
-        prefix
-    } else {
-        s.to_string()
-    }
+    s.chars().take(max_chars).collect()
 }
 
 /// Builds a validated, `RULE-036`-scanned [`StatePublishParams`] for `service_id: "harness"`,
@@ -260,8 +253,14 @@ pub fn build_state_publish_params(
         .collect();
 
     loop {
-        let payload = build_payload_map(snapshot, &sessions);
-        let payload_val = Value::Object(payload.clone());
+        let payload_val = json!({
+            "timestamp_epoch": snapshot.timestamp_epoch,
+            "degraded": snapshot.degraded,
+            "active_session_count": snapshot.active_session_count,
+            "sessions": sessions,
+            "attention": snapshot.attention,
+            "usage": snapshot.usage,
+        });
         if contains_secret_payload(&payload_val) {
             return Err(CtlError::Remote(ErrorObject::new(
                 ErrorCode::SecretRejected,
@@ -269,11 +268,16 @@ pub fn build_state_publish_params(
             )));
         }
 
-        let serialized_len = serde_json::to_vec(&payload)
+        let serialized_len = serde_json::to_vec(&payload_val)
             .map(|buf| buf.len())
             .map_err(|err| CtlError::InvalidFrame(format!("serialize state.publish: {err}")))?;
 
         if serialized_len <= MAX_STATE_PAYLOAD_BYTES || sessions.is_empty() {
+            let Value::Object(payload) = payload_val else {
+                return Err(CtlError::InvalidFrame(
+                    "state.publish payload did not serialize to object".into(),
+                ));
+            };
             let params = StatePublishParams {
                 service_id: SERVICE_NAME.to_string(),
                 key: STATE_KEY_SUMMARY.to_string(),
@@ -288,104 +292,38 @@ pub fn build_state_publish_params(
     }
 }
 
-fn build_payload_map(
-    snapshot: &HarnessStateSnapshot,
-    sessions: &[SessionSummary],
-) -> Map<String, Value> {
-    let usage_val = snapshot
-        .usage
-        .as_ref()
-        .map_or(Value::Null, UsageSummary::to_snapshot_json);
-    let val = json!({
-        "timestamp_epoch": snapshot.timestamp_epoch,
-        "degraded": snapshot.degraded,
-        "active_session_count": snapshot.active_session_count,
-        "sessions": sessions,
-        "attention": snapshot.attention,
-        "usage": usage_val,
-    });
-    match val {
-        Value::Object(map) => map,
-        _ => Map::new(),
-    }
-}
-
-/// Extracts `[monitor].usage_tsv_path` from `<config_dir>/harness.toml` fail-closed.
-/// Refuses symlinks, non-regular files, oversized files, and group/world-writable files.
-#[must_use]
-pub fn parse_usage_tsv_path_from_harness_toml(config_dir: &Path) -> Option<String> {
-    let path = config_dir.join("harness.toml");
-    let meta = fs::symlink_metadata(&path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_HARNESS_TOML_BYTES {
+/// Reads a regular, non-symlink file bounded by `max_bytes` whose Unix permissions have none of
+/// `forbidden_mode_bits` set (e.g. `0o022` for group/world-writable, `0o077` for private `0600`).
+fn read_private_file(
+    path: &Path,
+    max_bytes: u64,
+    forbidden_mode_bits: u32,
+) -> Option<(String, fs::Metadata)> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes {
         return None;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o022 != 0 {
+        if meta.permissions().mode() & forbidden_mode_bits != 0 {
             return None;
         }
     }
-    let raw = fs::read_to_string(&path).ok()?;
-    let mut section = String::new();
-    for raw_line in raw.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('[')
-            && let Some(end) = rest.find(']')
-        {
-            section = rest[..end].trim().to_string();
-            continue;
-        }
-        if section != "monitor" {
-            continue;
-        }
-        let Some((k, v)) = line.split_once('=') else {
-            continue;
-        };
-        if k.trim() != "usage_tsv_path" {
-            continue;
-        }
-        let val = v.trim();
-        if let Some(stripped) = strip_toml_string(val)
-            && !stripped.is_empty()
-        {
-            return Some(stripped);
-        }
-    }
-    None
+    let body = fs::read_to_string(path).ok()?;
+    Some((body, meta))
 }
 
-fn strip_toml_string(raw: &str) -> Option<String> {
-    let quote = raw.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    let rest = &raw[1..];
-    let mut out = String::new();
-    let mut escaped = false;
-    for ch in rest.chars() {
-        if quote == '"' && escaped {
-            out.push(ch);
-            escaped = false;
-            continue;
-        }
-        if quote == '"' && ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if ch == quote {
-            return Some(out);
-        }
-        out.push(ch);
-    }
-    None
+fn has_unsafe_path_component(path: &Path) -> bool {
+    path.as_os_str().to_string_lossy().contains('\0')
+        || path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
 }
 
 /// Resolves the agent usage TSV path from `[monitor].usage_tsv_path`, expanding `${OWO_HOME}`,
 /// `$OWO_HOME`, and leading `~/` (matching `owo-monitor`), defaulting to `<owo_home>/cache/usage.txt`.
+/// Rejects NUL bytes, `..` traversal components, and `RULE-036` secret paths by falling back.
 #[must_use]
 pub fn resolve_usage_tsv_path(
     configured: Option<&str>,
@@ -396,24 +334,32 @@ pub fn resolve_usage_tsv_path(
     let Some(raw) = configured.map(str::trim).filter(|s| !s.is_empty()) else {
         return default_path;
     };
+    if raw.contains('\0') {
+        return default_path;
+    }
     let owo_str = owo_home.to_string_lossy();
     let expanded = expand_owo_home_var(raw, &owo_str);
-    if expanded == "~" {
-        return home.map(Path::to_path_buf).unwrap_or(default_path);
-    }
-    if let Some(rest) = expanded.strip_prefix("~/") {
-        return match home {
+    let candidate = if expanded == "~" {
+        home.map(Path::to_path_buf).unwrap_or(default_path.clone())
+    } else if let Some(rest) = expanded.strip_prefix("~/") {
+        match home {
             Some(h) => h.join(rest),
-            None => default_path,
-        };
-    }
-    let path = PathBuf::from(&expanded);
-    if path.is_absolute() {
-        path
-    } else if let Some(h) = home {
-        h.join(path)
+            None => return default_path,
+        }
     } else {
-        owo_home.join(path)
+        let path = PathBuf::from(&expanded);
+        if path.is_absolute() {
+            path
+        } else if let Some(h) = home {
+            h.join(path)
+        } else {
+            owo_home.join(path)
+        }
+    };
+    if has_unsafe_path_component(&candidate) || is_secret_path(&candidate) {
+        default_path
+    } else {
+        candidate
     }
 }
 
@@ -439,22 +385,14 @@ fn expand_owo_home_var(raw: &str, owo_home_str: &str) -> String {
     out
 }
 
-/// Reads and parses a 6-column usage TSV file fail-closed (refusing symlinks, non-regular files,
-/// oversized files `> 4096` B, and group/world-writable files).
+/// Reads and parses a 6-column usage TSV file fail-closed (refusing secret paths, `..` traversal,
+/// symlinks, non-regular files, oversized files `> 4096` B, and group/world-writable files).
 #[must_use]
 pub fn read_usage_summary(path: &Path, now_epoch: i64) -> Option<UsageSummary> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_USAGE_TSV_BYTES {
+    if has_unsafe_path_component(path) || is_secret_path(path) {
         return None;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o022 != 0 {
-            return None;
-        }
-    }
-    let raw = fs::read_to_string(path).ok()?;
+    let (raw, _) = read_private_file(path, MAX_USAGE_TSV_BYTES, 0o022)?;
     parse_usage_summary(&raw, now_epoch)
 }
 
@@ -468,20 +406,12 @@ pub fn parse_usage_summary(raw: &str, now_epoch: i64) -> Option<UsageSummary> {
         .get(1)
         .and_then(|s| s.trim().parse::<f32>().ok())
         .filter(|v| v.is_finite());
-    let five_hour_reset = cols
-        .get(2)
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty() && *s != "--")
-        .map(str::to_string);
+    let five_hour_reset = cols.get(2).and_then(|s| sanitize_reset_label(s));
     let seven_day_pct = cols
         .get(3)
         .and_then(|s| s.trim().parse::<f32>().ok())
         .filter(|v| v.is_finite());
-    let seven_day_reset = cols
-        .get(4)
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty() && *s != "--")
-        .map(str::to_string);
+    let seven_day_reset = cols.get(4).and_then(|s| sanitize_reset_label(s));
     let pace = cols.get(5).and_then(|s| s.trim().parse::<i32>().ok());
     let stale = epoch.is_none_or(|ts| now_epoch.saturating_sub(ts) > USAGE_STALE_SECS);
     Some(UsageSummary {
@@ -496,15 +426,19 @@ pub fn parse_usage_summary(raw: &str, now_epoch: i64) -> Option<UsageSummary> {
 }
 
 /// Counts pending, unexpired, unconsumed Pillar 5 approval cards for `harness` in `approvals_dir`.
-/// Fails closed to `0` if `approvals_dir` is absent, symlinked, or insecure.
+/// Fails closed to `0` if `approvals_dir` is absent, symlinked, or insecure (`0700` dir, `0600` files).
 #[must_use]
 pub fn count_pending_approvals(approvals_dir: &Path, now_epoch: u64) -> u32 {
     if verify_socket_dir(approvals_dir).is_err() {
         return 0;
     }
+    let Ok(dir_meta) = fs::symlink_metadata(approvals_dir) else {
+        return 0;
+    };
     let Ok(entries) = fs::read_dir(approvals_dir) else {
         return 0;
     };
+    let now_ms = now_epoch.saturating_mul(1000);
     let mut pending: u32 = 0;
     for entry in entries.flatten().take(MAX_APPROVAL_SCAN_FILES) {
         let path = entry.path();
@@ -518,29 +452,24 @@ pub fn count_pending_approvals(approvals_dir: &Path, now_epoch: u64) -> u32 {
         if !is_valid_approval_id(stem) {
             continue;
         }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
+        let Some((raw, meta)) = read_private_file(&path, MAX_APPROVAL_FILE_BYTES, 0o077) else {
             continue;
         };
-        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_USAGE_TSV_BYTES {
-            continue;
-        }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o022 != 0 {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != dir_meta.uid() {
                 continue;
             }
         }
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
-        };
         let Ok(val) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
         if val.get("consumed").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        let is_harness = val.get("service").and_then(Value::as_str) == Some(SERVICE_NAME)
+        let is_harness = val.get("service_id").and_then(Value::as_str) == Some(SERVICE_NAME)
+            || val.get("service").and_then(Value::as_str) == Some(SERVICE_NAME)
             || val
                 .get("command")
                 .and_then(Value::as_str)
@@ -548,8 +477,10 @@ pub fn count_pending_approvals(approvals_dir: &Path, now_epoch: u64) -> u32 {
         if !is_harness {
             continue;
         }
-        let expired = if let Some(exp) = val.get("expires_at_epoch").and_then(Value::as_u64) {
-            now_epoch >= exp
+        let expired = if let Some(exp_ms) = val.get("expires_at_unix_ms").and_then(Value::as_u64) {
+            now_ms >= exp_ms
+        } else if let Some(exp_s) = val.get("expires_at_epoch").and_then(Value::as_u64) {
+            now_epoch >= exp_s
         } else if let Some(created) = val.get("created_at_epoch").and_then(Value::as_u64) {
             now_epoch >= created.saturating_add(APPROVAL_TTL_SECS)
         } else {
@@ -573,7 +504,7 @@ pub fn snapshot_from_monitor_json(
     pending_approvals: u32,
     now_epoch: u64,
 ) -> HarnessStateSnapshot {
-    let raw_sessions: Vec<SessionSummary> = val
+    let sessions: Vec<SessionSummary> = val
         .get("active_sessions")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -599,18 +530,12 @@ pub fn snapshot_from_monitor_json(
         })
         .unwrap_or_default();
 
-    let active_session_count = raw_sessions.len();
-    let stalled_sessions = raw_sessions
+    let active_session_count = sessions.len();
+    let stalled_sessions = sessions
         .iter()
         .filter(|s| s.age_secs >= STALLED_SESSION_AGE_SECS)
         .count()
         .min(u32::MAX as usize) as u32;
-
-    let sessions: Vec<SessionSummary> = raw_sessions
-        .into_iter()
-        .take(MAX_PUBLISHED_SESSIONS)
-        .map(|s| sanitize_session_summary(&s))
-        .collect();
 
     let now_i64 = i64::try_from(now_epoch).unwrap_or(i64::MAX);
     let usage = val
@@ -634,7 +559,7 @@ pub fn snapshot_from_monitor_json(
                 five_hour_reset: obj
                     .get("five_hour_reset")
                     .and_then(Value::as_str)
-                    .map(str::to_string),
+                    .and_then(sanitize_reset_label),
                 seven_day_pct: obj
                     .get("seven_day_pct")
                     .and_then(Value::as_f64)
@@ -643,7 +568,7 @@ pub fn snapshot_from_monitor_json(
                 seven_day_reset: obj
                     .get("seven_day_reset")
                     .and_then(Value::as_str)
-                    .map(str::to_string),
+                    .and_then(sanitize_reset_label),
                 pace: obj
                     .get("pace")
                     .and_then(Value::as_i64)
@@ -670,6 +595,7 @@ pub fn snapshot_from_monitor_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security::inspect_harness_toml;
     use std::error::Error;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -734,10 +660,11 @@ mod tests {
         }
         assert_eq!(derive_summary_state(&idle_pace), SummaryState::Idle);
 
-        // 3. Sleeping: no active sessions and stale or missing usage.
+        // 3. Sleeping: no active sessions and stale or missing usage (even if stale quota was >= 90%).
         let mut sleeping_stale = base_snapshot();
         if let Some(ref mut u) = sleeping_stale.usage {
             u.stale = true;
+            u.five_hour_pct = Some(95.0);
         }
         assert_eq!(derive_summary_state(&sleeping_stale), SummaryState::Sleeping);
 
@@ -767,7 +694,7 @@ mod tests {
         });
         assert_eq!(derive_summary_state(&thinking), SummaryState::Thinking);
 
-        // 6. Alert: pending approvals > 0, stalled sessions > 0, degraded, or critical quota (>= 90%).
+        // 6. Alert: pending approvals > 0, stalled sessions > 0, degraded, or fresh critical quota (>= 90%).
         let mut alert_approval = working.clone();
         alert_approval.attention = AttentionCounts::new(1, 0);
         assert_eq!(derive_summary_state(&alert_approval), SummaryState::Alert);
@@ -790,7 +717,6 @@ mod tests {
     #[test]
     fn sanitizes_secrets_and_enforces_4kib_payload_cap() -> Result<(), Box<dyn Error>> {
         let mut snap = base_snapshot();
-        // Construct a synthetic token dynamically so the privacy gate does not flag test source.
         let fake_tok = format!("{}{}1234567890abcdef", "sk-", "ant-");
         snap.active_session_count = 20;
         for i in 0..20 {
@@ -842,16 +768,45 @@ mod tests {
         )?;
         fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o600))?;
 
-        let configured = parse_usage_tsv_path_from_harness_toml(&config_dir);
-        assert_eq!(configured.as_deref(), Some("${OWO_HOME}/custom/usage.tsv"));
+        let summary = inspect_harness_toml(&config_dir);
+        assert!(summary.valid);
+        assert_eq!(
+            summary.usage_tsv_path.as_deref(),
+            Some("${OWO_HOME}/custom/usage.tsv")
+        );
 
-        let resolved = resolve_usage_tsv_path(configured.as_deref(), &owo_home, Some(&tmp.0));
+        let resolved =
+            resolve_usage_tsv_path(summary.usage_tsv_path.as_deref(), &owo_home, Some(&tmp.0));
         assert_eq!(resolved, owo_home.join("custom/usage.tsv"));
 
-        fs::write(&resolved, "1700000000\t32\t3h\t5\t6d\t+4\n")?;
+        // Secret paths and parent-dir traversals fall back to default path and are refused on read.
+        let default_usage = owo_home.join("cache/usage.txt");
+        assert_eq!(
+            resolve_usage_tsv_path(Some("${OWO_HOME}/../etc/passwd"), &owo_home, Some(&tmp.0)),
+            default_usage
+        );
+        assert_eq!(
+            resolve_usage_tsv_path(Some("${OWO_HOME}/credentials/foo.tsv"), &owo_home, Some(&tmp.0)),
+            default_usage
+        );
+        assert_eq!(
+            read_usage_summary(&owo_home.join("credentials/secret.tsv"), 1_700_000_100),
+            None
+        );
+
+        // Oversized reset string in TSV is sanitized and capped to MAX_RESET_LABEL_CHARS.
+        let long_reset = "x".repeat(500);
+        fs::write(
+            &resolved,
+            format!("1700000000\t32\t{long_reset}\t5\t6d\t+4\n"),
+        )?;
         fs::set_permissions(&resolved, fs::Permissions::from_mode(0o600))?;
         let parsed = read_usage_summary(&resolved, 1_700_000_100).ok_or("expected usage")?;
         assert_eq!(parsed.five_hour_pct, Some(32.0));
+        assert_eq!(
+            parsed.five_hour_reset.as_deref().map(str::len),
+            Some(MAX_RESET_LABEL_CHARS)
+        );
         assert!(!parsed.stale);
 
         // Stale when > 1800s old.
@@ -880,11 +835,19 @@ mod tests {
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
 
         let now = 1_700_000_000u64;
-        // Active harness approval -> counted.
+        let now_ms = now * 1000;
+
+        // Active canonical harness approval (`service_id` + `expires_at_unix_ms`) -> counted.
         let a1 = dir.join("apr_11111111111111111111111111111111.json");
         fs::write(
             &a1,
-            json!({ "command": "harness.sync", "consumed": false, "expires_at_epoch": now + 300 }).to_string(),
+            json!({
+                "service_id": "harness",
+                "command": "harness.sync",
+                "consumed": false,
+                "expires_at_unix_ms": now_ms + 60_000
+            })
+            .to_string(),
         )?;
         fs::set_permissions(&a1, fs::Permissions::from_mode(0o600))?;
 
@@ -892,15 +855,27 @@ mod tests {
         let a2 = dir.join("apr_22222222222222222222222222222222.json");
         fs::write(
             &a2,
-            json!({ "command": "harness.sync", "consumed": true, "expires_at_epoch": now + 300 }).to_string(),
+            json!({
+                "service_id": "harness",
+                "command": "harness.sync",
+                "consumed": true,
+                "expires_at_unix_ms": now_ms + 60_000
+            })
+            .to_string(),
         )?;
         fs::set_permissions(&a2, fs::Permissions::from_mode(0o600))?;
 
-        // Expired harness approval -> ignored.
+        // Expired canonical harness approval (`expires_at_unix_ms` in past) -> ignored.
         let a3 = dir.join("apr_33333333333333333333333333333333.json");
         fs::write(
             &a3,
-            json!({ "command": "harness.sync", "consumed": false, "expires_at_epoch": now - 10 }).to_string(),
+            json!({
+                "service_id": "harness",
+                "command": "harness.sync",
+                "consumed": false,
+                "expires_at_unix_ms": now_ms - 1_000
+            })
+            .to_string(),
         )?;
         fs::set_permissions(&a3, fs::Permissions::from_mode(0o600))?;
 
@@ -908,9 +883,29 @@ mod tests {
         let a4 = dir.join("apr_44444444444444444444444444444444.json");
         fs::write(
             &a4,
-            json!({ "command": "mux.spawn", "consumed": false, "expires_at_epoch": now + 300 }).to_string(),
+            json!({
+                "service_id": "mux",
+                "command": "mux.spawn",
+                "consumed": false,
+                "expires_at_unix_ms": now_ms + 60_000
+            })
+            .to_string(),
         )?;
         fs::set_permissions(&a4, fs::Permissions::from_mode(0o600))?;
+
+        // Group-readable approval file (0640) -> ignored fail-closed (`mode & 0o077 != 0`).
+        let a5 = dir.join("apr_55555555555555555555555555555555.json");
+        fs::write(
+            &a5,
+            json!({
+                "service_id": "harness",
+                "command": "harness.sync",
+                "consumed": false,
+                "expires_at_unix_ms": now_ms + 60_000
+            })
+            .to_string(),
+        )?;
+        fs::set_permissions(&a5, fs::Permissions::from_mode(0o640))?;
 
         assert_eq!(count_pending_approvals(&dir, now), 1);
         assert_eq!(count_pending_approvals(&tmp.0.join("missing"), now), 0);

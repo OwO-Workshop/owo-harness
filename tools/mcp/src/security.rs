@@ -65,6 +65,8 @@ pub struct HarnessTomlSummary {
     pub zone_b_policy_violation: bool,
     pub default_merge_level: Option<String>,
     pub pull_only_harness: Option<bool>,
+    #[serde(skip)]
+    pub usage_tsv_path: Option<String>,
     pub error: Option<String>,
 }
 
@@ -333,6 +335,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
             zone_b_policy_violation: false,
             default_merge_level: None,
             pull_only_harness: None,
+            usage_tsv_path: None,
             error: None,
         };
     };
@@ -346,6 +349,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
             zone_b_policy_violation: false,
             default_merge_level: None,
             pull_only_harness: None,
+            usage_tsv_path: None,
             error: Some("harness.toml must be a regular non-symlink file".to_string()),
         };
     }
@@ -360,6 +364,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
             zone_b_policy_violation: false,
             default_merge_level: None,
             pull_only_harness: None,
+            usage_tsv_path: None,
             error: Some(format!(
                 "harness.toml has insecure mode {mode:04o}; expected 0600"
             )),
@@ -375,6 +380,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
             zone_b_policy_violation: false,
             default_merge_level: None,
             pull_only_harness: None,
+            usage_tsv_path: None,
             error: Some(format!("harness.toml exceeds {MAX_DOC_BYTES}-byte cap")),
         };
     }
@@ -390,6 +396,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
                 zone_b_policy_violation: false,
                 default_merge_level: None,
                 pull_only_harness: None,
+                usage_tsv_path: None,
                 error: Some(format!("failed to read harness.toml: {e}")),
             };
         }
@@ -400,6 +407,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
     let mut zone_b_violation = false;
     let mut default_merge_level = None;
     let mut pull_only_harness = None;
+    let mut usage_tsv_path = None;
 
     for line in raw.lines() {
         let stripped = line.split('#').next().unwrap_or("").trim();
@@ -438,6 +446,17 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
                     pull_only_harness = Some(false);
                 }
             }
+            ("monitor", "usage_tsv_path") => {
+                let unquoted = val
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')));
+                if let Some(s) = unquoted
+                    && !s.is_empty()
+                {
+                    usage_tsv_path = Some(s.to_string());
+                }
+            }
             _ => {}
         }
     }
@@ -462,6 +481,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
         zone_b_policy_violation: zone_b_violation,
         default_merge_level,
         pull_only_harness,
+        usage_tsv_path: if valid { usage_tsv_path } else { None },
         error,
     }
 }

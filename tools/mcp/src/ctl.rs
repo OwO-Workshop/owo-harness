@@ -748,16 +748,23 @@ pub fn perform_hello_and_register<S: Read + Write>(
     Ok((hello_res, reg_res))
 }
 
-fn encode_health_report_params(
-    report: &HealthReportParams,
+fn encode_notify_params<T: Serialize>(
+    method: &str,
+    payload: &T,
+    scan_secrets: bool,
 ) -> Result<(Option<u64>, Map<String, Value>), CtlError> {
-    report.validate()?;
-    let val = serde_json::to_value(report)
-        .map_err(|err| CtlError::InvalidFrame(format!("serialize health.report: {err}")))?;
+    let val = serde_json::to_value(payload)
+        .map_err(|err| CtlError::InvalidFrame(format!("serialize {method}: {err}")))?;
+    if scan_secrets && contains_secret_payload(&val) {
+        return Err(CtlError::Remote(ErrorObject::new(
+            ErrorCode::SecretRejected,
+            format!("refused {method} containing secret pattern (RULE-036)"),
+        )));
+    }
     let Value::Object(params) = val else {
-        return Err(CtlError::InvalidFrame(
-            "health.report params did not serialize to object".into(),
-        ));
+        return Err(CtlError::InvalidFrame(format!(
+            "{method} params did not serialize to object"
+        )));
     };
     let ts_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -766,12 +773,32 @@ fn encode_health_report_params(
     Ok((ts_ms, params))
 }
 
+fn write_notify_frame<W: Write>(
+    writer: &mut W,
+    method: &str,
+    ts_ms: Option<u64>,
+    params: Map<String, Value>,
+    max_frame_bytes: usize,
+) -> Result<(), CtlError> {
+    owo_ctl::write_frame(
+        writer,
+        &Envelope::Notify {
+            method: method.to_string(),
+            seq: None,
+            ts_ms,
+            params,
+        },
+        max_frame_bytes,
+    )
+}
+
 /// Sends one `health.report` notification over `client`.
 pub fn send_health_report<S: Read + Write>(
     client: &mut CtlClient<S>,
     report: &HealthReportParams,
 ) -> Result<(), CtlError> {
-    let (ts_ms, params) = encode_health_report_params(report)?;
+    report.validate()?;
+    let (ts_ms, params) = encode_notify_params("health.report", report, false)?;
     client.send_notify("health.report", None, ts_ms, params)
 }
 
@@ -780,41 +807,9 @@ fn send_health_report_frame<W: Write>(
     report: &HealthReportParams,
     max_frame_bytes: usize,
 ) -> Result<(), CtlError> {
-    let (ts_ms, params) = encode_health_report_params(report)?;
-    owo_ctl::write_frame(
-        writer,
-        &Envelope::Notify {
-            method: "health.report".to_string(),
-            seq: None,
-            ts_ms,
-            params,
-        },
-        max_frame_bytes,
-    )
-}
-
-fn encode_state_publish_params(
-    state_params: &StatePublishParams,
-) -> Result<(Option<u64>, Map<String, Value>), CtlError> {
-    state_params.validate()?;
-    let val = serde_json::to_value(state_params)
-        .map_err(|err| CtlError::InvalidFrame(format!("serialize state.publish: {err}")))?;
-    if contains_secret_payload(&val) {
-        return Err(CtlError::Remote(ErrorObject::new(
-            ErrorCode::SecretRejected,
-            "refused state.publish containing secret pattern (RULE-036)",
-        )));
-    }
-    let Value::Object(params) = val else {
-        return Err(CtlError::InvalidFrame(
-            "state.publish params did not serialize to object".into(),
-        ));
-    };
-    let ts_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .ok();
-    Ok((ts_ms, params))
+    report.validate()?;
+    let (ts_ms, params) = encode_notify_params("health.report", report, false)?;
+    write_notify_frame(writer, "health.report", ts_ms, params, max_frame_bytes)
 }
 
 /// Sends one `state.publish` notification over `client`.
@@ -822,7 +817,8 @@ pub fn send_state_publish<S: Read + Write>(
     client: &mut CtlClient<S>,
     state_params: &StatePublishParams,
 ) -> Result<(), CtlError> {
-    let (ts_ms, params) = encode_state_publish_params(state_params)?;
+    state_params.validate()?;
+    let (ts_ms, params) = encode_notify_params("state.publish", state_params, true)?;
     client.send_notify("state.publish", None, ts_ms, params)
 }
 
@@ -831,17 +827,9 @@ fn send_state_publish_frame<W: Write>(
     state_params: &StatePublishParams,
     max_frame_bytes: usize,
 ) -> Result<(), CtlError> {
-    let (ts_ms, params) = encode_state_publish_params(state_params)?;
-    owo_ctl::write_frame(
-        writer,
-        &Envelope::Notify {
-            method: "state.publish".to_string(),
-            seq: None,
-            ts_ms,
-            params,
-        },
-        max_frame_bytes,
-    )
+    state_params.validate()?;
+    let (ts_ms, params) = encode_notify_params("state.publish", state_params, true)?;
+    write_notify_frame(writer, "state.publish", ts_ms, params, max_frame_bytes)
 }
 
 fn connect_and_register_session(
@@ -907,18 +895,10 @@ pub fn run_hub_client_loop(
             reconnect.wait_or_dir_event(watcher.as_mut());
             continue;
         }
-        let initial_state = match state.build_state_publish() {
-            Ok(params) => params,
-            Err(err) => {
-                if is_security_error(&err) {
-                    return HubClientStatus::SecurityHalted;
-                }
-                let _ = reconnect.on_failure();
-                reconnect.wait_or_dir_event(watcher.as_mut());
-                continue;
-            }
-        };
-        if let Err(err) = send_state_publish(&mut client, &initial_state) {
+        let initial_publish = state
+            .build_state_publish()
+            .and_then(|params| send_state_publish(&mut client, &params));
+        if let Err(err) = initial_publish {
             if is_security_error(&err) {
                 return HubClientStatus::SecurityHalted;
             }

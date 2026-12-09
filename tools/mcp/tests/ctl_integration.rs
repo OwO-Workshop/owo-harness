@@ -1282,9 +1282,10 @@ fn hub_client_publishes_live_state_to_mock_owod_and_sanitizes_secrets() -> Resul
     fs::write(
         &apr_path,
         json!({
+            "service_id": "harness",
             "command": "harness.sync",
             "consumed": false,
-            "expires_at_epoch": now_epoch + 300
+            "expires_at_unix_ms": (now_epoch + 300) * 1000
         })
         .to_string(),
     )?;
