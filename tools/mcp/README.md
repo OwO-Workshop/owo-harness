@@ -1,6 +1,6 @@
 # OwO Harness MCP (`owo-harness-mcp`)
 
-Pillar 5 standalone MCP server, `0600` `AF_UNIX` **Service RPC v1** endpoint (`control.sock`), and opportunistic **`owo-ctl/v1`** (`owod.sock`) client exposing `owo_harness_*` / `harness.*` abilities (including `owo-monitor` telemetry snapshots) for standalone invocation and `owo mcp --service harness` / `owo mcp --profile dev`.
+Pillar 5 `0600` `AF_UNIX` **Service RPC v1** endpoint (`control.sock`) and opportunistic **`owo-ctl/v1`** (`owod.sock`) client exposing `owo_harness_*` / `harness.*` abilities (including OwO Monitor telemetry snapshots) via `owo mcp --service harness` / `owo mcp --profile dev`.
 
 ## Tools
 
@@ -22,9 +22,9 @@ Pillar 5 standalone MCP server, `0600` `AF_UNIX` **Service RPC v1** endpoint (`c
 cargo build --manifest-path tools/mcp/Cargo.toml --release --locked
 ```
 
-- Standalone MCP over stdio (JSON-RPC 2.0 NDJSON):
+- MCP stdio entry point (via the unified One-CLI `owo mcp` facade over `owod.sock` / standalone `control.sock`):
   ```bash
-  tools/mcp/target/release/owo-harness-mcp --stdio
+  owo mcp --service harness
   ```
 - Service RPC v1 over canonical `0600` `AF_UNIX` `control.sock` (`~/Library/Application Support/owo/harness/control.sock`, peer-authenticated via `.owo-spec/crates/owo-ctl`) plus opportunistic outbound `owod.sock` (`owo-ctl/v1`) registration (set `OWO_DISABLE_HUB=1` to skip hub dialing):
   ```bash

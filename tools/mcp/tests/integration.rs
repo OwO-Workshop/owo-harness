@@ -3,14 +3,15 @@
 //! - Read-only harness & `owo-monitor` telemetry queries
 //! - Pillar 5 `prompt-user` Micro-Approval Card gating (`workspace.auto_execute_in_zone_b: false`)
 //! - `0600` `AF_UNIX` socket permissions, `0700` parent dir, peer auth, and Service RPC v1 round-trip
-//! - Standalone MCP stdio JSON-RPC 2.0 round-trip
+//! - CLI retirement of standalone `--stdio` mode
 //! - `RULE-036` secret-path, symlink, and traversal refusal
 
 use std::error::Error;
 use std::fs;
-use std::io::{BufReader, Cursor};
+use std::io::BufReader;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -21,7 +22,6 @@ use owo_harness_mcp::ipc::{
     ServiceDescribeResult, ToolCallResult, bind_secure_unix_socket, connect_verified, read_frame,
     serve_rpc_connection, verify_socket_file, write_frame,
 };
-use owo_harness_mcp::mcp::{MCP_PROTOCOL_VERSION, serve_stdio};
 use owo_harness_mcp::security::{
     MAX_DOC_BYTES, inspect_harness_toml, is_secret_path, list_non_secret_machine_env_keys,
     read_safe_doc,
@@ -523,6 +523,23 @@ fn service_rpc_v1_over_0600_unix_socket_enforces_perms_and_peer_auth() -> Result
     assert!(!call_res.is_error);
     assert!(call_res.content[0].text.contains("\"auto_execute_in_zone_b\": false"));
 
+    // 5. tools/call RULE-036 refusal over control.sock returns JSON-RPC error
+    let deny_req = RpcRequest {
+        jsonrpc: "2.0".to_string(),
+        id: json!(5),
+        method: "tools/call".to_string(),
+        params: json!({
+            "name": "owo_harness_read_doc",
+            "arguments": { "path": "credentials/README.md" }
+        }),
+    };
+    write_frame(&mut writer, &deny_req)?;
+    let deny_resp: RpcResponse = read_frame(&mut reader)?.ok_or("missing deny response")?;
+    assert!(deny_resp.result.is_none());
+    let deny_err = deny_resp.error.ok_or("missing deny error")?;
+    assert_eq!(deny_err.code, -32000);
+    assert!(deny_err.message.contains("RULE-036"));
+
     drop(writer);
     drop(reader);
     let server_res = handle.join().map_err(|_| "server thread panicked")?;
@@ -535,43 +552,41 @@ fn service_rpc_v1_over_0600_unix_socket_enforces_perms_and_peer_auth() -> Result
 }
 
 #[test]
-fn standalone_mcp_stdio_round_trip() -> Result<(), Box<dyn Error>> {
-    let tmp = TempDir::new("stdio")?;
-    let (owo_home, config_dir) = setup_fixture(tmp.path())?;
-    let ctx = HarnessContext::new(owo_home, config_dir, None);
+fn cli_rejects_retired_stdio_flag_and_supports_metadata_flags() -> Result<(), Box<dyn Error>> {
+    let bin = env!("CARGO_BIN_EXE_owo-harness-mcp");
 
-    let input = concat!(
-        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n",
-        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"owo_harness_read_doc\",\"arguments\":{\"path\":\"credentials/README.md\"}}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"owo_harness_info\",\"arguments\":{}}}\n"
+    let stdio_out = Command::new(bin).arg("--stdio").output()?;
+    assert!(
+        !stdio_out.status.success(),
+        "expected --stdio to exit non-zero after standalone MCP stdio retirement"
+    );
+    let stderr = String::from_utf8(stdio_out.stderr)?;
+    assert!(
+        stderr.contains("unknown argument '--stdio'"),
+        "expected unknown argument message, got: {stderr}"
     );
 
-    let mut out = Vec::new();
-    serve_stdio(&ctx, Cursor::new(input.as_bytes()), &mut out)?;
-    let lines: Vec<&str> = std::str::from_utf8(&out)?.lines().collect();
-    assert_eq!(lines.len(), 4);
-
-    let init: Value = serde_json::from_str(lines[0])?;
-    assert_eq!(
-        init.pointer("/result/protocolVersion"),
-        Some(&Value::String(MCP_PROTOCOL_VERSION.to_string()))
+    let help_out = Command::new(bin).arg("--help").output()?;
+    assert!(help_out.status.success());
+    let help_text = String::from_utf8(help_out.stdout)?;
+    assert!(
+        !help_text.contains("--stdio"),
+        "--help must not advertise retired --stdio flag: {help_text}"
     );
+    assert!(help_text.contains("--serve-socket"));
+    assert!(help_text.contains("--print-tools"));
 
-    let list: Value = serde_json::from_str(lines[1])?;
-    let tools = list
-        .pointer("/result/tools")
-        .and_then(Value::as_array)
-        .ok_or("missing tools list")?;
+    let version_out = Command::new(bin).arg("--version").output()?;
+    assert!(version_out.status.success());
+    let version_text = String::from_utf8(version_out.stdout)?;
+    assert!(version_text.starts_with("owo-harness-mcp "));
+
+    let tools_out = Command::new(bin).arg("--print-tools").output()?;
+    assert!(tools_out.status.success());
+    let tools_json: Value = serde_json::from_slice(&tools_out.stdout)?;
+    let tools = tools_json
+        .as_array()
+        .ok_or("--print-tools must output a JSON array")?;
     assert!(tools.len() >= 9);
-
-    // RULE-036 refusal over stdio returns isError: true
-    let denied: Value = serde_json::from_str(lines[2])?;
-    assert_eq!(denied.pointer("/result/isError"), Some(&Value::Bool(true)));
-
-    // Valid read-only call over stdio returns isError: false
-    let info: Value = serde_json::from_str(lines[3])?;
-    assert_eq!(info.pointer("/result/isError"), Some(&Value::Bool(false)));
     Ok(())
 }

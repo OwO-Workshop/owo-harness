@@ -4,7 +4,7 @@ Repo-local rules for agents working on this repo. The rules the plugin ships to 
 
 ## Ticket runbook
 
-- Deploy: no deploy. Merging to `main` ships nothing on its own; users pick changes up through `bin/owo-sync` or a plugin update.
+- Deploy: no deploy. Merging to `main` ships nothing on its own; users pick changes up through `owo harness sync` (`libexec/owo-sync`) or a plugin update.
 - Merge deploys: no.
 - Deploy window and freeze: none.
 - Merge level: Free rein. Agents may merge after reviews and checks pass.

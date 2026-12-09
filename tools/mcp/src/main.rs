@@ -1,10 +1,9 @@
 //! `owo-harness-mcp` CLI entry point:
-//! - `--stdio` (default): standalone MCP JSON-RPC 2.0 server over stdin/stdout.
-//! - `--serve-socket [path]`: peer-authenticated `0600` `AF_UNIX` Service RPC v1 server.
+//! - `--serve-socket [path]` (default): peer-authenticated `0600` `AF_UNIX` Service RPC v1
+//!   endpoint + opportunistic `owo-ctl/v1` (`owod.sock`) hub client.
 //! - `--print-tools`: prints canonical `owo_harness_*` tool descriptors as JSON.
 
 use std::env;
-use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -12,14 +11,12 @@ use std::thread;
 
 use owo_harness_mcp::ctl::{HubClientConfig, HubClientStatus, run_hub_client_loop};
 use owo_harness_mcp::ipc::{bind_secure_unix_socket, serve_verified_rpc_connection};
-use owo_harness_mcp::mcp::serve_stdio;
 use owo_harness_mcp::security::{
     default_approvals_dir, default_socket_path, resolve_config_dir, resolve_owo_home,
 };
 use owo_harness_mcp::tools::HarnessContext;
 
 enum Mode {
-    Stdio,
     ServeSocket(Option<PathBuf>),
     PrintTools,
     Help,
@@ -28,10 +25,9 @@ enum Mode {
 
 fn parse_args() -> Result<Mode, String> {
     let mut args = env::args().skip(1).peekable();
-    let mut mode = Mode::Stdio;
+    let mut mode = Mode::ServeSocket(None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--stdio" => mode = Mode::Stdio,
             "--serve-socket" => {
                 let maybe_path = if args.peek().is_some_and(|next| !next.starts_with('-')) {
                     args.next().map(PathBuf::from)
@@ -68,10 +64,9 @@ fn main() {
         Mode::Help => {
             println!(
                 "owo-harness-mcp {}\n\
-                 Pillar 5 standalone MCP server and 0600 AF_UNIX Service RPC v1 endpoint for OwO Harness.\n\n\
+                 Pillar 5 0600 AF_UNIX Service RPC v1 endpoint and owo-ctl/v1 client for OwO Harness.\n\n\
                  Usage:\n\
-                   owo-harness-mcp [--stdio]\n\
-                   owo-harness-mcp --serve-socket [PATH]\n\
+                   owo-harness-mcp [--serve-socket [PATH]]\n\
                    owo-harness-mcp --socket PATH\n\
                    owo-harness-mcp --print-tools\n\
                    owo-harness-mcp --help | --version",
@@ -94,7 +89,7 @@ fn main() {
             }
             return;
         }
-        Mode::Stdio | Mode::ServeSocket(_) => {}
+        Mode::ServeSocket(_) => {}
     }
 
     let Some(owo_home) = resolve_owo_home() else {
@@ -109,14 +104,6 @@ fn main() {
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
 
     match mode {
-        Mode::Stdio => {
-            let stdin = io::stdin();
-            let stdout = io::stdout();
-            if let Err(e) = serve_stdio(&ctx, BufReader::new(stdin.lock()), stdout.lock()) {
-                eprintln!("owo-harness-mcp: stdio error: {e}");
-                std::process::exit(1);
-            }
-        }
         Mode::ServeSocket(explicit_path) => {
             let Some(socket_path) = explicit_path.or_else(default_socket_path) else {
                 eprintln!("owo-harness-mcp: cannot resolve default socket path");

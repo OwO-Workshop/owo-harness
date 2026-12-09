@@ -19,11 +19,11 @@ Each script's header says the rest. `macro-helpers.sh` holds the code every macr
 
 ## Install
 
-No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/tap/owo-harness-macros` installs it prebuilt (`tools/homebrew/README.md`) as `new-ticket` and `new-chat`; the steps below still apply.
+No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/owo/owo-harness-macros` installs `libexec/new-ticket` and `libexec/new-chat` off `$PATH` (`tools/homebrew/README.md`, invoked via `owo harness new-ticket` / `owo harness new-chat` or the `new-ticket` / `new-chat` aliases); the steps below still apply.
 
 Needs a terminal (OwO Mux, iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
 
-When launched from a hotkey, `open_in_terminal` tries a live **OwO Mux** session first (`owo-mux ctl --socket <path> sessions create --cwd <dir> --program <shell> --arg -lic --arg <command>`), checking standard macOS install paths when the hotkey has a minimal `PATH`, verifying that `control.sock` (`$OWO_MUX_SOCKET` or `~/Library/Application Support/owo-mux/control.sock`) is a user-only (no group/other permissions), non-symlink Unix socket inside a safe directory, and skipping it over SSH. If OwO Mux is not running or `owo-mux ctl` exits non-zero, it falls back cleanly to iTerm2 -> Ghostty 1.3+ -> Terminal.
+When launched from a hotkey, `open_in_terminal` tries a live **OwO Mux** session first (`owo mux sessions create --cwd <dir> --program <shell> --arg -lic --arg <command>` via `owo-ctl/v1`), checking standard macOS install paths when the hotkey has a minimal `PATH`, verifying that the control socket (`$OWO_MUX_SOCKET`, `~/Library/Application Support/owo/owod.sock`, or `~/Library/Application Support/owo/mux/control.sock`) is a user-only (no group/other permissions), non-symlink Unix socket inside a safe directory, and skipping it over SSH. If OwO Mux is not running or exits non-zero, it falls back cleanly to iTerm2 -> Ghostty 1.3+ -> Terminal.
 
 Set `OWO_MACROS_TERMINAL` to override terminal selection: `auto` (default, prefers OwO Mux with fallback), `owo-mux` (prefers OwO Mux with fallback), `iterm`, `ghostty`, or `terminal`. Set `OWO_MUX_BIN` to point at a specific `owo-mux` executable (or empty to disable OwO Mux lookup).
 

@@ -1,11 +1,11 @@
 # Homebrew companions
 
-Packs the four optional companions as prebuilt Apple Silicon (`aarch64-apple-darwin`) tarballs and renders their Homebrew formulas, so users install them from `OwO-Workshop/homebrew-owo` with no Rust toolchain:
+Packs the four optional companions as prebuilt Apple Silicon (`aarch64-apple-darwin`) tarballs and renders their Homebrew formulas, so users install them from `OwO-Workshop/homebrew-owo` with no Rust toolchain. Binaries install off `$PATH` under `$(brew --prefix)/opt/<formula>/libexec/` and are invoked through the One-CLI (`owo monitor`, `owo ui harness`, `owo harness ...`):
 
-    brew install OwO-Workshop/owo/owo-monitor     # tools/monitor
-    brew install OwO-Workshop/owo/control-panel   # tools/control-panel, page in $(brew --prefix)/share/control-panel/web
-    brew install OwO-Workshop/owo/owo-statusline  # tools/statusline/statusline.py as owo-statusline
-    brew install OwO-Workshop/owo/owo-harness-macros # tools/macros as new-ticket and new-chat
+    brew install OwO-Workshop/owo/owo-monitor        # tools/monitor -> libexec/owo-monitor (invoked via `owo monitor`)
+    brew install OwO-Workshop/owo/control-panel      # tools/control-panel -> libexec/control-panel, page in $(brew --prefix)/share/control-panel/web (invoked via `owo ui harness`)
+    brew install OwO-Workshop/owo/owo-statusline     # tools/statusline/statusline.py -> libexec/owo-statusline
+    brew install OwO-Workshop/owo/owo-harness-macros # tools/macros -> libexec/new-ticket and libexec/new-chat
 
 Each formula is standalone (no other `owo-*` formula, no `rust`), `arm64` and macOS only. They are prebuilt-binary formulas, not Homebrew `bottle do` bottles: real bottles must be built and committed by the tap's own CI, while these build next to the source.
 

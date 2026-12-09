@@ -1,8 +1,8 @@
 # OwO Monitor
 
-A full-screen terminal dashboard (`owo-monitor`) for Apple Silicon macOS dev machines and live coding-agent sessions, part of **The OwO Line**: CPU (with native `IOReport` P/E-cluster + GPU/ANE residency and watts), memory (with Mach `host_statistics64` compressed memory), memory by process, disks, disk by project, native per-process network (`NetworkStatistics.framework`), active agent sessions (pure-Rust JSONL reader), and cached plan usage.
+A full-screen terminal dashboard (`libexec/owo-monitor`, invoked via `owo monitor`) for Apple Silicon macOS dev machines and live coding-agent sessions, part of **The OwO Line**: CPU (with native `IOReport` P/E-cluster + GPU/ANE residency and watts), memory (with Mach `host_statistics64` compressed memory), memory by process, disks, disk by project, native per-process network (`NetworkStatistics.framework`), active agent sessions (pure-Rust JSONL reader), and cached plan usage.
 
-It holds the Mac awake while it runs via an unprivileged IOKit `IOPMAssertionCreateWithDescription(PreventUserIdleSystemSleep)` assertion, skipping the assertion when running locally inside OwO Mux (`TERM_PROGRAM="OwOMux"`) with `owo-mux ctl keep-alive status` active (configurable via `monitor.skip_keep_awake_in_mux` in `~/.config/owo/harness.toml`, default `true`). Background telemetry and disk-scan threads run on `QOS_CLASS_UTILITY` so macOS schedules them on Apple Silicon Efficiency cores. Built natively in Rust (`aarch64-apple-darwin` on Apple M-series Macs) with exact pinned dependencies and a committed `Cargo.lock`; also compiles and passes `cargo test` on Linux (where macOS-only kernel telemetry and IOKit keep-awake gracefully no-op).
+It holds the Mac awake while it runs via an unprivileged IOKit `IOPMAssertionCreateWithDescription(PreventUserIdleSystemSleep)` assertion, skipping the assertion when running locally inside OwO Mux (`TERM_PROGRAM="OwOMux"`) with `owo mux keep-alive status` active (configurable via `monitor.skip_keep_awake_in_mux` in `~/.config/owo/harness.toml`, default `true`). Background telemetry and disk-scan threads run on `QOS_CLASS_UTILITY` so macOS schedules them on Apple Silicon Efficiency cores. Built natively in Rust (`aarch64-apple-darwin` on Apple M-series Macs) with exact pinned dependencies and a committed `Cargo.lock`; also compiles and passes `cargo test` on Linux (where macOS-only kernel telemetry and IOKit keep-awake gracefully no-op).
 
 ## Configuration (`~/.config/owo/harness.toml` & `machine.env`)
 
@@ -50,32 +50,26 @@ Palette aligns with the OwO design tokens (`cyan` headers & clock, `magenta` act
 
 ## Build and install
 
-No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/tap/owo-monitor` installs it prebuilt (`tools/homebrew/README.md`); `brew uninstall owo-monitor` removes it.
+No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/owo/owo-monitor` installs `libexec/owo-monitor` off `$PATH` (`tools/homebrew/README.md`) for invocation via `owo monitor` (or the `monitor` / `caffeine` aliases from `tools/aliases/aliases.sh`); `brew uninstall owo-monitor` removes it.
 
-Requires Rust (`cargo`, pinned in `rust-toolchain.toml`):
+Building from source requires Rust (`cargo`, pinned in `rust-toolchain.toml`):
 
 ```bash
 cargo test --manifest-path "$OWO_HOME/harness/tools/monitor/Cargo.toml" --locked
 cargo clippy --manifest-path "$OWO_HOME/harness/tools/monitor/Cargo.toml" --all-targets -- -D warnings
-cargo install --path "$OWO_HOME/harness/tools/monitor" --locked
-```
-
-Optional symlink for legacy scripts calling `system-tui` directly (shell users already get `caffeine`, `monitor`, and `system-tui` aliases from `tools/aliases/aliases.sh`):
-
-```bash
-ln -sf ~/.cargo/bin/owo-monitor ~/.cargo/bin/system-tui
+cargo build --manifest-path "$OWO_HOME/harness/tools/monitor/Cargo.toml" --release --locked
 ```
 
 ## Check
 
-Done when `command -v owo-monitor` resolves and the interactive PTY smoke check prints `missing: [] exit: 0` (every panel title drawn within 4 seconds and `q` exits cleanly):
+Done when `owo monitor` launches cleanly and the interactive PTY smoke check prints `missing: [] exit: 0` (every panel title drawn within 4 seconds and `q` exits cleanly):
 
 ```bash
 python3 - <<'EOF'
 import fcntl, os, pty, re, select, struct, termios, time
 pid, fd = pty.fork()
 if pid == 0:
-    os.execvp('owo-monitor', ['owo-monitor'])
+    os.execvp('owo', ['owo', 'monitor'])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 160, 0, 0))
 out, start, sent = b'', time.time(), False
 while time.time() - start < 20:
@@ -104,9 +98,9 @@ EOF
 ## Uninstall
 
 ```bash
-cargo uninstall owo-monitor && rm -f ~/.cargo/bin/system-tui
+brew uninstall owo-monitor
 ```
 
-If migrating from an older `system-tui` install that built a `monitor` binary, also run `cargo uninstall monitor`.
+If migrating from an older standalone `cargo install` or legacy `system-tui` setup, also remove legacy binaries (`cargo uninstall owo-monitor`, `cargo uninstall monitor`, `rm -f ~/.cargo/bin/system-tui`).
 
-Done when `command -v owo-monitor` finds nothing.
+Done when `libexec/owo-monitor` is removed from Homebrew and `cargo`.

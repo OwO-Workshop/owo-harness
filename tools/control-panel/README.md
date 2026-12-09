@@ -10,7 +10,7 @@ Every command takes `--state DIR`, the state folder, which defaults to `$OWO_HOM
 
 | Command | Does |
 |---|---|
-| `serve [--port N] [--web DIR] [--route panel\|doctor\|update\|install] [--no-browser]` | Runs the server in the foreground and opens the panel as an OwO Mux webview session (`owo-mux ctl ui open --surface harness`) when Mux is live, else in the default browser, unless `--no-browser`. Refuses if a server already runs on this state folder. Starts with an empty event log, `answers/` and `inbox/`. `--port` defaults to a free one, `--web` to `$OWO_HOME/harness/tools/control-panel/web`, `--route` to `panel` (the URL's `#` part). Its first line is `{"url", "port", "state"}` |
+| `serve [--port N] [--web DIR] [--route panel\|doctor\|update\|install] [--no-browser]` | Runs the server in the foreground and opens the panel as an OwO Mux webview session (`owo ui harness`) when Mux is live, else in the default browser, unless `--no-browser`. Refuses if a server already runs on this state folder. Starts with an empty event log, `answers/` and `inbox/`. `--port` defaults to a free one, `--web` to `$OWO_HOME/harness/tools/control-panel/web`, `--route` to `panel` (the URL's `#` part). Its first line is `{"url", "port", "state"}` |
 | `say '<event json>'` | Appends one event to the log. Prints `{"ok": true, "seq": N}`, the event's place in the log |
 | `ask <id> '<question json>' [--timeout SECONDS]` | Appends the question unchanged, waits for its answer and prints it. The JSON is the whole event and must hold `"id":"<id>"` exactly |
 | `inbox [--timeout SECONDS]` | Waits for the next instruction from the page, prints it and moves it to `inbox/done/` |
@@ -92,17 +92,17 @@ A panel shows its run (an instruction with `run: true`) as going from the `instr
 
 ## Install
 
-    cargo install --path "$OWO_HOME/harness/tools/control-panel"
+No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/owo/control-panel` installs `libexec/control-panel` off `$PATH` (`tools/homebrew/README.md`) for invocation via `owo ui harness`; `brew uninstall control-panel` removes it. Its page is in `$(brew --prefix)/share/control-panel/web`, so pass that to `serve --web` when there's no harness clone.
 
-No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/tap/control-panel` installs it prebuilt (`tools/homebrew/README.md`); `brew uninstall control-panel` removes it. Its page is in `$(brew --prefix)/share/control-panel/web`, so pass that to `serve --web` when there's no harness clone.
+From source: `cargo build --release --manifest-path "$OWO_HOME/harness/tools/control-panel/Cargo.toml" --locked`.
 
 ## Uninstall
 
-    cargo uninstall control-panel
+    brew uninstall control-panel
 
 ## Check
 
-    control-panel --state "$(mktemp -d)" status
+    "$(brew --prefix)/opt/control-panel/libexec/control-panel" --state "$(mktemp -d)" status
 
 prints:
 
