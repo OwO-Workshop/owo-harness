@@ -43,6 +43,10 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Ensure ShellCheck (macOS)
+        if: runner.os == 'macOS'
+        run: command -v shellcheck >/dev/null 2>&1 || brew install shellcheck
+
       - name: Run CI checks
         run: bash scripts/ci.sh --check
 
