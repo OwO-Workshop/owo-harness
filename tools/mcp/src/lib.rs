@@ -5,4 +5,5 @@
 pub mod ctl;
 pub mod ipc;
 pub mod security;
+pub mod state;
 pub mod tools;

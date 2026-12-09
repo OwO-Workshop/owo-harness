@@ -19,8 +19,9 @@ use owo_ctl::{
     BackoffConfig, CallerOrigin, CtlClient, CtlError, CtlServerSession, CtlUnixListener, Envelope,
     ErrorCode, ErrorObject, HealthGetResult, HealthReportParams, HelloSnapshot, HubDrainingReason,
     HubHandoffMode, PROTOCOL_NAME, PROTOCOL_VERSION, PeerRole, RegisterParams, RegisterResult,
-    RiskTier, ServerConfig, ServiceHealthStatus, ThemePreset, ThemeSetResult, UpdateDrainResult,
-    UpdatePrepareResult, VerifiedPeer, is_valid_approval_id, read_frame, write_frame,
+    RiskTier, ServerConfig, ServiceHealthStatus, StatePublishParams, SummaryState, ThemePreset,
+    ThemeSetResult, UpdateDrainResult, UpdatePrepareResult, VerifiedPeer, is_valid_approval_id,
+    read_frame, write_frame,
 };
 use owo_harness_mcp::ctl::{
     HarnessCtlState, HubClientConfig, HubClientStatus, build_ability_manifest, build_hello_params,
@@ -34,6 +35,7 @@ use owo_harness_mcp::ipc::{
 use owo_harness_mcp::security::{
     McpPolicyTier, default_socket_path, legacy_socket_path, load_harness_mcp_policy,
 };
+use owo_harness_mcp::state::STATE_KEY_SUMMARY;
 use owo_harness_mcp::tools::{HarnessContext, resolve_monitor_bin_with, resolve_sync_bin_with};
 use serde_json::{Map, Value, json};
 
@@ -1262,5 +1264,275 @@ fn resolve_monitor_bin_finds_libexec_when_not_on_path() -> Result<(), Box<dyn Er
     );
     assert_eq!(found_exe_sibling.as_deref(), Some(exe_monitor.as_path()));
 
+    Ok(())
+}
+
+#[test]
+fn hub_client_publishes_live_state_to_mock_owod_and_sanitizes_secrets() -> Result<(), Box<dyn Error>>
+{
+    let tmp = TempDir::new("state-pub")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_secs();
+
+    // Stage one active Pillar 5 approval card so attention.pending_approvals == 1 -> SummaryState::Alert.
+    let apr_path = approvals_dir.join("apr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json");
+    fs::write(
+        &apr_path,
+        json!({
+            "service_id": "harness",
+            "command": "harness.sync",
+            "consumed": false,
+            "expires_at_unix_ms": (now_epoch + 300) * 1000
+        })
+        .to_string(),
+    )?;
+    fs::set_permissions(&apr_path, fs::Permissions::from_mode(0o600))?;
+
+    // Provide a mock `owo-monitor` returning one active session with a secret token in its label
+    // plus fresh plan usage so we verify end-to-end session ingestion + RULE-036 sanitization.
+    let fake_tok = format!("{}{}9876543210secret", "sk-", "ant-");
+    let mock_monitor = tmp.path().join("mock-monitor.sh");
+    let mock_json = json!({
+        "source": "owo-monitor",
+        "timestamp_epoch": now_epoch,
+        "agent_usage": {
+            "epoch": now_epoch as i64 - 10,
+            "five_hour_pct": 35.0,
+            "five_hour_reset": "3h12m",
+            "seven_day_pct": 14.0,
+            "seven_day_reset": "5d4h",
+            "pace": 5
+        },
+        "active_sessions": [
+            {
+                "age_secs": 20,
+                "tokens": 55000,
+                "cwd": "/workspace/owo-harness",
+                "label": format!("working on {fake_tok}")
+            }
+        ]
+    });
+    fs::write(
+        &mock_monitor,
+        format!("#!/bin/sh\nprintf '%s\\n' '{}'\n", mock_json),
+    )?;
+    fs::set_permissions(&mock_monitor, fs::Permissions::from_mode(0o755))?;
+
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, Some(mock_monitor)));
+
+    let sock_dir = tmp.path().join("hub");
+    fs::create_dir_all(&sock_dir)?;
+    fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))?;
+    let owod_sock = sock_dir.join("owod.sock");
+    let listener = CtlUnixListener::bind(&owod_sock)?;
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let hub_shutdown = Arc::clone(&shutdown);
+    let hub_sock = owod_sock.clone();
+    let hub_approvals = approvals_dir.clone();
+    let hub_handle = thread::spawn(move || {
+        run_hub_client_loop(
+            ctx,
+            HubClientConfig {
+                socket_path: Some(hub_sock),
+                approvals_dir: Some(hub_approvals),
+                state_publish_interval: Duration::from_secs(60),
+                io_timeout: Duration::from_millis(250),
+                ..HubClientConfig::default()
+            },
+            hub_shutdown,
+        )
+    });
+
+    // Mock owod accepts connection, completes hello + register, receives health.report + state.publish.
+    let (stream, peer) = listener.accept_verified()?;
+    let mut server = CtlServerSession::new(stream, peer);
+    let hello = server.accept_hello(
+        &ServerConfig::default(),
+        "ses_0123456789abcd01".to_string(),
+        HelloSnapshot {
+            theme_preset: ThemePreset::OwoBrass,
+            config_rev: 1,
+        },
+    )?;
+    assert!(hello.capabilities.iter().any(|c| c == "state.publish"));
+
+    let max_frame = server.max_frame_bytes();
+    let mut raw_stream = server.into_inner();
+    raw_stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+
+    // Frame 2: register request.
+    let reg_env = read_frame(&mut raw_stream, max_frame)?;
+    let Envelope::Req { id: reg_id, method, .. } = reg_env else {
+        return Err("expected register req".into());
+    };
+    assert_eq!(method, "register");
+    let reg_ok = serde_json::to_value(RegisterResult {
+        registered: true,
+        service_id: "harness".to_string(),
+        registry_rev: 1,
+    })?;
+    write_frame(
+        &mut raw_stream,
+        &Envelope::ResOk {
+            id: reg_id,
+            result: json_map(reg_ok),
+        },
+        max_frame,
+    )?;
+
+    // Frame 3: health.report notify.
+    let health_env = read_frame(&mut raw_stream, max_frame)?;
+    let Envelope::Notify { method: health_method, .. } = health_env else {
+        return Err("expected health.report notify".into());
+    };
+    assert_eq!(health_method, "health.report");
+
+    // Frame 4: state.publish notify.
+    let state_env = read_frame(&mut raw_stream, max_frame)?;
+    let Envelope::Notify {
+        method: state_method,
+        params: state_params_map,
+        ..
+    } = state_env
+    else {
+        return Err("expected state.publish notify".into());
+    };
+    assert_eq!(state_method, "state.publish");
+
+    let published: StatePublishParams =
+        serde_json::from_value(Value::Object(state_params_map))?;
+    published.validate()?;
+    assert_eq!(published.service_id, "harness");
+    assert_eq!(published.key, STATE_KEY_SUMMARY);
+    assert_eq!(published.summary_state, Some(SummaryState::Alert));
+    assert_eq!(
+        published.payload.get("active_session_count").and_then(Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(
+        published
+            .payload
+            .get("attention")
+            .and_then(|a| a.get("pending_approvals"))
+            .and_then(Value::as_u64),
+        Some(1)
+    );
+    let payload_str = serde_json::to_string(&published.payload)?;
+    assert!(!payload_str.contains(&fake_tok));
+    assert!(payload_str.contains("[redacted]"));
+
+    shutdown.store(true, Ordering::Relaxed);
+    drop(raw_stream);
+    let status = hub_handle.join().map_err(|_| "hub client panicked")?;
+    assert_eq!(status, HubClientStatus::Disconnected);
+    Ok(())
+}
+
+#[test]
+fn hub_client_halts_on_remote_security_error_and_fallback_honors_usage_tsv_path()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("sec-halt")?;
+    let (owo_home, config_dir, _) = setup_harness_fixture(tmp.path(), None)?;
+
+    // Configure custom `[monitor].usage_tsv_path` and verify Pillar 1 fallback honors it.
+    let custom_usage = owo_home.join("alt-usage.tsv");
+    let now_epoch = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    fs::write(
+        &custom_usage,
+        format!("{now_epoch}\t41\t2h15m\t19\t4d1h\t+3\n"),
+    )?;
+    fs::set_permissions(&custom_usage, fs::Permissions::from_mode(0o600))?;
+    let toml_path = config_dir.join("harness.toml");
+    fs::write(
+        &toml_path,
+        "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = false\n[monitor]\nusage_tsv_path = \"${OWO_HOME}/alt-usage.tsv\"\n",
+    )?;
+    fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o600))?;
+
+    let missing_bin = tmp.path().join("nonexistent-monitor");
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, Some(missing_bin)));
+    let snap = ctx.collect_monitor_snapshot();
+    assert_eq!(
+        snap.get("source").and_then(Value::as_str),
+        Some("owo-harness-mcp-fallback")
+    );
+    assert_eq!(
+        snap.get("agent_usage")
+            .and_then(|u| u.get("five_hour_pct"))
+            .and_then(Value::as_f64),
+        Some(41.0)
+    );
+
+    // Remote `SECRET_REJECTED` error from owod must halt immediately into SecurityHalted.
+    let sock_dir = tmp.path().join("hub");
+    fs::create_dir_all(&sock_dir)?;
+    fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))?;
+    let owod_sock = sock_dir.join("owod.sock");
+    let listener = CtlUnixListener::bind(&owod_sock)?;
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let hub_sock = owod_sock.clone();
+    let hub_handle = thread::spawn(move || {
+        run_hub_client_loop(
+            ctx,
+            HubClientConfig {
+                socket_path: Some(hub_sock),
+                io_timeout: Duration::from_millis(250),
+                ..HubClientConfig::default()
+            },
+            shutdown,
+        )
+    });
+
+    let (stream, peer) = listener.accept_verified()?;
+    let mut server = CtlServerSession::new(stream, peer);
+    let _ = server.accept_hello(
+        &ServerConfig::default(),
+        "ses_0123456789abcd02".to_string(),
+        HelloSnapshot {
+            theme_preset: ThemePreset::OwoBrass,
+            config_rev: 1,
+        },
+    )?;
+    let max_frame = server.max_frame_bytes();
+    let mut raw_stream = server.into_inner();
+    raw_stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+
+    let reg_env = read_frame(&mut raw_stream, max_frame)?;
+    let Envelope::Req { id: reg_id, .. } = reg_env else {
+        return Err("expected register req".into());
+    };
+    let reg_ok = serde_json::to_value(RegisterResult {
+        registered: true,
+        service_id: "harness".to_string(),
+        registry_rev: 1,
+    })?;
+    write_frame(
+        &mut raw_stream,
+        &Envelope::ResOk {
+            id: reg_id,
+            result: json_map(reg_ok),
+        },
+        max_frame,
+    )?;
+
+    // Consume health.report + state.publish, then inject SECRET_REJECTED ResErr.
+    let _ = read_frame(&mut raw_stream, max_frame)?;
+    let _ = read_frame(&mut raw_stream, max_frame)?;
+    write_frame(
+        &mut raw_stream,
+        &Envelope::ResErr {
+            id: 99,
+            error: ErrorObject::new(ErrorCode::SecretRejected, "secret rejected"),
+        },
+        max_frame,
+    )?;
+
+    let status = hub_handle.join().map_err(|_| "hub client panicked")?;
+    assert_eq!(status, HubClientStatus::SecurityHalted);
     Ok(())
 }
