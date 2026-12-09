@@ -29,7 +29,7 @@ use crate::security::{
     McpPolicyTier, contains_secret_payload, inspect_harness_toml, load_harness_mcp_policy,
     verify_standalone_approval_token,
 };
-use crate::tools::{HarnessContext, SERVICE_NAME};
+use crate::tools::{HarnessContext, SERVICE_NAME, parse_sync_request};
 
 /// Capabilities advertised by `owo-harness` in `hello` and `register`.
 const HARNESS_CAPABILITIES: &[&str] = &[
@@ -467,7 +467,19 @@ impl HarnessCtlState {
         }
 
         // 4. Locate command metadata and enforce fail-closed `mcp-policy.toml`.
-        let is_privileged = matches!(action, "propose_config_edit" | "request_script_action");
+        let is_privileged = match action {
+            "propose_config_edit" | "request_script_action" => true,
+            "sync" => match parse_sync_request(&req.arguments) {
+                Ok(sync_req) => !sync_req.is_read_only(),
+                Err(msg) => {
+                    return Envelope::ResErr {
+                        id,
+                        error: ErrorObject::new(ErrorCode::InvalidParams, msg),
+                    };
+                }
+            },
+            _ => false,
+        };
         let policy = load_harness_mcp_policy(&self.ctx.config_dir);
         match policy {
             McpPolicyTier::Off => {
@@ -921,6 +933,8 @@ fn classify_tool_error(msg: &str) -> ErrorCode {
         ErrorCode::PolicyDenied
     } else if msg.contains("unknown owo_harness tool") {
         ErrorCode::MethodNotFound
+    } else if msg.contains("not found") || msg.contains("failed to execute") {
+        ErrorCode::Unavailable
     } else {
         ErrorCode::InvalidParams
     }
@@ -983,6 +997,24 @@ fn output_schema_for_action(action: &str) -> Map<String, Value> {
                 "card": { "type": "object" }
             },
             "required": ["status", "approval_id", "auto_execute_in_zone_b"],
+            "additionalProperties": true
+        })),
+        "sync" => json_object(json!({
+            "type": "object",
+            "properties": {
+                "status": { "type": "string" },
+                "approval_id": { "type": "string" },
+                "ui_surface": { "type": "string" },
+                "ui_command": { "type": "string" },
+                "auto_execute_in_zone_b": { "type": "boolean" },
+                "card": { "type": "object" },
+                "mode": { "type": "string" },
+                "ok": { "type": "boolean" },
+                "exit_code": { "type": ["integer", "null"] },
+                "sync_bin": { "type": "string" },
+                "stdout": { "type": "string" },
+                "stderr": { "type": "string" }
+            },
             "additionalProperties": true
         })),
         _ => json_object(json!({

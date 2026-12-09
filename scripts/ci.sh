@@ -104,6 +104,7 @@ run_check() {
     cd "$repo_root"
     section "Shell syntax checks"
     git ls-files -z '*.sh' | xargs -0 -n1 bash -n
+    bash -n libexec/owo-sync
     bash -n bin/owo-sync
 
     section "Python AST bare-except gate"
