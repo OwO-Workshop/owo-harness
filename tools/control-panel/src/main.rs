@@ -45,11 +45,14 @@ const STOP_WAIT: Duration = Duration::from_secs(5);
 /// Random bytes in a token: 16 bytes make the contract's 32 hex characters.
 const TOKEN_BYTES: usize = 16;
 
-/// How long `open_ui` waits for `owo-mux ctl ui open` before falling back to the browser.
+/// How long `open_ui` waits for `owo ui` or `owo-mux ctl ui open` before falling back to the browser.
 const MUX_OPEN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How often `try_open_in_mux` checks whether `owo-mux` has exited.
+/// How often `run_opener_with_timeout` checks whether the UI opener subprocess has exited.
 const MUX_OPEN_POLL: Duration = Duration::from_millis(15);
+
+/// Maximum UTF-8 byte length of an `AF_UNIX` `sun_path` (`SPEC.md` §2.1: 104 bytes minus NUL).
+const MAX_SUN_PATH_BYTES: usize = 103;
 
 const USAGE: &str = "usage: control-panel [--state DIR] <command>
   serve [--port N] [--web DIR] [--route panel|doctor|update|install] [--no-browser]
@@ -370,18 +373,118 @@ fn random_token() -> io::Result<String> {
 /// Where `serve` opens the control panel UI.
 #[derive(Debug, PartialEq, Eq)]
 enum OpenTarget {
+    OwoUi { bin: PathBuf, socket: PathBuf },
     Mux { bin: PathBuf, socket: PathBuf },
     Browser,
 }
 
-fn mux_socket_path_from(
-    socket_override: Option<&OsStr>,
+/// Result of fail-closed socket inspection.
+#[derive(Debug, PartialEq, Eq)]
+enum SocketProbe {
+    Safe(PathBuf),
+    Absent,
+    Unsafe,
+}
+
+/// Environment inputs for deterministic UI target resolution.
+#[derive(Default)]
+struct OpenEnv<'a> {
+    ctl_socket_override: Option<&'a OsStr>,
+    runtime_dir: Option<&'a OsStr>,
+    darwin_user_temp_dir: Option<&'a OsStr>,
+    owo_bin_override: Option<&'a OsStr>,
+    mux_socket_override: Option<&'a OsStr>,
+    mux_bin_override: Option<&'a OsStr>,
+    home: Option<&'a OsStr>,
+    xdg_runtime_dir: Option<&'a OsStr>,
+}
+
+/// Validates a control socket path against `SPEC.md` §2.1: absolute UTF-8, `<= 103` bytes,
+/// no NUL or ASCII control bytes (`< 0x20`), and no `..` path segments.
+fn is_valid_ctl_socket_path(path: &Path) -> bool {
+    let Some(text) = path.to_str() else {
+        return false;
+    };
+    if text.is_empty()
+        || !text.starts_with('/')
+        || text.len() > MAX_SUN_PATH_BYTES
+        || text.bytes().any(|byte| byte < 0x20)
+    {
+        return false;
+    }
+    !path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+}
+
+/// Resolves `owod.sock` per `SPEC.md` §2.1 (`SUN_LEN <= 103`).
+/// Returns `Err(())` when an explicit `OWO_CTL_SOCK` fails validation (fail-closed).
+fn owod_socket_path_from(env: &OpenEnv<'_>) -> Result<Option<PathBuf>, ()> {
+    if let Some(explicit) = env.ctl_socket_override.filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(explicit);
+        return is_valid_ctl_socket_path(&path)
+            .then_some(Some(path))
+            .ok_or(());
+    }
+    if let Some(runtime_dir) = env.runtime_dir.filter(|value| !value.is_empty()) {
+        let candidate = Path::new(runtime_dir).join("owod.sock");
+        if is_valid_ctl_socket_path(&candidate) {
+            return Ok(Some(candidate));
+        }
+    }
+    let default_candidate = if cfg!(target_os = "macos") {
+        env.home
+            .filter(|value| !value.is_empty())
+            .map(|dir| Path::new(dir).join("Library/Application Support/owo/owod.sock"))
+    } else {
+        env.xdg_runtime_dir
+            .filter(|value| !value.is_empty())
+            .map(|dir| Path::new(dir).join("owo/owod.sock"))
+            .or_else(|| {
+                env.home
+                    .filter(|value| !value.is_empty())
+                    .map(|dir| Path::new(dir).join(".local/share/owo/owod.sock"))
+            })
+    };
+    if let Some(candidate) = default_candidate
+        && is_valid_ctl_socket_path(&candidate)
+    {
+        return Ok(Some(candidate));
+    }
+    if cfg!(target_os = "macos")
+        && let Some(temp_dir) = env.darwin_user_temp_dir.filter(|value| !value.is_empty())
+    {
+        let fallback = Path::new(temp_dir).join("owo/owod.sock");
+        if is_valid_ctl_socket_path(&fallback) {
+            return Ok(Some(fallback));
+        }
+    }
+    Ok(None)
+}
+
+fn canonical_mux_socket_path_from(
     home: Option<&OsStr>,
     xdg_runtime_dir: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    if let Some(explicit) = socket_override.filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(explicit));
+    if cfg!(target_os = "macos") {
+        home.filter(|value| !value.is_empty())
+            .map(|dir| Path::new(dir).join("Library/Application Support/owo/mux/control.sock"))
+    } else {
+        xdg_runtime_dir
+            .filter(|value| !value.is_empty())
+            .map(|dir| Path::new(dir).join("owo/mux/control.sock"))
+            .or_else(|| {
+                home.filter(|value| !value.is_empty())
+                    .map(|dir| Path::new(dir).join(".local/share/owo/mux/control.sock"))
+            })
     }
+}
+
+/// 1-release compat fallback for legacy `owo-mux/control.sock`; remove in Wave 4b.
+fn legacy_mux_socket_path_from(
+    home: Option<&OsStr>,
+    xdg_runtime_dir: Option<&OsStr>,
+) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         home.filter(|value| !value.is_empty())
             .map(|dir| Path::new(dir).join("Library/Application Support/owo-mux/control.sock"))
@@ -398,38 +501,42 @@ fn mux_socket_path_from(
 
 /// Fail-closed check that `path` is a non-symlink `0600` Unix socket in a non-symlink,
 /// non-group/other-writable directory owned by the same UID.
-fn is_safe_mux_socket(path: &Path) -> bool {
-    let Ok(sock_meta) = fs::symlink_metadata(path) else {
-        return false;
+fn probe_socket(path: &Path) -> SocketProbe {
+    let sock_meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return SocketProbe::Absent,
+        Err(_) => return SocketProbe::Unsafe,
     };
     if sock_meta.file_type().is_symlink()
         || !sock_meta.file_type().is_socket()
         || sock_meta.mode() & 0o077 != 0
     {
-        return false;
+        return SocketProbe::Unsafe;
     }
     let Some(parent) = path.parent() else {
-        return false;
+        return SocketProbe::Unsafe;
     };
     let Ok(parent_meta) = fs::symlink_metadata(parent) else {
-        return false;
+        return SocketProbe::Unsafe;
     };
-    !parent_meta.file_type().is_symlink()
+    if !parent_meta.file_type().is_symlink()
         && parent_meta.file_type().is_dir()
         && parent_meta.mode() & 0o022 == 0
         && parent_meta.uid() == sock_meta.uid()
+    {
+        SocketProbe::Safe(path.to_path_buf())
+    } else {
+        SocketProbe::Unsafe
+    }
 }
 
 fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
 }
 
-/// Resolves `owo-mux` from explicit `OWO_MUX_BIN` (fail-closed) or known local install locations,
+/// Resolves `owo` from explicit `OWO_BIN` (fail-closed) or known local install locations,
 /// avoiding untrusted `$PATH` lookup.
-fn resolve_owo_mux_binary_from(
-    bin_override: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Option<PathBuf> {
+fn resolve_owo_binary_from(bin_override: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(explicit) = bin_override {
         return (!explicit.is_empty())
             .then(|| PathBuf::from(explicit))
@@ -440,45 +547,116 @@ fn resolve_owo_mux_binary_from(
         .into_iter()
         .flat_map(|dir| {
             let base = Path::new(dir);
-            [
-                base.join(".local/bin/owo-mux"),
-                base.join(".cargo/bin/owo-mux"),
-                base.join("Applications/OwO Mux.app/Contents/MacOS/owo-mux"),
-            ]
+            [base.join(".local/bin/owo"), base.join(".cargo/bin/owo")]
         });
     let system_candidates = [
-        PathBuf::from("/opt/homebrew/bin/owo-mux"),
-        PathBuf::from("/usr/local/bin/owo-mux"),
-        PathBuf::from("/Applications/OwO Mux.app/Contents/MacOS/owo-mux"),
+        PathBuf::from("/opt/homebrew/bin/owo"),
+        PathBuf::from("/usr/local/bin/owo"),
     ];
     home_candidates
         .chain(system_candidates)
         .find(|path| is_executable_file(path))
 }
 
-fn select_open_target(
-    socket_override: Option<&OsStr>,
+/// Resolves `owo-mux` from explicit `OWO_MUX_BIN` (fail-closed), `OwO Mux.app` bundle,
+/// or legacy local install locations, avoiding untrusted `$PATH` lookup.
+fn resolve_owo_mux_binary_from(
     bin_override: Option<&OsStr>,
     home: Option<&OsStr>,
-    xdg_runtime_dir: Option<&OsStr>,
-) -> OpenTarget {
-    let Some(socket) = mux_socket_path_from(socket_override, home, xdg_runtime_dir)
-        .filter(|path| is_safe_mux_socket(path))
-    else {
+) -> Option<PathBuf> {
+    if let Some(explicit) = bin_override {
+        return (!explicit.is_empty())
+            .then(|| PathBuf::from(explicit))
+            .filter(|path| is_executable_file(path));
+    }
+    let app_bundle_candidates = home
+        .filter(|value| !value.is_empty())
+        .map(|dir| Path::new(dir).join("Applications/OwO Mux.app/Contents/MacOS/owo-mux"))
+        .into_iter()
+        .chain([PathBuf::from(
+            "/Applications/OwO Mux.app/Contents/MacOS/owo-mux",
+        )]);
+    let legacy_home_candidates = home
+        .filter(|value| !value.is_empty())
+        .into_iter()
+        .flat_map(|dir| {
+            let base = Path::new(dir);
+            [
+                base.join(".local/bin/owo-mux"),
+                base.join(".cargo/bin/owo-mux"),
+            ]
+        });
+    let legacy_system_candidates = [
+        PathBuf::from("/opt/homebrew/bin/owo-mux"),
+        PathBuf::from("/usr/local/bin/owo-mux"),
+    ];
+    app_bundle_candidates
+        .chain(legacy_home_candidates)
+        .chain(legacy_system_candidates)
+        .find(|path| is_executable_file(path))
+}
+
+/// Resolves UI opening in strict GAP-2 order:
+/// 1. `owod.sock` (`SPEC.md` §2.1 `SUN_LEN <= 103`, delegating to `owo ui harness --detach`).
+/// 2. Canonical `owo/mux/control.sock` (or explicit `OWO_MUX_SOCKET`).
+/// 3. 1-release compat `owo-mux/control.sock` (Wave 4b removal).
+/// 4. Standalone `127.0.0.1` loopback browser fallback.
+///
+/// Fails closed on any unsafe/symlinked socket without falling back to legacy sockets.
+fn select_open_target(env: &OpenEnv<'_>) -> OpenTarget {
+    match owod_socket_path_from(env) {
+        Err(()) => return OpenTarget::Browser,
+        Ok(Some(socket)) => match probe_socket(&socket) {
+            SocketProbe::Safe(safe_socket) => {
+                if let Some(bin) = resolve_owo_binary_from(env.owo_bin_override, env.home) {
+                    return OpenTarget::OwoUi {
+                        bin,
+                        socket: safe_socket,
+                    };
+                }
+            }
+            SocketProbe::Unsafe => return OpenTarget::Browser,
+            SocketProbe::Absent => {}
+        },
+        Ok(None) => {}
+    }
+
+    let mux_socket = if let Some(explicit) = env
+        .mux_socket_override
+        .filter(|value| !value.is_empty())
+    {
+        match probe_socket(Path::new(explicit)) {
+            SocketProbe::Safe(socket) => Some(socket),
+            SocketProbe::Absent | SocketProbe::Unsafe => return OpenTarget::Browser,
+        }
+    } else {
+        match canonical_mux_socket_path_from(env.home, env.xdg_runtime_dir)
+            .map(|path| probe_socket(&path))
+        {
+            Some(SocketProbe::Safe(socket)) => Some(socket),
+            Some(SocketProbe::Unsafe) => return OpenTarget::Browser,
+            Some(SocketProbe::Absent) | None => {
+                match legacy_mux_socket_path_from(env.home, env.xdg_runtime_dir)
+                    .map(|path| probe_socket(&path))
+                {
+                    Some(SocketProbe::Safe(socket)) => Some(socket),
+                    Some(SocketProbe::Absent | SocketProbe::Unsafe) | None => None,
+                }
+            }
+        }
+    };
+    let Some(socket) = mux_socket else {
         return OpenTarget::Browser;
     };
-    let Some(bin) = resolve_owo_mux_binary_from(bin_override, home) else {
+    let Some(bin) = resolve_owo_mux_binary_from(env.mux_bin_override, env.home) else {
         return OpenTarget::Browser;
     };
     OpenTarget::Mux { bin, socket }
 }
 
-/// Invokes `owo-mux ctl --socket <socket> ui open --surface harness` with null stdio and a timeout.
-fn try_open_in_mux(bin: &Path, socket: &Path, timeout: Duration) -> bool {
-    let mut child = match Command::new(bin)
-        .args(["ctl", "--socket"])
-        .arg(socket)
-        .args(["ui", "open", "--surface", "harness"])
+/// Runs a UI opener subprocess with null stdio and a timeout, returning `true` on exit 0.
+fn run_opener_with_timeout(command: &mut Command, context: &str, timeout: Duration) -> bool {
+    let mut child = match command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -486,7 +664,7 @@ fn try_open_in_mux(bin: &Path, socket: &Path, timeout: Duration) -> bool {
     {
         Ok(child) => child,
         Err(error) => {
-            log_error("open mux", &error);
+            log_error(context, &error);
             return false;
         }
     };
@@ -499,21 +677,38 @@ fn try_open_in_mux(bin: &Path, socket: &Path, timeout: Duration) -> bool {
                     if let Err(error) = child.kill()
                         && error.kind() != io::ErrorKind::InvalidInput
                     {
-                        log_error("kill mux", &error);
+                        log_error(&format!("kill {context}"), &error);
                     }
                     if let Err(error) = child.wait() {
-                        log_error("wait mux", &error);
+                        log_error(&format!("wait {context}"), &error);
                     }
                     return false;
                 }
                 thread::sleep(MUX_OPEN_POLL);
             }
             Err(error) => {
-                log_error("wait mux", &error);
+                log_error(&format!("wait {context}"), &error);
                 return false;
             }
         }
     }
+}
+
+/// Invokes `owo ui harness --detach` with null stdio and a timeout.
+fn try_open_in_owo_ui(bin: &Path, timeout: Duration) -> bool {
+    let mut command = Command::new(bin);
+    command.args(["ui", "harness", "--detach"]);
+    run_opener_with_timeout(&mut command, "open owo ui", timeout)
+}
+
+/// Invokes `owo-mux ctl --socket <socket> ui open --surface harness` with null stdio and a timeout.
+fn try_open_in_mux(bin: &Path, socket: &Path, timeout: Duration) -> bool {
+    let mut command = Command::new(bin);
+    command
+        .args(["ctl", "--socket"])
+        .arg(socket)
+        .args(["ui", "open", "--surface", "harness"]);
+    run_opener_with_timeout(&mut command, "open mux", timeout)
 }
 
 fn open_ui_with(
@@ -522,23 +717,64 @@ fn open_ui_with(
     timeout: Duration,
     open_browser: impl FnOnce(&str),
 ) {
-    if let OpenTarget::Mux { bin, socket } = target
-        && try_open_in_mux(&bin, &socket, timeout)
-    {
-        return;
+    let opened = match target {
+        OpenTarget::OwoUi { bin, .. } => try_open_in_owo_ui(&bin, timeout),
+        OpenTarget::Mux { bin, socket } => try_open_in_mux(&bin, &socket, timeout),
+        OpenTarget::Browser => false,
+    };
+    if !opened {
+        open_browser(url);
     }
-    open_browser(url);
 }
 
-/// Opens the panel as an OwO Mux webview session when Mux is live, else in the default browser,
-/// off the main thread. A failure is logged, never fatal: the URL is already printed.
+/// Queries macOS `_CS_DARWIN_USER_TEMP_DIR` via `/usr/bin/getconf` only when needed for `SUN_LEN > 103`.
+fn darwin_user_temp_dir() -> Option<OsString> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let output = Command::new("/usr/bin/getconf")
+        .arg("DARWIN_USER_TEMP_DIR")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let trimmed = String::from_utf8(output.stdout).ok()?;
+    let trimmed = trimmed.trim_end_matches(['\r', '\n']);
+    (!trimmed.is_empty()).then(|| OsString::from(trimmed))
+}
+
+/// Opens the panel via `owod.sock` (`owo ui harness --detach`), canonical/compat `OwO Mux` socket,
+/// or the default browser, off the main thread. A failure is logged, never fatal: the URL is already printed.
 fn open_ui(url: String) {
-    let target = select_open_target(
-        env::var_os("OWO_MUX_SOCKET").as_deref(),
-        env::var_os("OWO_MUX_BIN").as_deref(),
-        env::var_os("HOME").as_deref(),
-        env::var_os("XDG_RUNTIME_DIR").as_deref(),
-    );
+    let ctl_socket_override = env::var_os("OWO_CTL_SOCK");
+    let runtime_dir = env::var_os("OWO_RUNTIME_DIR");
+    let owo_bin_override = env::var_os("OWO_BIN");
+    let mux_socket_override = env::var_os("OWO_MUX_SOCKET");
+    let mux_bin_override = env::var_os("OWO_MUX_BIN");
+    let home = env::var_os("HOME");
+    let xdg_runtime_dir = env::var_os("XDG_RUNTIME_DIR");
+    let needs_darwin_fallback = cfg!(target_os = "macos")
+        && ctl_socket_override.as_deref().is_none_or(OsStr::is_empty)
+        && runtime_dir.as_deref().is_none_or(OsStr::is_empty)
+        && home.as_deref().is_some_and(|dir| {
+            !is_valid_ctl_socket_path(
+                &Path::new(dir).join("Library/Application Support/owo/owod.sock"),
+            )
+        });
+    let darwin_temp = needs_darwin_fallback.then(darwin_user_temp_dir).flatten();
+    let target = select_open_target(&OpenEnv {
+        ctl_socket_override: ctl_socket_override.as_deref(),
+        runtime_dir: runtime_dir.as_deref(),
+        darwin_user_temp_dir: darwin_temp.as_deref(),
+        owo_bin_override: owo_bin_override.as_deref(),
+        mux_socket_override: mux_socket_override.as_deref(),
+        mux_bin_override: mux_bin_override.as_deref(),
+        home: home.as_deref(),
+        xdg_runtime_dir: xdg_runtime_dir.as_deref(),
+    });
     thread::spawn(move || open_ui_with(target, &url, MUX_OPEN_TIMEOUT, open_in_browser));
 }
 
@@ -872,33 +1108,67 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn select_open_target_picks_mux_when_socket_and_bin_are_safe() -> Result<(), String> {
+    fn new_short_test_dir() -> Result<TestDir, String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static SHORT_COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let seq = SHORT_COUNTER.fetch_add(1, Ordering::SeqCst);
+        // Keep macOS sun_path <= 103 bytes when binding Library/Application Support/... sockets.
+        let path = env::temp_dir().join(format!("o{seq}"));
+        if path.exists() {
+            fs::remove_dir_all(&path).map_err(|error| error.to_string())?;
+        }
+        fs::create_dir_all(&path).map_err(|error| error.to_string())?;
+        Ok(TestDir(path))
+    }
+
+    fn bind_test_socket(
+        path: &Path,
+        dir_mode: u32,
+        sock_mode: u32,
+    ) -> Result<std::os::unix::net::UnixListener, String> {
         use std::os::unix::fs::PermissionsExt;
         use std::os::unix::net::UnixListener;
 
+        let parent = path
+            .parent()
+            .ok_or_else(|| format!("socket path has no parent: {}", path.display()))?;
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(dir_mode))
+            .map_err(|error| error.to_string())?;
+        let listener = UnixListener::bind(path).map_err(|error| error.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(sock_mode))
+            .map_err(|error| error.to_string())?;
+        Ok(listener)
+    }
+
+    fn write_exec(path: &Path, script: &str) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        fs::write(path, script).map_err(|error| error.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn select_open_target_picks_mux_when_socket_and_bin_are_safe() -> Result<(), String> {
         let base = TestDir::new("mux-live")?;
-        let sock_dir = base.0.join("mux");
-        fs::create_dir_all(&sock_dir).map_err(|error| error.to_string())?;
-        fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))
-            .map_err(|error| error.to_string())?;
-        let sock_path = sock_dir.join("control.sock");
-        let _listener = UnixListener::bind(&sock_path).map_err(|error| error.to_string())?;
-        fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))
-            .map_err(|error| error.to_string())?;
+        let sock_path = base.0.join("mux/control.sock");
+        let _listener = bind_test_socket(&sock_path, 0o700, 0o600)?;
 
         let bin_path = base.0.join("owo-mux");
-        fs::write(&bin_path, "#!/bin/sh\nexit 0\n").map_err(|error| error.to_string())?;
-        fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o700))
-            .map_err(|error| error.to_string())?;
+        write_exec(&bin_path, "#!/bin/sh\nexit 0\n")?;
 
         assert_eq!(
-            select_open_target(
-                Some(sock_path.as_os_str()),
-                Some(bin_path.as_os_str()),
-                Some(base.0.as_os_str()),
-                None,
-            ),
+            select_open_target(&OpenEnv {
+                mux_socket_override: Some(sock_path.as_os_str()),
+                mux_bin_override: Some(bin_path.as_os_str()),
+                home: Some(base.0.as_os_str()),
+                ..OpenEnv::default()
+            }),
             OpenTarget::Mux {
                 bin: bin_path,
                 socket: sock_path,
@@ -910,57 +1180,48 @@ mod tests {
     #[test]
     fn select_open_target_falls_back_to_browser_when_mux_absent_or_unsafe() -> Result<(), String> {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        use std::os::unix::net::UnixListener;
 
         let base = TestDir::new("mux-absent")?;
         let bin_path = base.0.join("owo-mux");
-        fs::write(&bin_path, "#!/bin/sh\nexit 0\n").map_err(|error| error.to_string())?;
-        fs::set_permissions(&bin_path, fs::Permissions::from_mode(0o700))
-            .map_err(|error| error.to_string())?;
+        write_exec(&bin_path, "#!/bin/sh\nexit 0\n")?;
 
         // Absent socket -> Browser.
         let missing_sock = base.0.join("missing.sock");
         assert_eq!(
-            select_open_target(
-                Some(missing_sock.as_os_str()),
-                Some(bin_path.as_os_str()),
-                Some(base.0.as_os_str()),
-                None,
-            ),
+            select_open_target(&OpenEnv {
+                mux_socket_override: Some(missing_sock.as_os_str()),
+                mux_bin_override: Some(bin_path.as_os_str()),
+                home: Some(base.0.as_os_str()),
+                ..OpenEnv::default()
+            }),
             OpenTarget::Browser
         );
 
         // Unsafe socket permissions (0644) -> Browser (fail-closed).
-        let sock_dir = base.0.join("mux");
-        fs::create_dir_all(&sock_dir).map_err(|error| error.to_string())?;
-        fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))
-            .map_err(|error| error.to_string())?;
-        let sock_path = sock_dir.join("control.sock");
-        let _listener = UnixListener::bind(&sock_path).map_err(|error| error.to_string())?;
-        fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o644))
-            .map_err(|error| error.to_string())?;
+        let sock_path = base.0.join("mux/control.sock");
+        let _listener = bind_test_socket(&sock_path, 0o700, 0o644)?;
         assert_eq!(
-            select_open_target(
-                Some(sock_path.as_os_str()),
-                Some(bin_path.as_os_str()),
-                Some(base.0.as_os_str()),
-                None,
-            ),
+            select_open_target(&OpenEnv {
+                mux_socket_override: Some(sock_path.as_os_str()),
+                mux_bin_override: Some(bin_path.as_os_str()),
+                home: Some(base.0.as_os_str()),
+                ..OpenEnv::default()
+            }),
             OpenTarget::Browser
         );
 
         // Symlink to a safe socket -> Browser (fail-closed).
         fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600))
             .map_err(|error| error.to_string())?;
-        let link_path = sock_dir.join("link.sock");
+        let link_path = base.0.join("mux/link.sock");
         symlink(&sock_path, &link_path).map_err(|error| error.to_string())?;
         assert_eq!(
-            select_open_target(
-                Some(link_path.as_os_str()),
-                Some(bin_path.as_os_str()),
-                Some(base.0.as_os_str()),
-                None,
-            ),
+            select_open_target(&OpenEnv {
+                mux_socket_override: Some(link_path.as_os_str()),
+                mux_bin_override: Some(bin_path.as_os_str()),
+                home: Some(base.0.as_os_str()),
+                ..OpenEnv::default()
+            }),
             OpenTarget::Browser
         );
 
@@ -970,13 +1231,204 @@ mod tests {
         fs::set_permissions(&non_exec, fs::Permissions::from_mode(0o600))
             .map_err(|error| error.to_string())?;
         assert_eq!(
-            select_open_target(
-                Some(sock_path.as_os_str()),
-                Some(non_exec.as_os_str()),
-                Some(base.0.as_os_str()),
-                None,
-            ),
+            select_open_target(&OpenEnv {
+                mux_socket_override: Some(sock_path.as_os_str()),
+                mux_bin_override: Some(non_exec.as_os_str()),
+                home: Some(base.0.as_os_str()),
+                ..OpenEnv::default()
+            }),
             OpenTarget::Browser
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn select_open_target_enforces_gap2_precedence_and_fail_closed() -> Result<(), String> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let home = new_short_test_dir()?;
+        let owo_bin = home.0.join("bin/owo");
+        let mux_bin = home.0.join("bin/owo-mux");
+        write_exec(&owo_bin, "#!/bin/sh\nexit 0\n")?;
+        write_exec(&mux_bin, "#!/bin/sh\nexit 0\n")?;
+
+        let env = OpenEnv {
+            owo_bin_override: Some(owo_bin.as_os_str()),
+            mux_bin_override: Some(mux_bin.as_os_str()),
+            home: Some(home.0.as_os_str()),
+            ..OpenEnv::default()
+        };
+
+        // 4. Nothing present -> Browser.
+        assert_eq!(select_open_target(&env), OpenTarget::Browser);
+
+        let owod_path = owod_socket_path_from(&env)
+            .map_err(|()| "expected valid owod.sock path".to_string())?
+            .ok_or_else(|| "expected Some owod.sock path".to_string())?;
+        let canonical_path = canonical_mux_socket_path_from(env.home, env.xdg_runtime_dir)
+            .ok_or_else(|| "expected canonical mux socket path".to_string())?;
+        let legacy_path = legacy_mux_socket_path_from(env.home, env.xdg_runtime_dir)
+            .ok_or_else(|| "expected legacy mux socket path".to_string())?;
+
+        // 3. Only legacy 1-release compat owo-mux/control.sock -> Mux (legacy).
+        let _legacy_listener = bind_test_socket(&legacy_path, 0o700, 0o600)?;
+        assert_eq!(
+            select_open_target(&env),
+            OpenTarget::Mux {
+                bin: mux_bin.clone(),
+                socket: legacy_path.clone(),
+            }
+        );
+
+        // 2. Canonical owo/mux/control.sock beats legacy owo-mux/control.sock.
+        let canonical_listener = bind_test_socket(&canonical_path, 0o700, 0o600)?;
+        assert_eq!(
+            select_open_target(&env),
+            OpenTarget::Mux {
+                bin: mux_bin.clone(),
+                socket: canonical_path.clone(),
+            }
+        );
+
+        // 1. owod.sock beats both canonical and legacy mux sockets.
+        let owod_listener = bind_test_socket(&owod_path, 0o700, 0o600)?;
+        assert_eq!(
+            select_open_target(&env),
+            OpenTarget::OwoUi {
+                bin: owo_bin.clone(),
+                socket: owod_path.clone(),
+            }
+        );
+
+        // Fail-closed: unsafe owod.sock (0644) must NOT fall back to safe canonical/legacy sockets.
+        fs::set_permissions(&owod_path, fs::Permissions::from_mode(0o644))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(select_open_target(&env), OpenTarget::Browser);
+
+        // Fail-closed: symlinked owod.sock must NOT fall back to safe canonical/legacy sockets.
+        drop(owod_listener);
+        fs::remove_file(&owod_path).map_err(|error| error.to_string())?;
+        symlink(&canonical_path, &owod_path).map_err(|error| error.to_string())?;
+        assert_eq!(select_open_target(&env), OpenTarget::Browser);
+        fs::remove_file(&owod_path).map_err(|error| error.to_string())?;
+
+        // Fail-closed: invalid explicit OWO_CTL_SOCK (>103 bytes, .., control char) -> Browser, no fallback.
+        let too_long = format!("/{}/owod.sock", "a".repeat(MAX_SUN_PATH_BYTES));
+        for bad_ctl in [too_long.as_str(), "/tmp/../owod.sock", "/tmp/bad\t/owod.sock", "relative/owod.sock"] {
+            assert_eq!(
+                select_open_target(&OpenEnv {
+                    ctl_socket_override: Some(OsStr::new(bad_ctl)),
+                    owo_bin_override: Some(owo_bin.as_os_str()),
+                    mux_bin_override: Some(mux_bin.as_os_str()),
+                    home: Some(home.0.as_os_str()),
+                    ..OpenEnv::default()
+                }),
+                OpenTarget::Browser
+            );
+        }
+
+        // Fail-closed: unsafe canonical owo/mux/control.sock (0644) must NOT fall back to safe legacy.
+        fs::set_permissions(&canonical_path, fs::Permissions::from_mode(0o644))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(select_open_target(&env), OpenTarget::Browser);
+
+        // Fail-closed: symlinked canonical owo/mux/control.sock must NOT fall back to safe legacy.
+        drop(canonical_listener);
+        fs::remove_file(&canonical_path).map_err(|error| error.to_string())?;
+        symlink(&legacy_path, &canonical_path).map_err(|error| error.to_string())?;
+        assert_eq!(select_open_target(&env), OpenTarget::Browser);
+        Ok(())
+    }
+
+    #[test]
+    fn owod_socket_path_respects_runtime_dir_and_sun_len_fallback() -> Result<(), String> {
+        let base = new_short_test_dir()?;
+        let runtime_sock = base.0.join("owod.sock");
+        assert_eq!(
+            owod_socket_path_from(&OpenEnv {
+                runtime_dir: Some(base.0.as_os_str()),
+                ..OpenEnv::default()
+            }),
+            Ok(Some(runtime_sock))
+        );
+
+        if cfg!(target_os = "macos") {
+            let long_home = format!("/Users/{}", "x".repeat(70));
+            let expected = base.0.join("owo/owod.sock");
+            assert_eq!(
+                owod_socket_path_from(&OpenEnv {
+                    home: Some(OsStr::new(&long_home)),
+                    darwin_user_temp_dir: Some(base.0.as_os_str()),
+                    ..OpenEnv::default()
+                }),
+                Ok(Some(expected))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_owo_mux_binary_prefers_app_bundle_over_legacy_local_bin() -> Result<(), String> {
+        let base = TestDir::new("mux-bin-pref")?;
+        let app_bin = base
+            .0
+            .join("Applications/OwO Mux.app/Contents/MacOS/owo-mux");
+        let legacy_bin = base.0.join(".local/bin/owo-mux");
+        write_exec(&app_bin, "#!/bin/sh\nexit 0\n")?;
+        write_exec(&legacy_bin, "#!/bin/sh\nexit 0\n")?;
+        assert_eq!(
+            resolve_owo_mux_binary_from(None, Some(base.0.as_os_str())),
+            Some(app_bin)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn open_ui_with_invokes_owo_ui_and_falls_back_on_failure() -> Result<(), String> {
+        let base = TestDir::new("owo-ui-open")?;
+        let argv_file = base.0.join("argv.txt");
+        let ok_bin = base.0.join("owo-ok");
+        write_exec(
+            &ok_bin,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nexit 0\n",
+                argv_file.display()
+            ),
+        )?;
+
+        let sock_path = base.0.join("owod.sock");
+        let mut browser_url = None;
+        open_ui_with(
+            OpenTarget::OwoUi {
+                bin: ok_bin,
+                socket: sock_path.clone(),
+            },
+            "http://127.0.0.1:1234/?t=abc#panel",
+            MUX_OPEN_TIMEOUT,
+            |url| browser_url = Some(url.to_string()),
+        );
+        assert_eq!(browser_url, None);
+        let recorded = fs::read_to_string(&argv_file).map_err(|error| error.to_string())?;
+        assert_eq!(
+            recorded.lines().collect::<Vec<_>>(),
+            vec!["ui", "harness", "--detach"]
+        );
+
+        let fail_bin = base.0.join("owo-fail");
+        write_exec(&fail_bin, "#!/bin/sh\nexit 1\n")?;
+        let mut fallback_url = None;
+        open_ui_with(
+            OpenTarget::OwoUi {
+                bin: fail_bin,
+                socket: sock_path,
+            },
+            "http://127.0.0.1:1234/?t=abc#panel",
+            MUX_OPEN_TIMEOUT,
+            |url| fallback_url = Some(url.to_string()),
+        );
+        assert_eq!(
+            fallback_url.as_deref(),
+            Some("http://127.0.0.1:1234/?t=abc#panel")
         );
         Ok(())
     }

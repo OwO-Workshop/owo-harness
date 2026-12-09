@@ -574,6 +574,62 @@ check "owo_ui_open fails closed when owo is missing" [ "$rc" -ne 0 ]
 check "owo_ui_open reports missing owo on stderr" [ -n "$err" ]
 assert_no_calls "owo_ui_open never calls owo when missing"
 
+gap2_home="$scratch_folder/gap2-home"
+mkdir -p "$gap2_home"
+chmod 0700 "$gap2_home"
+canonical_sock="$gap2_home/Library/Application Support/owo/mux/control.sock"
+legacy_sock="$gap2_home/Library/Application Support/owo-mux/control.sock"
+
+out="$(run_helper 'owo_mux_socket_path' "HOME=$gap2_home")"
+check_eq "owo_mux_socket_path defaults to canonical owo/mux/control.sock when neither exists" "$canonical_sock" "$out"
+
+make_unix_socket "$legacy_sock" 0700 0600
+out="$(run_helper 'owo_mux_socket_path' "HOME=$gap2_home")"
+check_eq "owo_mux_socket_path falls back to 1-release compat owo-mux/control.sock when canonical is absent" "$legacy_sock" "$out"
+
+make_unix_socket "$canonical_sock" 0700 0600
+out="$(run_helper 'owo_mux_socket_path' "HOME=$gap2_home")"
+check_eq "owo_mux_socket_path prefers canonical owo/mux/control.sock over legacy owo-mux/control.sock" "$canonical_sock" "$out"
+
+rm -f "$call_log"
+run_helper 'owo_mux_stage_rect --id 5' "HOME=$gap2_home" "OWO_MUX_BIN=$stub_mux" >/dev/null
+assert_last_argv "owo_mux_stage_rect uses canonical owo/mux/control.sock when both exist" \
+    ctl --socket "$canonical_sock" session stage-rect --id 5
+
+chmod 0644 "$canonical_sock"
+out="$(run_helper 'owo_mux_socket_path' "HOME=$gap2_home")"
+check_eq "owo_mux_socket_path keeps unsafe canonical socket rather than falling back to legacy" "$canonical_sock" "$out"
+rm -f "$call_log"
+set +e
+err="$(run_helper 'owo_mux_stage_rect --id 5' "HOME=$gap2_home" "OWO_MUX_BIN=$stub_mux" 2>&1 >/dev/null)"
+rc=$?
+set -e
+check "rejects unsafe canonical socket without falling back to safe legacy socket" [ "$rc" -ne 0 ]
+check "reports stderr when rejecting unsafe canonical socket" [ -n "$err" ]
+assert_no_calls "never invokes owo-mux when canonical socket is unsafe"
+
+rm -f "$canonical_sock"
+ln -s "$legacy_sock" "$canonical_sock"
+out="$(run_helper 'owo_mux_socket_path' "HOME=$gap2_home")"
+check_eq "owo_mux_socket_path keeps symlinked canonical socket rather than falling back to legacy" "$canonical_sock" "$out"
+rm -f "$call_log"
+set +e
+err="$(run_helper 'owo_mux_stage_rect --id 5' "HOME=$gap2_home" "OWO_MUX_BIN=$stub_mux" 2>&1 >/dev/null)"
+rc=$?
+set -e
+check "rejects symlinked canonical socket without falling back to safe legacy socket" [ "$rc" -ne 0 ]
+assert_no_calls "never invokes owo-mux when canonical socket is a symlink"
+
+app_home="$scratch_folder/app-home"
+mkdir -p "$app_home/.local/bin" "$app_home/Applications/OwO Mux.app/Contents/MacOS"
+app_bundle_bin="$app_home/Applications/OwO Mux.app/Contents/MacOS/owo-mux"
+local_legacy_bin="$app_home/.local/bin/owo-mux"
+printf '#!/bin/sh\nexit 0\n' > "$app_bundle_bin"
+printf '#!/bin/sh\nexit 0\n' > "$local_legacy_bin"
+chmod +x "$app_bundle_bin" "$local_legacy_bin"
+out="$(run_helper 'owo_mux_bin' "HOME=$app_home" "PATH=/usr/bin:/bin")"
+check_eq "owo_mux_bin prefers OwO Mux.app bundle over legacy .local/bin when absent from PATH" "$app_bundle_bin" "$out"
+
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
     exit 1
