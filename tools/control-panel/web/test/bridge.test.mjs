@@ -237,53 +237,70 @@ test('retryDelay backs off from 0.5s to 5s', () => {
 
 // ---- the live bridge, with a fake fetch and clock ----
 
-const fakeTransport = (responses) => {
+const fakeHostTransport = ({ polls = [], answers = [], instructions = [] } = {}) => {
   const calls = [];
   const timers = [];
-  const fetchFn = async (url, init = {}) => {
-    calls.push({ url, init });
-    const next = responses.shift();
-    if (!next) return new Promise(() => {});  // hang: no more scripted responses
-    if (next instanceof Error) throw next;
-    return { ok: next.status === 200, status: next.status, json: async () => next.body };
+  const nextOr = (queue, fallback) => {
+    if (queue.length === 0) return fallback();
+    const item = queue.shift();
+    if (item instanceof Error) throw item;
+    return item;
+  };
+  const hostBridge = {
+    pollEvents: async (after, flow) => {
+      calls.push({ kind: 'poll', after, flow });
+      return nextOr(polls, () => new Promise(() => {}));
+    },
+    sendAnswer: async (body) => {
+      calls.push({ kind: 'answer', body });
+      return nextOr(answers, () => ({ ok: true }));
+    },
+    sendInstruction: async (body) => {
+      calls.push({ kind: 'instruction', body });
+      return nextOr(instructions, () => ({ ok: true }));
+    },
   };
   const setTimer = (fn, ms) => { timers.push({ fn, ms }); };
   const flush = () => new Promise((resolve) => setImmediate(resolve));
   const tick = async () => { const t = timers.shift(); if (t) t.fn(); await flush(); await flush(); return t; };
-  return { calls, timers, fetchFn, setTimer, tick, flush };
+  return { calls, timers, hostBridge, setTimer, tick, flush };
 };
 
 const statusLog = () => { const seen = []; return { seen, onStatus: (s) => seen.push(s) }; };
 
-test('the bridge polls with the token header and folds what arrives', async () => {
-  const t = fakeTransport([{ status: 200, body: { events: [{ type: 'hello', flow: 'panel' }, { type: 'panel', area: 'skills', items: [] }], next: 2 } }]);
-  const bridge = createBridge({ flow: 'panel', token: 'abc123', fetchFn: t.fetchFn, setTimer: t.setTimer, onStatus: () => {} });
+test('the bridge polls the host bridge and folds what arrives', async () => {
+  const t = fakeHostTransport({
+    polls: [{ events: [{ type: 'hello', flow: 'panel' }, { type: 'panel', area: 'skills', items: [] }], next: 2 }],
+  });
+  const bridge = createBridge({ flow: 'panel', hostBridge: t.hostBridge, setTimer: t.setTimer, onStatus: () => {} });
   bridge.start();
   await t.flush(); await t.flush();
-  assert.equal(t.calls[0].url, '/events?after=0');
-  assert.equal(t.calls[0].init.headers['X-Control-Panel-Token'], 'abc123');
+  assert.deepEqual(t.calls[0], { kind: 'poll', after: 0, flow: 'panel' });
   assert.equal(bridge.state().hello.flow, 'panel');
   assert.ok(bridge.state().panels.skills);
   const timer = await t.tick();
   assert.equal(timer.ms, 500);
-  assert.equal(t.calls[1].url, '/events?after=2');
+  assert.deepEqual(t.calls[1], { kind: 'poll', after: 2, flow: 'panel' });
 });
 
-test('a 403 ends the session and stops polling', async () => {
-  const t = fakeTransport([{ status: 403, body: { error: 'forbidden' } }]);
+test('a 403 error ends the session and stops polling', async () => {
+  const forbidden = Object.assign(new Error('forbidden'), { status: 403 });
+  const t = fakeHostTransport({ polls: [forbidden] });
   const s = statusLog();
-  const bridge = createBridge({ flow: 'panel', token: 'wrong', fetchFn: t.fetchFn, setTimer: t.setTimer, onStatus: s.onStatus });
+  const bridge = createBridge({ flow: 'panel', hostBridge: t.hostBridge, setTimer: t.setTimer, onStatus: s.onStatus });
   bridge.start();
   await t.flush(); await t.flush();
   assert.deepEqual(s.seen, ['ended']);
   assert.equal(t.timers.length, 0);
 });
 
-test('a down server shows disconnected, backs off, and recovers by itself', async () => {
-  const down = new TypeError('Failed to fetch');
-  const t = fakeTransport([down, down, down, { status: 200, body: { events: [{ type: 'log', text: 'back' }], next: 1 } }]);
+test('an unreachable host shows disconnected, backs off, and recovers by itself', async () => {
+  const down = new TypeError('host unreachable');
+  const t = fakeHostTransport({
+    polls: [down, down, down, { events: [{ type: 'log', text: 'back' }], next: 1 }],
+  });
   const s = statusLog();
-  const bridge = createBridge({ flow: 'panel', token: 'abc', fetchFn: t.fetchFn, setTimer: t.setTimer, onStatus: s.onStatus });
+  const bridge = createBridge({ flow: 'panel', hostBridge: t.hostBridge, setTimer: t.setTimer, onStatus: s.onStatus });
   bridge.start();
   await t.flush(); await t.flush();
   const waits = [];
@@ -294,26 +311,25 @@ test('a down server shows disconnected, backs off, and recovers by itself', asyn
   assert.equal(t.timers[0].ms, 500);
 });
 
-test('answer posts to /answer?id= with the token and the note', async () => {
-  const t = fakeTransport([
-    { status: 200, body: { events: [{ type: 'question', id: 'q1', prompt: 'Go?' }], next: 1 } },
-    { status: 200, body: { ok: true } },
-  ]);
-  const bridge = createBridge({ flow: 'panel', token: 'tok', fetchFn: t.fetchFn, setTimer: t.setTimer, onStatus: () => {} });
+test('answer sends the answer payload with the note via hostBridge', async () => {
+  const t = fakeHostTransport({
+    polls: [{ events: [{ type: 'question', id: 'q1', prompt: 'Go?' }], next: 1 }],
+    answers: [{ ok: true }],
+  });
+  const bridge = createBridge({ flow: 'panel', hostBridge: t.hostBridge, setTimer: t.setTimer, onStatus: () => {} });
   bridge.start();
   await t.flush(); await t.flush();
   bridge.answer('q1', 'yes', 'because');
   await t.flush();
-  const post = t.calls[1];
-  assert.equal(post.url, '/answer?id=q1');
-  assert.equal(post.init.method, 'POST');
-  assert.equal(post.init.headers['X-Control-Panel-Token'], 'tok');
-  assert.deepEqual(JSON.parse(post.init.body), { type: 'answer', id: 'q1', value: 'yes', note: 'because' });
+  assert.deepEqual(t.calls[1], {
+    kind: 'answer',
+    body: { type: 'answer', id: 'q1', value: 'yes', note: 'because' },
+  });
 });
 
 test('answer to a question that is not open sends nothing', async () => {
-  const t = fakeTransport([{ status: 200, body: { events: [], next: 0 } }]);
-  const bridge = createBridge({ flow: 'panel', token: 'tok', fetchFn: t.fetchFn, setTimer: t.setTimer, onStatus: () => {} });
+  const t = fakeHostTransport({ polls: [{ events: [], next: 0 }] });
+  const bridge = createBridge({ flow: 'panel', hostBridge: t.hostBridge, setTimer: t.setTimer, onStatus: () => {} });
   bridge.start();
   await t.flush(); await t.flush();
   bridge.answer('nope', 'yes');
@@ -321,42 +337,53 @@ test('answer to a question that is not open sends nothing', async () => {
   assert.equal(t.calls.length, 1);
 });
 
-test('instruct posts Run as run true and a note as run false', async () => {
-  const t = fakeTransport([{ status: 200, body: { ok: true } }, { status: 200, body: { ok: true } }]);
-  const bridge = createBridge({ flow: 'panel', token: 'tok', fetchFn: t.fetchFn, setTimer: t.setTimer, onStatus: () => {} });
+test('instruct sends Run as run true and a note as run false', async () => {
+  const t = fakeHostTransport({ instructions: [{ ok: true }, { ok: true }] });
+  const bridge = createBridge({ flow: 'panel', hostBridge: t.hostBridge, setTimer: t.setTimer, onStatus: () => {} });
   bridge.instruct('skills', 'Relink', ['old-deploy']);
   bridge.instruct('machine', 'Leave beta running', [], false);
   await t.flush();
-  assert.deepEqual(t.calls.map((c) => c.url), ['/instruction', '/instruction']);
-  assert.deepEqual(JSON.parse(t.calls[0].init.body), { type: 'instruction', area: 'skills', text: 'Relink', keep: ['old-deploy'], run: true });
-  assert.equal(JSON.parse(t.calls[1].init.body).run, false);
-  assert.equal(t.calls[1].init.headers['X-Control-Panel-Token'], 'tok');
+  assert.deepEqual(t.calls.map((c) => c.kind), ['instruction', 'instruction']);
+  assert.deepEqual(t.calls[0].body, { type: 'instruction', area: 'skills', text: 'Relink', keep: ['old-deploy'], run: true });
+  assert.equal(t.calls[1].body.run, false);
 });
 
-test('a post the server refuses with 403 ends the session', async () => {
-  const t = fakeTransport([{ status: 403, body: { error: 'forbidden' } }]);
+test('a post the host refuses with 403 ends the session', async () => {
+  const forbidden = Object.assign(new Error('forbidden'), { status: 403 });
+  const t = fakeHostTransport({ instructions: [forbidden] });
   const s = statusLog();
-  const bridge = createBridge({ flow: 'panel', token: 'tok', fetchFn: t.fetchFn, setTimer: t.setTimer, onStatus: s.onStatus });
+  const bridge = createBridge({ flow: 'panel', hostBridge: t.hostBridge, setTimer: t.setTimer, onStatus: s.onStatus });
   bridge.instruct('skills', 'Relink');
   await t.flush(); await t.flush();
   assert.deepEqual(s.seen, ['ended']);
 });
 
-test('a post that cannot reach the server retries until it lands', async () => {
-  const t = fakeTransport([new TypeError('Failed to fetch'), { status: 200, body: { ok: true } }]);
+test('a post that cannot reach the host retries until it lands', async () => {
+  const t = fakeHostTransport({ instructions: [new TypeError('host down'), { ok: true }] });
   const s = statusLog();
-  const bridge = createBridge({ flow: 'panel', token: 'tok', fetchFn: t.fetchFn, setTimer: t.setTimer, onStatus: s.onStatus });
+  const bridge = createBridge({ flow: 'panel', hostBridge: t.hostBridge, setTimer: t.setTimer, onStatus: s.onStatus });
   bridge.instruct('skills', 'Relink');
   await t.flush(); await t.flush();
   assert.deepEqual(s.seen, ['disconnected']);
   assert.equal((await t.tick()).ms, 500);
   assert.equal(t.calls.length, 2);
-  assert.equal(t.calls[1].url, '/instruction');
+  assert.equal(t.calls[1].kind, 'instruction');
+});
+
+test('missing hostBridge reports disconnected without attempting retired HTTP polling', async () => {
+  const s = statusLog();
+  const timers = [];
+  const bridge = createBridge({ flow: 'panel', hostBridge: null, setTimer: (fn, ms) => timers.push({ fn, ms }), onStatus: s.onStatus });
+  assert.equal(bridge.mode, 'owo-ui');
+  bridge.start();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(s.seen, ['disconnected']);
+  assert.equal(timers.length, 0);
 });
 
 test('a subscriber that throws does not stop the others', async () => {
-  const t = fakeTransport([{ status: 200, body: { events: [{ type: 'log', text: 'a' }], next: 1 } }]);
-  const bridge = createBridge({ flow: 'panel', token: 'tok', fetchFn: t.fetchFn, setTimer: t.setTimer, onStatus: () => {} });
+  const t = fakeHostTransport({ polls: [{ events: [{ type: 'log', text: 'a' }], next: 1 }] });
+  const bridge = createBridge({ flow: 'panel', hostBridge: t.hostBridge, setTimer: t.setTimer, onStatus: () => {} });
   const seen = [];
   const quiet = console.error;
   console.error = () => {};
@@ -370,8 +397,8 @@ test('a subscriber that throws does not stop the others', async () => {
 });
 
 test('a stopped bridge folds nothing more and polls no more', async () => {
-  const t = fakeTransport([{ status: 200, body: { events: [{ type: 'log', text: 'late' }], next: 1 } }]);
-  const bridge = createBridge({ flow: 'panel', token: 'tok', fetchFn: t.fetchFn, setTimer: t.setTimer, onStatus: () => {} });
+  const t = fakeHostTransport({ polls: [{ events: [{ type: 'log', text: 'late' }], next: 1 }] });
+  const bridge = createBridge({ flow: 'panel', hostBridge: t.hostBridge, setTimer: t.setTimer, onStatus: () => {} });
   bridge.start();
   bridge.stop();
   await t.flush(); await t.flush();

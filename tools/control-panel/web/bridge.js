@@ -1,11 +1,10 @@
-// The one interface the views use. Polls the control-panel server for events and folds them into a state,
-// and posts the human's answers and instructions back. Every request carries the session token.
-// The fold and its helpers are pure; the bridge is the only part that talks to the network.
+// The one interface the views use. Polls the master `owo ui` host bridge for events and folds them into a state,
+// and posts the human's answers and instructions back.
+// The fold and its helpers are pure; the bridge is the only part that talks to the host.
 // Loaded as a plain script in the page (window.cp) and as a CommonJS module by the tests.
 (function () {
   const POLL_MS = 500;
   const MAX_RETRY_MS = 5000;
-  const TOKEN_HEADER = 'X-Control-Panel-Token';
 
   // Every value from an event goes through this before it touches innerHTML: agent text is untrusted.
   const esc = (value) => String(value == null ? '' : value)
@@ -112,11 +111,9 @@
   // status: 'live', 'disconnected' (the host is unreachable; retrying) or 'ended' (403: the session ended).
   const createBridge = ({
     flow,
-    token,
     hostBridge = null,
     onStatus,
     onTheme = null,
-    fetchFn = (...args) => fetch(...args),
     setTimer = (fn, ms) => setTimeout(fn, ms),
   }) => {
     const events = [];
@@ -124,7 +121,7 @@
     let folded = emptyState();
     let stopped = false;
     let status = 'live';
-    const mode = hostBridge ? 'owo-ui' : 'http';
+    const mode = 'owo-ui';
 
     const setStatus = (next) => {
       if (next === status || status === 'ended') return;
@@ -147,30 +144,28 @@
       subscribers.slice().forEach((fn) => deliver(fn, event));
     };
 
-    const request = (path, init = {}) => fetchFn(path, { ...init, headers: { ...(init.headers || {}), [TOKEN_HEADER]: token } });
-
     const poll = async (after, delay) => {
       if (stopped) return;
+      if (!hostBridge) {
+        setStatus('disconnected');
+        return;
+      }
       let next = after;
       let backoff = 0;
       try {
-        let body;
-        if (hostBridge) {
-          body = await hostBridge.pollEvents(after, flow);
-        } else {
-          const response = await request(`/events?after=${after}`);
-          if (response.status === 403) { setStatus('ended'); return; }
-          if (!response.ok) throw new Error(`/events answered ${response.status}`);
-          body = await response.json();
-        }
+        const body = await hostBridge.pollEvents(after, flow);
         if (!body || !Array.isArray(body.events) || !Number.isInteger(body.next)) {
-          throw new Error('/events sent a body without events and next');
+          throw new Error('host bridge returned a body without events and next');
         }
         if (stopped) return;
         setStatus('live');
         body.events.forEach(emit);
         next = body.next;
       } catch (err) {
+        if (err && err.status === 403) {
+          setStatus('ended');
+          return;
+        }
         console.warn('poll failed, retrying', err);
         setStatus('disconnected');
         backoff = retryDelay(delay);
@@ -178,37 +173,38 @@
       if (!stopped) setTimer(() => poll(next, backoff), backoff || POLL_MS);
     };
 
-    // Posts until the host takes it: a network failure retries with backoff, a 403 ends the session,
-    // any other refusal is logged (the body was bad, which only a bug here can cause).
-    const post = async (path, body, delay = 0, hostSend = null) => {
+    // Posts until the host takes it: a transient failure retries with backoff, a 403 ends the session.
+    const post = async (label, body, delay = 0, hostSend = null) => {
       if (stopped) return;
+      if (!hostBridge || !hostSend) {
+        setStatus('disconnected');
+        return;
+      }
       try {
-        if (hostBridge && hostSend) {
-          await hostSend(body);
-          return;
-        }
-        const response = await request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-        if (response.status === 403) { setStatus('ended'); return; }
-        if (!response.ok) { console.error(`${path} refused with ${response.status}`, body); return; }
+        await hostSend(body);
       } catch (err) {
         if (stopped) return;
-        console.warn(`${path} failed, retrying`, err);
+        if (err && err.status === 403) {
+          setStatus('ended');
+          return;
+        }
+        console.warn(`${label} failed, retrying`, err);
         setStatus('disconnected');
         const wait = retryDelay(delay);
-        if (!stopped) setTimer(() => post(path, body, wait, hostSend), wait);
+        if (!stopped) setTimer(() => post(label, body, wait, hostSend), wait);
       }
     };
 
     const answer = (questionId, value, note) => {
       if (!folded.questions.some((q) => q.id === questionId)) return;
       const body = { type: 'answer', id: questionId, value, ...(note ? { note } : {}) };
-      post(`/answer?id=${encodeURIComponent(questionId)}`, body, 0, hostBridge ? hostBridge.sendAnswer : null);
+      post('answer', body, 0, hostBridge ? hostBridge.sendAnswer : null);
     };
 
     // Run sends run true; a note (a stepper screen's Notes box) sends run false: the agent takes it on board.
     const instruct = (area, text, keep = [], run = true) => {
       const body = { type: 'instruction', area, text, keep, run };
-      post('/instruction', body, 0, hostBridge ? hostBridge.sendInstruction : null);
+      post('instruction', body, 0, hostBridge ? hostBridge.sendInstruction : null);
     };
 
     const subscribe = (fn) => {

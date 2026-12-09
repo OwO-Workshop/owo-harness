@@ -10,7 +10,6 @@
     doctor: 'Ask your agent to run doctor.',
   };
   const HINT_AFTER_MS = 4000;
-  const token = new URLSearchParams(location.search).get('t') || '';
   const routeOf = () => { const name = location.hash.slice(1); return name in ROUTES ? name : 'panel'; };
 
   const boot = () => {
@@ -52,7 +51,6 @@
       document.documentElement.classList.remove('p-sheet-open');
       const mine = createBridge({
         flow: route,
-        token,
         hostBridge,
         onTheme: (event) => { if (window.cpTheme) window.cpTheme.applyHostEvent(event); },
         onStatus: (status) => { if (bridge === mine) { connection = status; showNotice(); } },
@@ -67,7 +65,7 @@
       mine.subscribe(showNotice);
       hintTimer = setTimeout(() => { hintDue = true; showNotice(); }, HINT_AFTER_MS);
       showNotice();
-      if (hostBridge || token) mine.start();
+      if (hostBridge) mine.start();
     };
 
     window.addEventListener('hashchange', mount);

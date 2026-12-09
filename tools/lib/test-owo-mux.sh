@@ -585,11 +585,11 @@ check_eq "owo_mux_socket_path defaults to canonical owo/mux/control.sock when ne
 
 make_unix_socket "$legacy_sock" 0700 0600
 out="$(run_helper 'owo_mux_socket_path' "HOME=$gap2_home")"
-check_eq "owo_mux_socket_path falls back to 1-release compat owo-mux/control.sock when canonical is absent" "$legacy_sock" "$out"
+check_eq "owo_mux_socket_path returns canonical owo/mux/control.sock and never falls back to legacy owo-mux/control.sock" "$canonical_sock" "$out"
 
 make_unix_socket "$canonical_sock" 0700 0600
 out="$(run_helper 'owo_mux_socket_path' "HOME=$gap2_home")"
-check_eq "owo_mux_socket_path prefers canonical owo/mux/control.sock over legacy owo-mux/control.sock" "$canonical_sock" "$out"
+check_eq "owo_mux_socket_path uses canonical owo/mux/control.sock when both exist" "$canonical_sock" "$out"
 
 rm -f "$call_log"
 run_helper 'owo_mux_stage_rect --id 5' "HOME=$gap2_home" "OWO_MUX_BIN=$stub_mux" >/dev/null

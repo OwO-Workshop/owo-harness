@@ -1121,7 +1121,7 @@ pub fn resolve_monitor_bin_with(
 }
 
 /// Resolves `libexec/owo-sync` off `$PATH` (explicit override, `OWO_SYNC_BIN`, sibling `libexec/`,
-/// Homebrew `opt/owo/libexec/`, `$OWO_HOME/harness/libexec/owo-sync`, and legacy `$OWO_HOME/harness/bin/owo-sync` fallback).
+/// Homebrew `opt/owo/libexec/`, and `$OWO_HOME/harness/libexec/owo-sync`).
 #[must_use]
 pub fn resolve_sync_bin_with(
     explicit: Option<&Path>,
@@ -1151,10 +1151,6 @@ pub fn resolve_sync_bin_with(
     let harness_libexec = owo_home.join("harness/libexec/owo-sync");
     if harness_libexec.is_file() {
         return Some(harness_libexec);
-    }
-    let legacy_bin = owo_home.join("harness/bin/owo-sync");
-    if legacy_bin.is_file() {
-        return Some(legacy_bin);
     }
     None
 }
