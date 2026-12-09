@@ -13,8 +13,8 @@ _owo_mux_file_uid() {
     stat -c '%u' -- "$1" 2>/dev/null || stat -f '%u' -- "$1" 2>/dev/null || true
 }
 
-# Resolves the owo-mux binary: explicit OWO_MUX_BIN override, PATH lookup, or standard macOS install locations
-# (so macOS hotkey launchers running with minimal /usr/bin:/bin PATH still find owo-mux).
+# Resolves the owo-mux binary: explicit OWO_MUX_BIN override, PATH lookup, OwO Mux.app bundle, or legacy install paths
+# (preferring OwO Mux.app/Contents/MacOS/owo-mux when owo-mux is retired from PATH).
 # Returns 1 when none is found, or when OWO_MUX_BIN is set but is not an executable file.
 owo_mux_bin() {
     if [ "${OWO_MUX_BIN+set}" = "set" ]; then
@@ -26,26 +26,23 @@ owo_mux_bin() {
     fi
     local resolved
     resolved="$(command -v owo-mux 2>/dev/null || true)"
-    if [ -n "$resolved" ]; then
+    if [ -n "$resolved" ] && [ -f "$resolved" ] && [ -x "$resolved" ]; then
         printf '%s' "$resolved"
         return 0
     fi
-    local candidate
+    set --
     if [ -n "${HOME:-}" ]; then
-        for candidate in \
+        set -- \
+            "$HOME/Applications/OwO Mux.app/Contents/MacOS/owo-mux" \
             "$HOME/.local/bin/owo-mux" \
-            "$HOME/.cargo/bin/owo-mux" \
-            "$HOME/Applications/OwO Mux.app/Contents/MacOS/owo-mux"; do
-            if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-                printf '%s' "$candidate"
-                return 0
-            fi
-        done
+            "$HOME/.cargo/bin/owo-mux"
     fi
-    for candidate in \
+    set -- "$@" \
+        "/Applications/OwO Mux.app/Contents/MacOS/owo-mux" \
         "/opt/homebrew/bin/owo-mux" \
-        "/usr/local/bin/owo-mux" \
-        "/Applications/OwO Mux.app/Contents/MacOS/owo-mux"; do
+        "/usr/local/bin/owo-mux"
+    local candidate
+    for candidate in "$@"; do
         if [ -f "$candidate" ] && [ -x "$candidate" ]; then
             printf '%s' "$candidate"
             return 0
@@ -54,7 +51,8 @@ owo_mux_bin() {
     return 1
 }
 
-# Prints the active OwO Mux Unix control socket path: OWO_MUX_SOCKET override or the macOS default.
+# Prints the active OwO Mux Unix control socket path: OWO_MUX_SOCKET override, canonical
+# ~/Library/Application Support/owo/mux/control.sock, or 1-release compat owo-mux/control.sock (Wave 4b removal).
 # Returns 1 when neither OWO_MUX_SOCKET nor HOME is set.
 owo_mux_socket_path() {
     if [ -n "${OWO_MUX_SOCKET:-}" ]; then
@@ -68,10 +66,18 @@ owo_mux_socket_path() {
     while [ "${#home_dir}" -gt 1 ] && [ "${home_dir%"/"}" != "$home_dir" ]; do
         home_dir="${home_dir%/}"
     done
-    if [ "$home_dir" = "/" ]; then
-        printf '/Library/Application Support/owo-mux/control.sock'
+    local prefix=""
+    if [ "$home_dir" != "/" ]; then
+        prefix="$home_dir"
+    fi
+    local canonical="$prefix/Library/Application Support/owo/mux/control.sock"
+    local legacy="$prefix/Library/Application Support/owo-mux/control.sock"
+    if [ -e "$canonical" ] || [ -L "$canonical" ]; then
+        printf '%s' "$canonical"
+    elif [ -e "$legacy" ] || [ -L "$legacy" ]; then
+        printf '%s' "$legacy"
     else
-        printf '%s/Library/Application Support/owo-mux/control.sock' "$home_dir"
+        printf '%s' "$canonical"
     fi
 }
 
