@@ -26,7 +26,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-printf '%s\n' "$version" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' || die "--version must be X.Y.Z with no leading v, got '$version'"
+grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' <<< "$version" || die "--version must be X.Y.Z with no leading v, got '$version'"
 [ -n "$out" ] || die "--out is required"
 command -v ruby >/dev/null || die "ruby is needed to check the rendered formulas"
 if [ -e "$out" ] && [ -n "$(ls -A "$out")" ]; then

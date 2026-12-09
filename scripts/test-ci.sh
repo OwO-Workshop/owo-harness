@@ -132,6 +132,8 @@ check "Python AST gate allows typed except and string/comment literals" check_ty
 check "Python AST gate fails loudly on syntax error" check_syntax_error_fails
 check "scripts/ci.sh --help documents --check and --fix" check_help_flag
 check "scripts/ci.sh rejects unknown flags" check_unknown_flag_fails
+check "scripts/ci.sh invokes test-check-unit-graph.sh" grep -qF "templates/repo/test-check-unit-graph.sh" "$ci_script"
+check "scripts/ci.sh runs shellcheck on production scripts" grep -qF "shellcheck -S warning" "$ci_script"
 check "tools/monitor/Cargo.toml denies unwrap_used, expect_used, and panic" check_cargo_clippy_lints "$repo_root/tools/monitor/Cargo.toml"
 check "tools/control-panel/Cargo.toml denies unwrap_used, expect_used, and panic" check_cargo_clippy_lints "$repo_root/tools/control-panel/Cargo.toml"
 

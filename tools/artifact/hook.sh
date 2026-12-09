@@ -6,7 +6,7 @@ set -uo pipefail
 
 event="$(cat)" || exit 0
 # Reads, lists, deletes, pins and uploads publish nothing new
-if printf '%s' "$event" | grep -qE '"action" *: *"(read|list|quickstart|delete|pin|unpin|open)"|"asset" *: *true'; then
+if grep -qE '"action" *: *"(read|list|quickstart|delete|pin|unpin|open)"|"asset" *: *true' <<< "$event"; then
     exit 0
 fi
 # A type's link and a source artifact's link are inputs, never the artifact just published

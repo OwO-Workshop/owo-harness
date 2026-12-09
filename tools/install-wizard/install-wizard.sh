@@ -111,7 +111,7 @@ ask() {
   current=$(_existing "$key" || true)
   # Readline needs the colour codes wrapped in \001..\002 to place the cursor.
   p="  $s$BOLD$e$prompt$s$RESET$e "
-  [[ -n "$current" ]] && p+="$s$DIM$e[Enter keeps current]$s$RESET$e "
+  [[ -n "$current" ]] && p+="$s$DIM${e}[Enter keeps current]$s$RESET$e "
   read -e -r -p "$p" input || rc=1
   if (( rc )) && [[ -z "$input" ]]; then return 1; fi
   [[ -z "$input" && -n "$current" ]] && input="$current"
@@ -270,7 +270,7 @@ reference_repo_urls() {
 
 # normalize_paths puts WORKSPACE_FOLDER and PROJECT_ROOT in the shapes the Settings table holds
 normalize_paths() {
-  if [[ "$WORKSPACE_FOLDER" == "~" || "$WORKSPACE_FOLDER" == "~/"* ]]; then WORKSPACE_FOLDER="$HOME${WORKSPACE_FOLDER:1}"; fi
+  if [[ "$WORKSPACE_FOLDER" == '~' || "$WORKSPACE_FOLDER" == '~'/* ]]; then WORKSPACE_FOLDER="$HOME${WORKSPACE_FOLDER:1}"; fi
   [[ "$WORKSPACE_FOLDER" == /* ]] || WORKSPACE_FOLDER="$HOME/$WORKSPACE_FOLDER"
   WORKSPACE_FOLDER="${WORKSPACE_FOLDER%/}"
   PROJECT_ROOT="${PROJECT_ROOT#\~/}"
@@ -303,6 +303,7 @@ ENV_FILE="$OWO_HOME/machine.env"
 set_found WIPE_OLD_CONTEXT no default
 found_or_default HARNESSES "$(agent_commands_on_path)" ""
 found_or_default MACROS_HARNESS "${HARNESSES%% *}" ""
+# shellcheck disable=SC2088 # Literal ~/ default expanded later by normalize_paths
 set_found WORKSPACE_FOLDER "~/Documents/workspace" default
 found_or_default PROJECT_ROOT "$(busiest_project_root)" code
 found_or_default BRANCH_HANDLE "$(branch_handle_from_login)" "${USER:-$(id -un)}"
@@ -319,8 +320,11 @@ while :; do
       if [[ -z "$HARNESSES" || " $HARNESSES " != *" $MACROS_HARNESS "* ]]; then
         warn "set HARNESSES, and MACROS_HARNESS to one of them, first"; pause; continue
       fi
+      # shellcheck disable=SC2034 # Read indirectly via ${!key} over ANSWER_KEYS
       if [[ "$reply" == wipe ]]; then WIPE_OLD_CONTEXT=yes; follower=yes; else WIPE_OLD_CONTEXT=no; follower=no; fi
+      # shellcheck disable=SC2034
       [[ "$MARK_DELETE_SECOND_RULES_FILES" == saved ]] || DELETE_SECOND_RULES_FILES=$follower
+      # shellcheck disable=SC2034
       [[ "$MARK_REPLACE_STATUS_LINE" == saved ]] || REPLACE_STATUS_LINE=$follower
       break ;;
     *' '*)

@@ -167,7 +167,7 @@ Hold your harness at its installed version and turn off auto-update, with the se
 Check, in a fresh session:
 
 - Ask what it would name a bug-fix branch. It answers `<handle>/<feature-or-bug>`, with `BRANCH_HANDLE` from `$OWO_HOME/machine.env` as the handle.
-- Its skills list shows `ticket-runbook`, `cleanup-comments`, `owo-ui` and every skill in `$OWO_HOME/extensions/skills/`.
+- Its skills list shows `ticket-runbook`, `cleanup-comments`, `owo` and every skill in `$OWO_HOME/extensions/skills/`.
 - Every script in `$OWO_HOME/extensions/hooks/` and the artifact hook is wired, or the human knows which stay unwired.
 - Its version command prints the pinned version, and auto-update reads as off.
 - The only global rules loaded are the copy, plus any second rules file kept because `DELETE_SECOND_RULES_FILES` is `no`.
@@ -228,7 +228,7 @@ Macros: follow `$OWO_HOME/harness/tools/macros/README.md`. Binding the keys goes
 
 Artifact helper: nothing to build - the script ships in `$OWO_HOME/harness/tools/artifact/`, opens via `open` on macOS and `xdg-open` on Linux, and the `artifact` alias came with the aliases.
 
-Control panel & OwO UI: install prebuilt off `$PATH` on Apple Silicon via `brew install OwO-Workshop/owo/control-panel` (or build `tools/control-panel` from source). Open harness setup via `owo ui harness` or the `control-panel` skill (spelled per your harness's Skill call fact in `$OWO_HOME/harnesses.md`). For OwO Line product configs, local WebViews (`owo ui <product>`), MCP (`owo mcp --service harness`), and Pillar 5 `prompt-user` Micro-Approval Cards, agents use the shipped `owo` / `owo-ui` skills.
+Control panel & OwO UI: install prebuilt off `$PATH` on Apple Silicon via `brew install OwO-Workshop/owo/control-panel` (or build `tools/control-panel` from source). Open harness setup via `owo ui harness` or the `control-panel` skill (spelled per your harness's Skill call fact in `$OWO_HOME/harnesses.md`). For OwO Line product configs, local WebViews (`owo ui <product>`), MCP (`owo mcp --service harness`), and Pillar 5 `prompt-user` Micro-Approval Cards, agents use the shipped `owo` skill (`skills/owo/SKILL.md`).
 
 Check: a new shell has `artifact`, `monitor`, and `caffeine` (resolving to `owo monitor`), `bash "$OWO_HOME/harness/tools/statusline/test.sh"` ends with `all checks passed`, the statusline (if wired) shows in a new session and writes `$OWO_HOME/cache/usage.txt` once a session with plan limits has run, and `bash "$OWO_HOME/harness/tools/artifact/test.sh"` ends with `all checks passed`.
 
