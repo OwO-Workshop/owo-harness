@@ -7,7 +7,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use owo_ctl::{is_valid_approval_id, verify_socket_dir};
+use owo_ctl::{ThemePreset, is_valid_approval_id, verify_socket_dir};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -67,6 +67,18 @@ pub struct HarnessTomlSummary {
     pub pull_only_harness: Option<bool>,
     #[serde(skip)]
     pub usage_tsv_path: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Non-secret summary of `~/.config/owo/owo.toml` used as local fallback when `owod` is absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwoTomlSummary {
+    pub path: String,
+    pub exists: bool,
+    pub valid: bool,
+    pub theme_preset: Option<ThemePreset>,
+    pub follow_system: Option<bool>,
+    pub accent_hex: Option<String>,
     pub error: Option<String>,
 }
 
@@ -483,6 +495,183 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
         pull_only_harness,
         usage_tsv_path: if valid { usage_tsv_path } else { None },
         error,
+    }
+}
+
+/// Parses a canonical `owo.schema.json` `[theme].preset` string into [`ThemePreset`].
+#[must_use]
+pub fn parse_theme_preset(raw: &str) -> Option<ThemePreset> {
+    let trimmed = raw.trim();
+    let unquoted = trimmed
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(trimmed);
+    match unquoted {
+        "owo_brass" => Some(ThemePreset::OwoBrass),
+        "midnight" => Some(ThemePreset::Midnight),
+        "nord" => Some(ThemePreset::Nord),
+        "gruvbox" => Some(ThemePreset::Gruvbox),
+        "catppuccin" => Some(ThemePreset::Catppuccin),
+        "tokyo_night" => Some(ThemePreset::TokyoNight),
+        "monochrome_dark" => Some(ThemePreset::MonochromeDark),
+        "slate_light" => Some(ThemePreset::SlateLight),
+        "monochrome_light" => Some(ThemePreset::MonochromeLight),
+        _ => None,
+    }
+}
+
+fn is_valid_hex_color(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
+/// Reads and summarizes `~/.config/owo/owo.toml` fail-closed (non-symlink, regular file, `0600` mode,
+/// `MAX_DOC_BYTES` cap, `schema_version = 1`) for local theme/config fallback when `owod` is absent.
+#[must_use]
+pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
+    let path = config_dir.join("owo.toml");
+    let path_str = path.to_string_lossy().into_owned();
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return OwoTomlSummary {
+            path: path_str,
+            exists: false,
+            valid: true,
+            theme_preset: None,
+            follow_system: None,
+            accent_hex: None,
+            error: None,
+        };
+    };
+
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return OwoTomlSummary {
+            path: path_str,
+            exists: true,
+            valid: false,
+            theme_preset: None,
+            follow_system: None,
+            accent_hex: None,
+            error: Some("owo.toml must be a regular non-symlink file".to_string()),
+        };
+    }
+
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return OwoTomlSummary {
+            path: path_str,
+            exists: true,
+            valid: false,
+            theme_preset: None,
+            follow_system: None,
+            accent_hex: None,
+            error: Some(format!(
+                "owo.toml has insecure mode {mode:04o}; expected 0600"
+            )),
+        };
+    }
+
+    if meta.len() > MAX_DOC_BYTES as u64 {
+        return OwoTomlSummary {
+            path: path_str,
+            exists: true,
+            valid: false,
+            theme_preset: None,
+            follow_system: None,
+            accent_hex: None,
+            error: Some(format!("owo.toml exceeds {MAX_DOC_BYTES}-byte cap")),
+        };
+    }
+
+    let raw = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            return OwoTomlSummary {
+                path: path_str,
+                exists: true,
+                valid: false,
+                theme_preset: None,
+                follow_system: None,
+                accent_hex: None,
+                error: Some(format!("failed to read owo.toml: {e}")),
+            };
+        }
+    };
+
+    let mut section = String::new();
+    let mut schema_ok = false;
+    let mut theme_preset = None;
+    let mut follow_system = None;
+    let mut accent_hex = None;
+    let mut invalid_theme: Option<String> = None;
+
+    for line in raw.lines() {
+        let stripped = line.split('#').next().unwrap_or("").trim();
+        if stripped.is_empty() {
+            continue;
+        }
+        if let Some(header) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            section = header.trim().to_string();
+            continue;
+        }
+        let Some((k, v)) = stripped.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match (section.as_str(), key) {
+            ("", "schema_version") if val == "1" => schema_ok = true,
+            ("theme", "preset") => match parse_theme_preset(val) {
+                Some(preset) => theme_preset = Some(preset),
+                None => invalid_theme = Some(format!("owo.toml has invalid theme.preset {val}")),
+            },
+            ("theme", "follow_system") => {
+                if val == "true" {
+                    follow_system = Some(true);
+                } else if val == "false" {
+                    follow_system = Some(false);
+                }
+            }
+            ("theme", "accent_hex") => {
+                let unquoted = val
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                    .unwrap_or(val);
+                if is_valid_hex_color(unquoted) {
+                    accent_hex = Some(unquoted.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let error = if !schema_ok {
+        Some("owo.toml missing required schema_version = 1".to_string())
+    } else {
+        invalid_theme
+    };
+    let valid = error.is_none();
+
+    OwoTomlSummary {
+        path: path_str,
+        exists: true,
+        valid,
+        theme_preset: if valid { theme_preset } else { None },
+        follow_system: if valid { follow_system } else { None },
+        accent_hex: if valid { accent_hex } else { None },
+        error,
+    }
+}
+
+/// Resolves the local fallback theme preset from `~/.config/owo/owo.toml` when `owod` is absent.
+#[must_use]
+pub fn resolve_fallback_theme(config_dir: &Path) -> ThemePreset {
+    let summary = inspect_owo_toml(config_dir);
+    if summary.valid {
+        summary.theme_preset.unwrap_or(ThemePreset::OwoBrass)
+    } else {
+        ThemePreset::OwoBrass
     }
 }
 

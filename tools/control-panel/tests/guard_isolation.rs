@@ -83,14 +83,14 @@ fn guard_names_no_io_clock_or_logging() -> Result<(), String> {
 }
 
 #[test]
-fn guard_has_exactly_the_allowed_use_lines() -> Result<(), String> {
+fn guard_has_no_external_use_lines() -> Result<(), String> {
     let code = guard_source()?;
     let uses: Vec<&str> = code
         .lines()
         .map(str::trim)
         .filter(|line| line.starts_with("use "))
         .collect();
-    if uses == ["use std::path::Path;"] {
+    if uses.is_empty() {
         Ok(())
     } else {
         Err(format!("guard.rs use lines changed: {uses:?}"))

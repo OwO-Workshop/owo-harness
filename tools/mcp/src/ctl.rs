@@ -12,21 +12,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use owo_ctl::{
     AbilityManifest, BackoffConfig, CallerOrigin, ClientIdentity, CommandInvokeParams,
     CommandInvokeResult, CommandSpec, ConfigChangedParams, CtlClient, CtlError, DirWatcher,
-    Envelope, ErrorCode, ErrorObject, EventSpec, FleetHealthEntry, FleetHealthStatus,
-    HANDSHAKE_TIMEOUT_MS, HealthGetParams, HealthGetResult, HealthReportParams, HelloParams,
-    HelloResult, HubDrainingParams, MAX_FRAME_BYTES, MAX_SUN_PATH_BYTES, PING_INTERVAL_MS,
-    PROTOCOL_NAME, PROTOCOL_VERSION, PeerAuthPolicy, PeerRole, PollInterest, ReconnectMachine,
-    RegisterParams, RegisterResult, RiskTier, ServiceHealthStatus, StatePublishParams,
-    SubsystemHealth, SurfaceSpec, ThemePreset, ThemeSetParams, ThemeSetResult, UpdateDrainParams,
-    UpdateDrainResult, UpdatePrepareParams, UpdatePrepareResult, VerifiedPeer,
-    is_valid_approval_id, resolve_socket_path, wait_ready,
+    Envelope, ErrorCode, ErrorObject, EventEmitParams, EventSpec, EventSubscribeParams,
+    FleetHealthEntry, FleetHealthStatus, HANDSHAKE_TIMEOUT_MS, HealthGetParams, HealthGetResult,
+    HealthReportParams, HelloParams, HelloResult, HubDrainingParams, MAX_FRAME_BYTES,
+    MAX_SUN_PATH_BYTES, PING_INTERVAL_MS, PROTOCOL_NAME, PROTOCOL_VERSION, PeerAuthPolicy,
+    PeerRole, PollInterest, ReconnectMachine, RegisterParams, RegisterResult, RiskTier,
+    ServiceHealthStatus, StatePublishParams, SubsystemHealth, SurfaceSpec, ThemePreset,
+    ThemeSetParams, ThemeSetResult, UpdateDrainParams, UpdateDrainResult, UpdatePrepareParams,
+    UpdatePrepareResult, VerifiedPeer, is_valid_approval_id, resolve_socket_path, wait_ready,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::security::{
-    McpPolicyTier, contains_secret_payload, inspect_harness_toml, load_harness_mcp_policy,
+    HarnessTomlSummary, McpPolicyTier, OwoTomlSummary, contains_secret_payload,
+    inspect_harness_toml, inspect_owo_toml, load_harness_mcp_policy, resolve_fallback_theme,
     verify_standalone_approval_token,
 };
 use crate::state::{
@@ -269,31 +270,63 @@ pub struct HarnessCtlState {
     approvals_dir: Option<PathBuf>,
     current_theme: Option<ThemePreset>,
     last_config: Option<(String, u64, String)>,
+    cached_harness_toml: HarnessTomlSummary,
+    cached_owo_toml: OwoTomlSummary,
     draining: bool,
     hub_reconnect_after_ms: Option<u64>,
 }
 
 impl HarnessCtlState {
-    /// Creates a new `HarnessCtlState` backed by `ctx`.
+    /// Creates a new `HarnessCtlState` backed by `ctx` and preloads fail-closed local config fallbacks.
     #[must_use]
     pub fn new(ctx: Arc<HarnessContext>, approvals_dir: Option<PathBuf>) -> Self {
+        let cached_harness_toml = inspect_harness_toml(&ctx.config_dir);
+        let cached_owo_toml = inspect_owo_toml(&ctx.config_dir);
         Self {
             ctx,
             approvals_dir,
             current_theme: None,
             last_config: None,
+            cached_harness_toml,
+            cached_owo_toml,
             draining: false,
             hub_reconnect_after_ms: None,
         }
     }
 
-    /// Returns the last theme preset received via `theme.set` or `hello.snapshot`.
+    /// Returns the last theme preset received via `theme.set`, `theme.changed`, or `hello.snapshot`.
     #[must_use]
     pub const fn current_theme(&self) -> Option<ThemePreset> {
         self.current_theme
     }
 
-    /// Returns the last `(file, generation, blake3)` applied via `config.changed`.
+    /// Returns the active theme preset: `owod` theme when connected, falling back to local `owo.toml`
+    /// (or `ThemePreset::OwoBrass`) when `owod` is absent.
+    #[must_use]
+    pub fn effective_theme(&self) -> ThemePreset {
+        self.current_theme
+            .unwrap_or_else(|| resolve_fallback_theme(&self.ctx.config_dir))
+    }
+
+    /// Returns the latest fail-closed `harness.toml` summary (refreshed on `config.harness.changed`).
+    #[must_use]
+    pub const fn harness_config(&self) -> &HarnessTomlSummary {
+        &self.cached_harness_toml
+    }
+
+    /// Returns the latest fail-closed `owo.toml` summary (used for offline fallback).
+    #[must_use]
+    pub const fn owo_config(&self) -> &OwoTomlSummary {
+        &self.cached_owo_toml
+    }
+
+    /// Re-inspects local `~/.config/owo/harness.toml` and `~/.config/owo/owo.toml` fail-closed.
+    pub fn reload_local_configs(&mut self) {
+        self.cached_harness_toml = inspect_harness_toml(&self.ctx.config_dir);
+        self.cached_owo_toml = inspect_owo_toml(&self.ctx.config_dir);
+    }
+
+    /// Returns the last `(file, generation, blake3)` applied via `config.changed` / `config.harness.changed`.
     #[must_use]
     pub fn last_config(&self) -> Option<&(String, u64, String)> {
         self.last_config.as_ref()
@@ -417,18 +450,26 @@ impl HarnessCtlState {
         }
     }
 
+    fn apply_config_changed(&mut self, cfg: ConfigChangedParams) {
+        if cfg.validate().is_err() {
+            return;
+        }
+        let is_dup = self
+            .last_config
+            .as_ref()
+            .is_some_and(|(f, _, h)| *f == cfg.file && *h == cfg.blake3);
+        if !is_dup {
+            self.last_config = Some((cfg.file, cfg.generation, cfg.blake3));
+            self.reload_local_configs();
+        }
+    }
+
     fn handle_notify(&mut self, method: &str, params: Map<String, Value>) {
         match method {
-            "config.changed" => {
+            "config.changed" | "config.harness.changed" => {
                 if let Ok(cfg) = serde_json::from_value::<ConfigChangedParams>(Value::Object(params))
-                    && cfg.validate().is_ok()
                 {
-                    let is_dup = self.last_config.as_ref().is_some_and(|(f, _, h)| {
-                        *f == cfg.file && *h == cfg.blake3
-                    });
-                    if !is_dup {
-                        self.last_config = Some((cfg.file, cfg.generation, cfg.blake3));
-                    }
+                    self.apply_config_changed(cfg);
                 }
             }
             "theme.set" => {
@@ -436,6 +477,36 @@ impl HarnessCtlState {
                     && theme.validate().is_ok()
                 {
                     self.current_theme = Some(theme.preset);
+                }
+            }
+            "event.emit" => {
+                if let Ok(ev) = serde_json::from_value::<EventEmitParams>(Value::Object(params))
+                    && ev.validate().is_ok()
+                {
+                    match ev.topic.as_str() {
+                        "config.harness.changed" | "config.changed" => {
+                            if let Ok(cfg) = serde_json::from_value::<ConfigChangedParams>(
+                                Value::Object(ev.payload),
+                            ) {
+                                self.apply_config_changed(cfg);
+                            }
+                        }
+                        "theme.changed" | "theme.set" => {
+                            let payload_val = Value::Object(ev.payload);
+                            if let Ok(theme) =
+                                serde_json::from_value::<ThemeSetParams>(payload_val.clone())
+                                && theme.validate().is_ok()
+                            {
+                                self.current_theme = Some(theme.preset);
+                            } else if let Ok(cfg) =
+                                serde_json::from_value::<ConfigChangedParams>(payload_val)
+                                && cfg.validate().is_ok()
+                            {
+                                self.reload_local_configs();
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
             "hub.draining" => {
@@ -832,6 +903,32 @@ fn send_state_publish_frame<W: Write>(
     write_notify_frame(writer, "state.publish", ts_ms, params, max_frame_bytes)
 }
 
+/// Subscribes to `owod` `config.harness.changed` and `theme.changed` topics via `event.subscribe`.
+/// Tolerates `MethodNotFound` for minimal hubs that only broadcast `config.changed` / `theme.set`.
+pub fn subscribe_config_and_theme_events<S: Read + Write>(
+    client: &mut CtlClient<S>,
+) -> Result<(), CtlError> {
+    let params = EventSubscribeParams {
+        topics: vec![
+            "config.harness.changed".to_string(),
+            "theme.changed".to_string(),
+        ],
+    };
+    params.validate()?;
+    let val = serde_json::to_value(&params)
+        .map_err(|err| CtlError::InvalidFrame(format!("serialize event.subscribe: {err}")))?;
+    let Value::Object(map) = val else {
+        return Err(CtlError::InvalidFrame(
+            "event.subscribe params did not serialize to object".into(),
+        ));
+    };
+    match client.call("event.subscribe", map) {
+        Ok(_) => Ok(()),
+        Err(CtlError::Remote(obj)) if obj.code == ErrorCode::MethodNotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 fn connect_and_register_session(
     sock_path: &Path,
     config: &HubClientConfig,
@@ -844,6 +941,9 @@ fn connect_and_register_session(
     reconnect.on_transport_connected();
     let (hello_res, _reg_res) =
         perform_hello_and_register(&mut client, instance_id, config.direct_socket_path.as_deref())?;
+    if hello_res.capabilities.iter().any(|cap| cap == "event.subscribe") {
+        subscribe_config_and_theme_events(&mut client)?;
+    }
     Ok((client, hello_res))
 }
 

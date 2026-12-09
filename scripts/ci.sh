@@ -179,6 +179,9 @@ run_check() {
     section "Homebrew companions packaging tests"
     bash tools/homebrew/test.sh
 
+    section "Drop-in component manifest schema validation"
+    python3 scripts/validate-component-manifest.py
+
     section "OwO Monitor Rust tests"
     cargo test --manifest-path tools/monitor/Cargo.toml --locked
 
@@ -191,8 +194,8 @@ run_check() {
     section "Control panel Clippy"
     cargo clippy --manifest-path tools/control-panel/Cargo.toml --locked --all-targets -- -D warnings
 
-    section "Control panel web bridge tests"
-    node --test tools/control-panel/web/test/bridge.test.mjs
+    section "Control panel web bridge and theme tests"
+    node --test tools/control-panel/web/test/*.test.mjs
 
     section "OwO Harness MCP Rust tests"
     cargo test --manifest-path tools/mcp/Cargo.toml --locked

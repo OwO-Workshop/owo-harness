@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "service_id": "harness",
+  "display_name": "OwO Harness",
+  "binary_path": "libexec/owo-harness-mcp",
+  "direct_socket": "~/Library/Application Support/owo/harness/control.sock",
+  "config_file": "harness.toml",
+  "config_schema_path": "share/owo/schemas/v1/harness.schema.json",
+  "ui_surface": {
+    "surface": "harness",
+    "title": "OwO Harness",
+    "description": "Inspect $OWO_HOME skills, rules, audits, artifacts, and control panel.",
+    "bundle_dir": "share/control-panel/web",
+    "icon": "/icons/owo-harness.svg"
+  },
+  "default_policy_tier": "off",
+  "purge_metadata": {
+    "runtime_dir": "harness",
+    "bundle_id": "dev.constdecimalserrno.owo-harness",
+    "keychain_service": "dev.constdecimalserrno.owo-harness",
+    "tcc_reset": true
+  },
+  "cold_start": {
+    "kind": "libexec",
+    "label": "dev.constdecimalserrno.owo-harness"
+  }
+}

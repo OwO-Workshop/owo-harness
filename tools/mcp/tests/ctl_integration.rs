@@ -1536,3 +1536,112 @@ fn hub_client_halts_on_remote_security_error_and_fallback_honors_usage_tsv_path(
     assert_eq!(status, HubClientStatus::SecurityHalted);
     Ok(())
 }
+
+#[test]
+fn config_harness_changed_and_theme_set_override_local_fallback_fail_closed()
+-> Result<(), Box<dyn Error>> {
+    use owo_harness_mcp::security::{inspect_harness_toml, inspect_owo_toml, resolve_fallback_theme};
+
+    let tmp = TempDir::new("unified-cfg")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+
+    // 1. Offline local fallback: valid 0600 harness.toml + owo.toml.
+    let harness_path = config_dir.join("harness.toml");
+    fs::write(
+        &harness_path,
+        "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = false\ndefault_merge_level = \"free-rein\"\n",
+    )?;
+    fs::set_permissions(&harness_path, fs::Permissions::from_mode(0o600))?;
+
+    let owo_path = config_dir.join("owo.toml");
+    fs::write(
+        &owo_path,
+        "schema_version = 1\n[theme]\npreset = \"tokyo_night\"\nfollow_system = false\naccent_hex = \"#C8A86B\"\n",
+    )?;
+    fs::set_permissions(&owo_path, fs::Permissions::from_mode(0o600))?;
+
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir.clone(), None));
+    let mut state = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir));
+    assert_eq!(state.current_theme(), None);
+    assert_eq!(state.effective_theme(), ThemePreset::TokyoNight);
+    assert!(state.harness_config().valid);
+    assert_eq!(
+        state.harness_config().default_merge_level.as_deref(),
+        Some("free-rein")
+    );
+    assert!(state.owo_config().valid);
+    assert_eq!(state.owo_config().theme_preset, Some(ThemePreset::TokyoNight));
+
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+
+    // 2. Inbound owod event.emit for theme.changed overrides local owo.toml fallback.
+    let theme_emit = Envelope::Notify {
+        method: "event.emit".to_string(),
+        seq: Some(1),
+        ts_ms: Some(1000),
+        params: json_map(json!({
+            "topic": "theme.changed",
+            "source_service": "control",
+            "payload": {
+                "preset": "slate_light",
+                "follow_system": false,
+                "generation": 2
+            }
+        })),
+    };
+    assert!(state.handle_envelope(theme_emit, &peer).is_none());
+    assert_eq!(state.current_theme(), Some(ThemePreset::SlateLight));
+    assert_eq!(state.effective_theme(), ThemePreset::SlateLight);
+
+    // 3. Inbound owod event.emit for config.harness.changed reloads harness.toml fail-closed
+    //    and rejects auto_execute_in_zone_b = true.
+    fs::write(
+        &harness_path,
+        "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = true\n",
+    )?;
+    fs::set_permissions(&harness_path, fs::Permissions::from_mode(0o600))?;
+    let cfg_emit = Envelope::Notify {
+        method: "event.emit".to_string(),
+        seq: Some(2),
+        ts_ms: Some(2000),
+        params: json_map(json!({
+            "topic": "config.harness.changed",
+            "source_service": "control",
+            "payload": {
+                "file": "harness.toml",
+                "generation": 3,
+                "blake3": "a".repeat(64),
+                "changed_keys": ["workspace.auto_execute_in_zone_b"]
+            }
+        })),
+    };
+    assert!(state.handle_envelope(cfg_emit, &peer).is_none());
+    assert!(!state.harness_config().valid);
+    assert!(state.harness_config().zone_b_policy_violation);
+    assert!(!state.harness_config().auto_execute_in_zone_b);
+
+    // 4. Insecure permissions (0644) and symlinks on owo.toml & harness.toml fail closed.
+    fs::set_permissions(&owo_path, fs::Permissions::from_mode(0o644))?;
+    let insecure_owo = inspect_owo_toml(&config_dir);
+    assert!(!insecure_owo.valid);
+    assert!(insecure_owo.error.as_deref().is_some_and(|e| e.contains("0600")));
+    assert_eq!(resolve_fallback_theme(&config_dir), ThemePreset::OwoBrass);
+
+    fs::set_permissions(&harness_path, fs::Permissions::from_mode(0o644))?;
+    let insecure_harness = inspect_harness_toml(&config_dir);
+    assert!(!insecure_harness.valid);
+    assert!(insecure_harness.error.as_deref().is_some_and(|e| e.contains("0600")));
+
+    // Symlinked owo.toml must be refused fail-closed.
+    let target = tmp.path().join("real-owo.toml");
+    fs::write(&target, "schema_version = 1\n[theme]\npreset = \"nord\"\n")?;
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600))?;
+    fs::remove_file(&owo_path)?;
+    symlink(&target, &owo_path)?;
+    let symlink_owo = inspect_owo_toml(&config_dir);
+    assert!(!symlink_owo.valid);
+    assert!(symlink_owo.error.as_deref().is_some_and(|e| e.contains("symlink")));
+    assert_eq!(resolve_fallback_theme(&config_dir), ThemePreset::OwoBrass);
+
+    Ok(())
+}
