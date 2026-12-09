@@ -454,13 +454,17 @@ fn service_rpc_v1_over_0600_unix_socket_enforces_perms_and_peer_auth() -> Result
 
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
     let server_ctx = Arc::clone(&ctx);
+    let listener = Arc::new(listener);
+    let server_listener = Arc::clone(&listener);
     let handle = thread::spawn(move || -> Result<(), String> {
-        let (stream, _) = listener.accept().map_err(|e| e.to_string())?;
+        let (stream, _peer) = server_listener
+            .accept_verified()
+            .map_err(|e| e.to_string())?;
         serve_rpc_connection(stream, server_ctx.as_ref())
     });
 
     let (stream, peer) = connect_verified(&sock_path, Duration::from_secs(2))?;
-    assert!(peer.pid.is_some());
+    assert!(peer.pid > 0);
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
 

@@ -1,0 +1,1020 @@
+//! Outbound `owod.sock` (`owo-ctl/v1`) client, `AbilityManifest` builder, inbound
+//! request/notification dispatcher, and Pillar 1 standalone fallback state machine.
+
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use owo_ctl::{
+    AbilityManifest, BackoffConfig, CallerOrigin, ClientIdentity, CommandInvokeParams,
+    CommandInvokeResult, CommandSpec, ConfigChangedParams, ConfigFile, CtlClient, CtlError,
+    DirWatcher, Envelope, ErrorCode, ErrorObject, EventSpec, FleetHealthEntry, FleetHealthStatus,
+    HANDSHAKE_TIMEOUT_MS, HealthGetParams, HealthGetResult, HealthReportParams, HelloParams,
+    HelloResult, HubDrainingParams, MAX_FRAME_BYTES, MAX_SUN_PATH_BYTES, PING_INTERVAL_MS,
+    PROTOCOL_NAME, PROTOCOL_VERSION, PeerAuthPolicy, PeerRole, ReconnectMachine, RegisterParams,
+    RegisterResult, RiskTier, ServiceHealthStatus, SubsystemHealth, SurfaceKind, SurfaceSpec,
+    ThemePreset, ThemeSetParams, ThemeSetResult, UpdateDrainParams, UpdateDrainResult,
+    UpdatePrepareParams, UpdatePrepareResult, VerifiedPeer, is_valid_approval_id,
+    resolve_socket_path,
+};
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+
+use crate::security::{
+    McpPolicyTier, contains_secret_payload, inspect_harness_toml, load_harness_mcp_policy,
+    verify_standalone_approval_token,
+};
+use crate::tools::{HarnessContext, SERVICE_NAME};
+
+/// Capabilities advertised by `owo-harness` in `hello` and `register`.
+const HARNESS_CAPABILITIES: &[&str] = &[
+    "command.invoke",
+    "health.report",
+    "config.changed",
+    "theme.set",
+    "update.prepare",
+    "update.drain",
+];
+
+/// Default interval between periodic `health.report` notifications to `owod`.
+const DEFAULT_HEALTH_REPORT_INTERVAL: Duration = Duration::from_millis(PING_INTERVAL_MS);
+
+static NEXT_CTL_APPROVAL_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Lifecycle status of the opportunistic outbound `owod.sock` client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HubClientStatus {
+    /// `owod.sock` is absent, stopped, or unavailable; Pillar 1 standalone `control.sock` serves traffic.
+    Disconnected,
+    /// Connected to `owod.sock`, `hello` + `register` completed.
+    Connected,
+    /// Hub or product is draining gracefully before reconnect/update.
+    Draining,
+    /// Halted fail-closed after a security, peer-auth, permission, or policy violation (never falls back).
+    SecurityHalted,
+}
+
+/// Configuration for the opportunistic outbound `owod.sock` client loop.
+#[derive(Debug, Clone)]
+pub struct HubClientConfig {
+    /// Explicit `owod.sock` path; when `None`, resolves via `owo_ctl::resolve_socket_path()` (`SPEC.md` §2.1).
+    pub socket_path: Option<PathBuf>,
+    /// Optional direct `control.sock` path advertised in `register.direct_socket_path`.
+    pub direct_socket_path: Option<PathBuf>,
+    /// Optional on-disk approvals directory (`approvals/apr_*.json`) for standalone token verification.
+    pub approvals_dir: Option<PathBuf>,
+    /// Peer authentication policy applied to the `owod.sock` connection.
+    pub peer_policy: PeerAuthPolicy,
+    /// Reconnect backoff configuration (defaults to `250 ms`..`10 s` jittered backoff).
+    pub backoff: BackoffConfig,
+    /// Deterministic PRNG seed for reconnect jitter.
+    pub backoff_seed: u64,
+    /// Periodic `health.report` emit interval.
+    pub health_report_interval: Duration,
+    /// Read poll interval so the loop notices shutdown flags promptly.
+    pub io_timeout: Duration,
+}
+
+impl Default for HubClientConfig {
+    fn default() -> Self {
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64 ^ u64::from(std::process::id()))
+            .unwrap_or_else(|_| u64::from(std::process::id()));
+        Self {
+            socket_path: None,
+            direct_socket_path: None,
+            approvals_dir: None,
+            peer_policy: PeerAuthPolicy::default(),
+            backoff: BackoffConfig::default(),
+            backoff_seed: seed,
+            health_report_interval: DEFAULT_HEALTH_REPORT_INTERVAL,
+            io_timeout: Duration::from_millis(HANDSHAKE_TIMEOUT_MS),
+        }
+    }
+}
+
+/// Returns `true` if `err` is a fail-closed security error that MUST halt (`SecurityHalted`)
+/// and MUST NEVER trigger standalone fallback (`MIGRATION.md` §1.4).
+#[must_use]
+pub fn is_security_error(err: &CtlError) -> bool {
+    match err {
+        CtlError::SymlinkRefused(_)
+        | CtlError::InsecurePermissions { .. }
+        | CtlError::PeerAuth(_)
+        | CtlError::PeerUidMismatch { .. }
+        | CtlError::PtyAncestryDenied(_) => true,
+        CtlError::Remote(obj) => matches!(
+            obj.code,
+            ErrorCode::Unauthorized
+                | ErrorCode::PolicyDenied
+                | ErrorCode::ApprovalRequired
+                | ErrorCode::PtyAncestryDenied
+                | ErrorCode::SecretRejected
+        ),
+        _ => false,
+    }
+}
+
+/// Returns `true` ONLY when `err` indicates `owod.sock` is absent (`ENOENT`), stopped
+/// (`ECONNREFUSED`), or temporarily `Unavailable` — the sole conditions permitting Pillar 1
+/// standalone fallback (`MIGRATION.md` §1.4).
+#[must_use]
+pub fn should_fallback_to_standalone(err: &CtlError) -> bool {
+    if is_security_error(err) {
+        return false;
+    }
+    match err {
+        CtlError::Io { source, .. } => matches!(
+            source.kind(),
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset
+        ),
+        CtlError::Remote(obj) => obj.code == ErrorCode::Unavailable,
+        _ => false,
+    }
+}
+
+/// Builds the full `owo-ctl/v1` [`AbilityManifest`] for `service_id: "harness"`.
+#[must_use]
+pub fn build_ability_manifest() -> AbilityManifest {
+    let commands = HarnessContext::tool_definitions()
+        .into_iter()
+        .map(|def| {
+            let action = def
+                .name
+                .strip_prefix("owo_harness_")
+                .unwrap_or(&def.name);
+            let input_schema = match def.input_schema {
+                Value::Object(map) => map,
+                _ => Map::new(),
+            };
+            let output_schema = output_schema_for_action(action);
+            let risk_tier = if def.read_only {
+                RiskTier::ReadOnly
+            } else {
+                RiskTier::Privileged
+            };
+            let requires_approval = !def.read_only;
+            CommandSpec {
+                name: format!("{SERVICE_NAME}.{action}"),
+                description: def.description,
+                input_schema,
+                output_schema,
+                risk_tier,
+                requires_approval,
+            }
+        })
+        .collect();
+
+    let events = vec![
+        EventSpec {
+            topic: "harness.config.reloaded".to_string(),
+            description: "Metadata-only notification emitted when harness.toml or mcp-policy.toml is reloaded."
+                .to_string(),
+            payload_schema: Some(json_object(json!({
+                "type": "object",
+                "properties": {
+                    "file": { "type": "string" },
+                    "generation": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["file", "generation"],
+                "additionalProperties": false
+            }))),
+        },
+        EventSpec {
+            topic: "harness.health.changed".to_string(),
+            description: "Metadata-only notification emitted when OwO Harness health transitions."
+                .to_string(),
+            payload_schema: Some(json_object(json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string" }
+                },
+                "required": ["status"],
+                "additionalProperties": false
+            }))),
+        },
+    ];
+
+    let surfaces = vec![SurfaceSpec {
+        surface: SurfaceKind::Harness,
+        path: None,
+        title: "OwO Harness".to_string(),
+        description: "Inspect $OWO_HOME skills, rules, audits, artifacts, and monitor telemetry."
+            .to_string(),
+    }];
+
+    AbilityManifest {
+        commands,
+        events,
+        surfaces,
+    }
+}
+
+/// Builds the mandatory frame #1 `hello` request params (`role: "product"`, `service_id: "harness"`).
+#[must_use]
+pub fn build_hello_params(instance_id: impl Into<String>) -> HelloParams {
+    HelloParams {
+        protocol: PROTOCOL_NAME.to_string(),
+        protocol_version: PROTOCOL_VERSION,
+        min_version: 1,
+        max_frame_bytes: MAX_FRAME_BYTES as u32,
+        role: PeerRole::Product,
+        client: ClientIdentity {
+            service_id: Some(SERVICE_NAME.to_string()),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            pid: std::process::id(),
+            instance_id: instance_id.into(),
+        },
+        capabilities: HARNESS_CAPABILITIES
+            .iter()
+            .map(|cap| (*cap).to_string())
+            .collect(),
+    }
+}
+
+/// Builds the `register` request params advertising the full `harness` [`AbilityManifest`].
+#[must_use]
+pub fn build_register_params(direct_socket_path: Option<&Path>) -> RegisterParams {
+    let direct_path = direct_socket_path
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty() && s.len() <= MAX_SUN_PATH_BYTES);
+    RegisterParams {
+        service_id: SERVICE_NAME.to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        pid: std::process::id(),
+        direct_socket_path: direct_path,
+        capabilities: HARNESS_CAPABILITIES
+            .iter()
+            .map(|cap| (*cap).to_string())
+            .collect(),
+        abilities: build_ability_manifest(),
+    }
+}
+
+/// Stateful `owo-ctl/v1` session handler for inbound hub requests and notifications.
+#[derive(Debug)]
+pub struct HarnessCtlState {
+    ctx: Arc<HarnessContext>,
+    approvals_dir: Option<PathBuf>,
+    current_theme: Option<ThemePreset>,
+    last_config: Option<(ConfigFile, u64, String)>,
+    draining: bool,
+    hub_reconnect_after_ms: Option<u64>,
+}
+
+impl HarnessCtlState {
+    /// Creates a new `HarnessCtlState` backed by `ctx`.
+    #[must_use]
+    pub fn new(ctx: Arc<HarnessContext>, approvals_dir: Option<PathBuf>) -> Self {
+        Self {
+            ctx,
+            approvals_dir,
+            current_theme: None,
+            last_config: None,
+            draining: false,
+            hub_reconnect_after_ms: None,
+        }
+    }
+
+    /// Returns the last theme preset received via `theme.set` or `hello.snapshot`.
+    #[must_use]
+    pub const fn current_theme(&self) -> Option<ThemePreset> {
+        self.current_theme
+    }
+
+    /// Returns the last `(ConfigFile, generation, blake3)` applied via `config.changed`.
+    #[must_use]
+    pub fn last_config(&self) -> Option<&(ConfigFile, u64, String)> {
+        self.last_config.as_ref()
+    }
+
+    /// Returns whether `update.drain` has marked this service as draining.
+    #[must_use]
+    pub const fn is_draining(&self) -> bool {
+        self.draining
+    }
+
+    /// Consumes a pending `hub.draining` reconnect delay if received.
+    pub fn take_hub_reconnect_after_ms(&mut self) -> Option<u64> {
+        self.hub_reconnect_after_ms.take()
+    }
+
+    /// Applies initial snapshot state returned by `owod` in `hello`.
+    pub fn apply_hello_snapshot(&mut self, hello: &HelloResult) {
+        self.current_theme = Some(hello.snapshot.theme_preset);
+    }
+
+    /// Builds a `health.report` notification payload reflecting current `$OWO_HOME` & `harness.toml` state.
+    #[must_use]
+    pub fn build_health_report(&self) -> HealthReportParams {
+        let toml_summary = inspect_harness_toml(&self.ctx.config_dir);
+        let status = if self.draining {
+            ServiceHealthStatus::Stopping
+        } else if self.ctx.owo_home.is_dir() && toml_summary.valid {
+            ServiceHealthStatus::Healthy
+        } else {
+            ServiceHealthStatus::Degraded
+        };
+        let toml_status = if toml_summary.valid {
+            ServiceHealthStatus::Healthy
+        } else {
+            ServiceHealthStatus::Degraded
+        };
+        let home_status = if self.ctx.owo_home.is_dir() {
+            ServiceHealthStatus::Healthy
+        } else {
+            ServiceHealthStatus::Degraded
+        };
+
+        HealthReportParams {
+            service_id: SERVICE_NAME.to_string(),
+            status,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            uptime_secs: self.ctx.started_at.elapsed().as_secs(),
+            heartbeat_age_ms: Some(0),
+            ui_hang_count: None,
+            subsystems: vec![
+                SubsystemHealth {
+                    name: "owo_home".to_string(),
+                    status: home_status,
+                    detail: None,
+                },
+                SubsystemHealth {
+                    name: "harness_toml".to_string(),
+                    status: toml_status,
+                    detail: toml_summary.error,
+                },
+            ],
+            last_error: None,
+        }
+    }
+
+    /// Dispatches a single inbound `owo-ctl/v1` [`Envelope`], returning an optional reply envelope.
+    pub fn handle_envelope(&mut self, env: Envelope, peer: &VerifiedPeer) -> Option<Envelope> {
+        match env {
+            Envelope::Ping { ts_ms } => Some(Envelope::Pong { ts_ms }),
+            Envelope::Pong { .. } | Envelope::ResOk { .. } | Envelope::ResErr { .. } => None,
+            Envelope::Req { id, method, params } => {
+                Some(self.handle_request(id, &method, params, peer))
+            }
+            Envelope::Notify { method, params, .. } => {
+                self.handle_notify(&method, params);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_request(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Map<String, Value>,
+        peer: &VerifiedPeer,
+    ) -> Envelope {
+        match method {
+            "command.invoke" => self.handle_command_invoke(id, params, peer),
+            "health.get" => self.handle_health_get(id, params),
+            "theme.set" => self.handle_theme_set_req(id, params),
+            "update.prepare" => self.handle_update_prepare(id, params),
+            "update.drain" => self.handle_update_drain(id, params),
+            other => Envelope::ResErr {
+                id,
+                error: ErrorObject::new(
+                    ErrorCode::MethodNotFound,
+                    format!("unsupported method '{other}'"),
+                ),
+            },
+        }
+    }
+
+    fn handle_notify(&mut self, method: &str, params: Map<String, Value>) {
+        match method {
+            "config.changed" => {
+                if let Ok(cfg) = serde_json::from_value::<ConfigChangedParams>(Value::Object(params))
+                    && cfg.validate().is_ok()
+                {
+                    let is_dup = self.last_config.as_ref().is_some_and(|(f, _, h)| {
+                        *f == cfg.file && *h == cfg.blake3
+                    });
+                    if !is_dup {
+                        self.last_config = Some((cfg.file, cfg.generation, cfg.blake3));
+                    }
+                }
+            }
+            "theme.set" => {
+                if let Ok(theme) = serde_json::from_value::<ThemeSetParams>(Value::Object(params))
+                    && theme.validate().is_ok()
+                {
+                    self.current_theme = Some(theme.preset);
+                }
+            }
+            "hub.draining" => {
+                if let Ok(drain) = serde_json::from_value::<HubDrainingParams>(Value::Object(params))
+                    && drain.validate().is_ok()
+                {
+                    self.hub_reconnect_after_ms = Some(drain.reconnect_after_ms);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_command_invoke(
+        &self,
+        id: u64,
+        params: Map<String, Value>,
+        peer: &VerifiedPeer,
+    ) -> Envelope {
+        // 1. Fail-closed PTY ancestry isolation (`LOCAL_PEERPID`).
+        if peer.origin == CallerOrigin::PtyDescendant {
+            return Envelope::ResErr {
+                id,
+                error: ErrorObject::new(
+                    ErrorCode::PtyAncestryDenied,
+                    "PTY descendant processes are denied harness command.invoke",
+                ),
+            };
+        }
+
+        // 2. Parse and validate `command.invoke` payload.
+        let req: CommandInvokeParams = match serde_json::from_value(Value::Object(params)) {
+            Ok(p) => p,
+            Err(err) => {
+                return Envelope::ResErr {
+                    id,
+                    error: ErrorObject::new(
+                        ErrorCode::InvalidParams,
+                        format!("invalid command.invoke params: {err}"),
+                    ),
+                };
+            }
+        };
+        if let Err(err) = req.validate() {
+            return Envelope::ResErr {
+                id,
+                error: err.to_error_object(),
+            };
+        }
+
+        let Some(action) = req.command.strip_prefix("harness.") else {
+            return Envelope::ResErr {
+                id,
+                error: ErrorObject::new(
+                    ErrorCode::MethodNotFound,
+                    format!("unknown command '{}' for service '{SERVICE_NAME}'", req.command),
+                ),
+            };
+        };
+
+        // 3. RULE-036 secret path & payload scan before policy/execution.
+        let args_val = Value::Object(req.arguments.clone());
+        if contains_secret_payload(&args_val) {
+            return Envelope::ResErr {
+                id,
+                error: ErrorObject::new(
+                    ErrorCode::SecretRejected,
+                    "refused secret path or credential payload under RULE-036",
+                ),
+            };
+        }
+
+        // 4. Locate command metadata and enforce fail-closed `mcp-policy.toml`.
+        let is_privileged = matches!(action, "propose_config_edit" | "request_script_action");
+        let policy = load_harness_mcp_policy(&self.ctx.config_dir);
+        match policy {
+            McpPolicyTier::Off => {
+                return Envelope::ResErr {
+                    id,
+                    error: ErrorObject::new(
+                        ErrorCode::PolicyDenied,
+                        "harness MCP policy is 'off' (fail-closed mcp-policy.toml)",
+                    ),
+                };
+            }
+            McpPolicyTier::ReadOnly if is_privileged => {
+                return Envelope::ResErr {
+                    id,
+                    error: ErrorObject::new(
+                        ErrorCode::PolicyDenied,
+                        format!(
+                            "command '{}' denied by read-only mcp-policy.toml",
+                            req.command
+                        ),
+                    ),
+                };
+            }
+            McpPolicyTier::ReadOnly | McpPolicyTier::PromptUser | McpPolicyTier::Allow => {}
+        }
+
+        // 5. Pillar 5 invariant: `workspace.auto_execute_in_zone_b = false` is non-negotiable.
+        if action == "propose_config_edit"
+            && req.arguments.get("key").and_then(Value::as_str)
+                == Some("workspace.auto_execute_in_zone_b")
+            && req.arguments.get("value") != Some(&Value::Bool(false))
+        {
+            return Envelope::ResErr {
+                id,
+                error: ErrorObject::new(
+                    ErrorCode::PolicyDenied,
+                    "workspace.auto_execute_in_zone_b must remain false (Pillar 5 invariant)",
+                ),
+            };
+        }
+
+        // 6. Pillar 5 `prompt-user` approval_token gate on privileged mutations/script actions.
+        if is_privileged {
+            match req.approval_token.as_deref() {
+                None => {
+                    let apr_id = mint_approval_id();
+                    let mut data = Map::new();
+                    data.insert("ui_surface".to_string(), Value::String("approve".to_string()));
+                    data.insert(
+                        "ui_command".to_string(),
+                        Value::String("owo ui approve".to_string()),
+                    );
+                    data.insert("command".to_string(), Value::String(req.command));
+                    data.insert("auto_execute_in_zone_b".to_string(), Value::Bool(false));
+                    return Envelope::ResErr {
+                        id,
+                        error: ErrorObject::new(
+                            ErrorCode::ApprovalRequired,
+                            "Pillar 5 Micro-Approval Card required before privileged harness action",
+                        )
+                        .with_approval_id(apr_id)
+                        .with_data(data),
+                    };
+                }
+                Some(token) => {
+                    if !is_valid_approval_id(token) {
+                        return Envelope::ResErr {
+                            id,
+                            error: ErrorObject::new(
+                                ErrorCode::InvalidParams,
+                                format!("invalid approval_token '{token}'"),
+                            ),
+                        };
+                    }
+                    if let Some(ref approvals_dir) = self.approvals_dir
+                        && let Err(reason) =
+                            verify_standalone_approval_token(approvals_dir, token, &req.command)
+                    {
+                        return Envelope::ResErr {
+                            id,
+                            error: ErrorObject::new(ErrorCode::ApprovalRequired, reason),
+                        };
+                    }
+                }
+            }
+        }
+
+        // 7. Execute tool via `HarnessContext` and map result/errors to `owo-ctl/v1`.
+        let started = Instant::now();
+        match self.ctx.execute_tool(action, &args_val) {
+            Ok(tool_res) => {
+                let text = tool_res
+                    .content
+                    .first()
+                    .map(|c| c.text.as_str())
+                    .unwrap_or("");
+                let output = match serde_json::from_str::<Value>(text) {
+                    Ok(Value::Object(map)) => map,
+                    _ => {
+                        let mut map = Map::new();
+                        map.insert("content".to_string(), Value::String(text.to_string()));
+                        map
+                    }
+                };
+                let result = CommandInvokeResult {
+                    command: req.command,
+                    service_id: SERVICE_NAME.to_string(),
+                    duration_ms: Some(started.elapsed().as_millis() as u64),
+                    output,
+                };
+                serialize_res_ok(id, &result)
+            }
+            Err(err_msg) => {
+                let code = classify_tool_error(&err_msg);
+                Envelope::ResErr {
+                    id,
+                    error: ErrorObject::new(code, err_msg),
+                }
+            }
+        }
+    }
+
+    fn handle_health_get(&self, id: u64, params: Map<String, Value>) -> Envelope {
+        let req: HealthGetParams = match serde_json::from_value(Value::Object(params)) {
+            Ok(p) => p,
+            Err(err) => {
+                return Envelope::ResErr {
+                    id,
+                    error: ErrorObject::new(
+                        ErrorCode::InvalidParams,
+                        format!("invalid health.get params: {err}"),
+                    ),
+                };
+            }
+        };
+        if let Err(err) = req.validate() {
+            return Envelope::ResErr {
+                id,
+                error: err.to_error_object(),
+            };
+        }
+
+        let report = self.build_health_report();
+        let fleet_status = match report.status {
+            ServiceHealthStatus::Starting => FleetHealthStatus::Starting,
+            ServiceHealthStatus::Healthy => FleetHealthStatus::Healthy,
+            ServiceHealthStatus::Degraded => FleetHealthStatus::Degraded,
+            ServiceHealthStatus::Error => FleetHealthStatus::Error,
+            ServiceHealthStatus::Stopping => FleetHealthStatus::Stopping,
+            _ => FleetHealthStatus::Degraded,
+        };
+        let services = if req.service_id.as_deref().is_none_or(|s| s == SERVICE_NAME) {
+            vec![FleetHealthEntry {
+                service_id: report.service_id,
+                status: fleet_status,
+                version: report.version,
+                uptime_secs: report.uptime_secs,
+                heartbeat_age_ms: report.heartbeat_age_ms,
+                ui_hang_count: report.ui_hang_count,
+                subsystems: report.subsystems,
+                last_error: report.last_error,
+            }]
+        } else {
+            Vec::new()
+        };
+        let result = HealthGetResult {
+            daemon_status: report.status,
+            daemon_uptime_secs: report.uptime_secs,
+            services,
+        };
+        serialize_res_ok(id, &result)
+    }
+
+    fn handle_theme_set_req(&mut self, id: u64, params: Map<String, Value>) -> Envelope {
+        let req: ThemeSetParams = match serde_json::from_value(Value::Object(params)) {
+            Ok(p) => p,
+            Err(err) => {
+                return Envelope::ResErr {
+                    id,
+                    error: ErrorObject::new(
+                        ErrorCode::InvalidParams,
+                        format!("invalid theme.set params: {err}"),
+                    ),
+                };
+            }
+        };
+        if let Err(err) = req.validate() {
+            return Envelope::ResErr {
+                id,
+                error: err.to_error_object(),
+            };
+        }
+        self.current_theme = Some(req.preset);
+        let result = ThemeSetResult {
+            preset: req.preset,
+            generation: req.generation.unwrap_or(1).max(1),
+            blake3: req.blake3,
+            notified_services: vec![SERVICE_NAME.to_string()],
+        };
+        serialize_res_ok(id, &result)
+    }
+
+    fn handle_update_prepare(&self, id: u64, params: Map<String, Value>) -> Envelope {
+        let req: UpdatePrepareParams = match serde_json::from_value(Value::Object(params)) {
+            Ok(p) => p,
+            Err(err) => {
+                return Envelope::ResErr {
+                    id,
+                    error: ErrorObject::new(
+                        ErrorCode::InvalidParams,
+                        format!("invalid update.prepare params: {err}"),
+                    ),
+                };
+            }
+        };
+        if let Err(err) = req.validate() {
+            return Envelope::ResErr {
+                id,
+                error: err.to_error_object(),
+            };
+        }
+        let result = UpdatePrepareResult {
+            ready: true,
+            busy_reason: None,
+            retry_after_ms: None,
+        };
+        serialize_res_ok(id, &result)
+    }
+
+    fn handle_update_drain(&mut self, id: u64, params: Map<String, Value>) -> Envelope {
+        let req: UpdateDrainParams = match serde_json::from_value(Value::Object(params)) {
+            Ok(p) => p,
+            Err(err) => {
+                return Envelope::ResErr {
+                    id,
+                    error: ErrorObject::new(
+                        ErrorCode::InvalidParams,
+                        format!("invalid update.drain params: {err}"),
+                    ),
+                };
+            }
+        };
+        if let Err(err) = req.validate() {
+            return Envelope::ResErr {
+                id,
+                error: err.to_error_object(),
+            };
+        }
+        self.draining = true;
+        let result = UpdateDrainResult {
+            ready: true,
+            flushed: Some(true),
+            exiting: Some(false),
+            busy_reason: None,
+        };
+        serialize_res_ok(id, &result)
+    }
+}
+
+/// Completes `hello` + `register` over an already-connected [`CtlClient`].
+pub fn perform_hello_and_register<S: Read + Write>(
+    client: &mut CtlClient<S>,
+    instance_id: impl Into<String>,
+    direct_socket_path: Option<&Path>,
+) -> Result<(HelloResult, RegisterResult), CtlError> {
+    let hello_params = build_hello_params(instance_id);
+    let hello_res = client.handshake(&hello_params)?;
+
+    let reg_params = build_register_params(direct_socket_path);
+    reg_params.validate()?;
+    let reg_val = serde_json::to_value(&reg_params)
+        .map_err(|err| CtlError::InvalidFrame(format!("serialize register: {err}")))?;
+    let Value::Object(reg_map) = reg_val else {
+        return Err(CtlError::InvalidFrame(
+            "register params did not serialize to object".into(),
+        ));
+    };
+    let res_map = client.call("register", reg_map)?;
+    let reg_res: RegisterResult = serde_json::from_value(Value::Object(res_map))
+        .map_err(|err| CtlError::InvalidFrame(format!("invalid register result: {err}")))?;
+    Ok((hello_res, reg_res))
+}
+
+/// Sends one `health.report` notification over `client`.
+pub fn send_health_report<S: Read + Write>(
+    client: &mut CtlClient<S>,
+    report: &HealthReportParams,
+) -> Result<(), CtlError> {
+    report.validate()?;
+    let val = serde_json::to_value(report)
+        .map_err(|err| CtlError::InvalidFrame(format!("serialize health.report: {err}")))?;
+    let Value::Object(params) = val else {
+        return Err(CtlError::InvalidFrame(
+            "health.report params did not serialize to object".into(),
+        ));
+    };
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .ok();
+    client.send_notify("health.report", None, ts_ms, params)
+}
+
+fn send_health_report_frame<W: Write>(
+    writer: &mut W,
+    report: &HealthReportParams,
+    max_frame_bytes: usize,
+) -> Result<(), CtlError> {
+    report.validate()?;
+    let val = serde_json::to_value(report)
+        .map_err(|err| CtlError::InvalidFrame(format!("serialize health.report: {err}")))?;
+    let Value::Object(params) = val else {
+        return Err(CtlError::InvalidFrame(
+            "health.report params did not serialize to object".into(),
+        ));
+    };
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .ok();
+    owo_ctl::write_frame(
+        writer,
+        &Envelope::Notify {
+            method: "health.report".to_string(),
+            seq: None,
+            ts_ms,
+            params,
+        },
+        max_frame_bytes,
+    )
+}
+
+/// Runs the opportunistic outbound `owod.sock` (`owo-ctl/v1`) client loop until `shutdown` is set
+/// or a fail-closed security error halts the loop into [`HubClientStatus::SecurityHalted`].
+pub fn run_hub_client_loop(
+    ctx: Arc<HarnessContext>,
+    config: HubClientConfig,
+    shutdown: Arc<AtomicBool>,
+) -> HubClientStatus {
+    let sock_path = match config.socket_path.clone() {
+        Some(p) => p,
+        None => match resolve_socket_path() {
+            Ok(p) => p,
+            Err(_) => return HubClientStatus::Disconnected,
+        },
+    };
+
+    let mut reconnect = ReconnectMachine::new(config.backoff, config.backoff_seed);
+    let mut watcher = sock_path.parent().and_then(|dir| DirWatcher::new(dir).ok());
+    let mut state = HarnessCtlState::new(ctx, config.approvals_dir.clone());
+    let instance_id = format!("harness-{}", std::process::id());
+
+    while !shutdown.load(Ordering::Relaxed) {
+        reconnect.on_connect_start();
+        let mut client =
+            match CtlClient::connect_with_policy(&sock_path, config.io_timeout, &config.peer_policy)
+            {
+                Ok(c) => c,
+                Err(err) => {
+                    if is_security_error(&err) {
+                        return HubClientStatus::SecurityHalted;
+                    }
+                    let _ = reconnect.on_failure();
+                    if shutdown.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    reconnect.wait_or_dir_event(watcher.as_mut());
+                    continue;
+                }
+            };
+
+        reconnect.on_transport_connected();
+        let (hello_res, _reg_res) = match perform_hello_and_register(
+            &mut client,
+            &instance_id,
+            config.direct_socket_path.as_deref(),
+        ) {
+            Ok(pair) => pair,
+            Err(err) => {
+                if is_security_error(&err) {
+                    return HubClientStatus::SecurityHalted;
+                }
+                let _ = reconnect.on_failure();
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                reconnect.wait_or_dir_event(watcher.as_mut());
+                continue;
+            }
+        };
+
+        reconnect.on_handshake_complete();
+        state.apply_hello_snapshot(&hello_res);
+        let _ = send_health_report(&mut client, &state.build_health_report());
+        let mut last_health = Instant::now();
+        let peer = client.peer().clone();
+        let max_frame_bytes = client.max_frame_bytes();
+        let mut stream = client.into_inner();
+
+        while !shutdown.load(Ordering::Relaxed) {
+            if last_health.elapsed() >= config.health_report_interval {
+                if let Err(err) = send_health_report_frame(
+                    &mut stream,
+                    &state.build_health_report(),
+                    max_frame_bytes,
+                ) {
+                    if is_security_error(&err) {
+                        return HubClientStatus::SecurityHalted;
+                    }
+                    break;
+                }
+                last_health = Instant::now();
+            }
+
+            match owo_ctl::read_frame(&mut stream, max_frame_bytes) {
+                Ok(env) => {
+                    if let Some(reply) = state.handle_envelope(env, &peer)
+                        && let Err(err) = owo_ctl::write_frame(&mut stream, &reply, max_frame_bytes)
+                    {
+                        if is_security_error(&err) {
+                            return HubClientStatus::SecurityHalted;
+                        }
+                        break;
+                    }
+                    if let Some(delay_ms) = state.take_hub_reconnect_after_ms() {
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                        break;
+                    }
+                }
+                Err(CtlError::Io { ref source, .. })
+                    if matches!(source.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    continue;
+                }
+                Err(err) => {
+                    if is_security_error(&err) {
+                        return HubClientStatus::SecurityHalted;
+                    }
+                    break;
+                }
+            }
+        }
+
+        if shutdown.load(Ordering::Relaxed) {
+            return if state.is_draining() {
+                HubClientStatus::Draining
+            } else {
+                HubClientStatus::Disconnected
+            };
+        }
+        let _ = reconnect.on_failure();
+        reconnect.wait_or_dir_event(watcher.as_mut());
+    }
+
+    HubClientStatus::Disconnected
+}
+
+fn classify_tool_error(msg: &str) -> ErrorCode {
+    if msg.contains("RULE-036") || msg.contains("secret") || msg.contains("traversal") {
+        ErrorCode::SecretRejected
+    } else if msg.contains("auto_execute_in_zone_b") || msg.contains("forbidden:") {
+        ErrorCode::PolicyDenied
+    } else if msg.contains("unknown owo_harness tool") {
+        ErrorCode::MethodNotFound
+    } else {
+        ErrorCode::InvalidParams
+    }
+}
+
+fn mint_approval_id() -> String {
+    let seq = NEXT_CTL_APPROVAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("apr_{ts:012x}{seq:08x}")
+}
+
+fn serialize_res_ok<T: Serialize>(id: u64, payload: &T) -> Envelope {
+    match serde_json::to_value(payload) {
+        Ok(Value::Object(result)) => Envelope::ResOk { id, result },
+        Ok(_) => Envelope::ResErr {
+            id,
+            error: ErrorObject::new(
+                ErrorCode::InternalError,
+                "serialized result was not a JSON object",
+            ),
+        },
+        Err(err) => Envelope::ResErr {
+            id,
+            error: ErrorObject::new(
+                ErrorCode::InternalError,
+                format!("failed to serialize response: {err}"),
+            ),
+        },
+    }
+}
+
+fn json_object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    }
+}
+
+fn output_schema_for_action(action: &str) -> Map<String, Value> {
+    match action {
+        "read_doc" => json_object(json!({
+            "type": "object",
+            "properties": {
+                "content": { "type": "string" }
+            },
+            "required": ["content"],
+            "additionalProperties": false
+        })),
+        "propose_config_edit" | "request_script_action" => json_object(json!({
+            "type": "object",
+            "properties": {
+                "status": { "type": "string" },
+                "approval_id": { "type": "string" },
+                "ui_surface": { "type": "string" },
+                "ui_command": { "type": "string" },
+                "auto_execute_in_zone_b": { "type": "boolean" },
+                "card": { "type": "object" }
+            },
+            "required": ["status", "approval_id", "auto_execute_in_zone_b"],
+            "additionalProperties": true
+        })),
+        _ => json_object(json!({
+            "type": "object",
+            "additionalProperties": true
+        })),
+    }
+}

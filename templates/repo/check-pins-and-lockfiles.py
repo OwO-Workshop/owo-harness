@@ -20,7 +20,7 @@ import sys
 import tomllib
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-SKIP_DIRS: Set[str] = {".git", "target", "node_modules", ".venv", "venv"}
+SKIP_DIRS: Set[str] = {".git", ".owo-spec", "target", "node_modules", ".venv", "venv"}
 
 CARGO_EXACT_RE = re.compile(
     r"^=\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$"
@@ -102,6 +102,8 @@ def discover_files(root: Optional[Path]) -> Tuple[Path, Set[Path]]:
                     raise RuntimeError(
                         f"git ls-files returned non-UTF-8 path in {base}: {exc}"
                     ) from exc
+                if any(part in SKIP_DIRS for part in Path(decoded).parts[:-1]):
+                    continue
                 candidate = (base / decoded).resolve()
                 if candidate.is_file():
                     files.add(candidate)

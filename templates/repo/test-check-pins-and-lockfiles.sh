@@ -384,6 +384,33 @@ git -C "$git_repo" add Cargo.lock
 out="$(cd "$git_repo" && "$python_bin" "$checker" 2>&1)" && rc=0 || rc=$?
 check "git mode: tracked Cargo.lock exits 0" [ "$rc" -eq 0 ]
 
+# 10. .owo-spec/ mirror (e.g., .owo-spec/crates/owo-ctl/Cargo.toml without Cargo.lock) is excluded in both --root and git modes
+owo_spec_root="$scratch_dir/owo-spec-root"
+mkdir -p "$owo_spec_root/.owo-spec/crates/owo-ctl"
+cat > "$owo_spec_root/.owo-spec/crates/owo-ctl/Cargo.toml" <<'EOF'
+[package]
+name = "owo-ctl"
+version = "0.1.0"
+[dependencies]
+serde = "1.0"
+EOF
+run_checker --root "$owo_spec_root"
+check "walker: skips .owo-spec/crates/owo-ctl/Cargo.toml without Cargo.lock" [ "$rc" -eq 0 ]
+
+git_owo_spec="$scratch_dir/git-owo-spec"
+mkdir -p "$git_owo_spec/.owo-spec/crates/owo-ctl"
+git -C "$git_owo_spec" init -q
+cat > "$git_owo_spec/.owo-spec/crates/owo-ctl/Cargo.toml" <<'EOF'
+[package]
+name = "owo-ctl"
+version = "0.1.0"
+[dependencies]
+serde = "1.0"
+EOF
+git -C "$git_owo_spec" add .owo-spec/crates/owo-ctl/Cargo.toml
+out="$(cd "$git_owo_spec" && "$python_bin" "$checker" 2>&1)" && rc=0 || rc=$?
+check "git mode: skips tracked .owo-spec/crates/owo-ctl/Cargo.toml without Cargo.lock" [ "$rc" -eq 0 ]
+
 if [ "$failure_count" -ne 0 ]; then
     echo "FAILED: $failure_count check(s) failed." >&2
     exit 1
