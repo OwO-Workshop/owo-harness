@@ -34,7 +34,7 @@ use owo_harness_mcp::ipc::{
 use owo_harness_mcp::security::{
     McpPolicyTier, default_socket_path, legacy_socket_path, load_harness_mcp_policy,
 };
-use owo_harness_mcp::tools::{HarnessContext, resolve_monitor_bin_with};
+use owo_harness_mcp::tools::{HarnessContext, resolve_monitor_bin_with, resolve_sync_bin_with};
 use serde_json::{Map, Value, json};
 
 static NEXT_CTL_TMP_ID: AtomicU64 = AtomicU64::new(1);
@@ -963,14 +963,6 @@ fn ability_manifest_has_complete_draft_2020_12_schemas_including_sync() -> Resul
         .ok_or("missing harness.sync")?;
     assert_eq!(sync_cmd.risk_tier, RiskTier::Privileged);
     assert!(sync_cmd.requires_approval);
-    assert_eq!(
-        sync_cmd.input_schema["properties"]["mode"]["default"],
-        json!("sync")
-    );
-    assert_eq!(
-        sync_cmd.input_schema["properties"]["mode"]["enum"],
-        json!(["sync", "doctor", "migrate", "bump", "uninstall"])
-    );
     for flag in [
         "doctor",
         "offline",
@@ -1016,11 +1008,23 @@ fn harness_sync_doctor_runs_directly_and_mutating_modes_require_approval()
     )?;
     fs::set_permissions(&fake_sync, fs::Permissions::from_mode(0o755))?;
 
-    let ctx = Arc::new(HarnessContext::new(
-        owo_home.clone(),
-        config_dir.clone(),
-        None,
-    ));
+    let ctx = Arc::new(
+        HarnessContext::new(owo_home.clone(), config_dir.clone(), None)
+            .with_sync_bin(fake_sync.clone()),
+    );
+    // Also verify resolve_sync_bin_with finds $OWO_HOME/harness/libexec/owo-sync off $PATH.
+    assert_eq!(
+        resolve_sync_bin_with(
+            None,
+            None,
+            None,
+            Some(tmp.path().join("empty-brew").as_path()),
+            &owo_home,
+            None,
+        )
+        .as_deref(),
+        Some(fake_sync.as_path())
+    );
     let mut state = HarnessCtlState::new(ctx, Some(approvals_dir.clone()));
     let peer = mock_peer(CallerOrigin::AgentMcp);
 

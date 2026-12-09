@@ -933,6 +933,8 @@ fn classify_tool_error(msg: &str) -> ErrorCode {
         ErrorCode::PolicyDenied
     } else if msg.contains("unknown owo_harness tool") {
         ErrorCode::MethodNotFound
+    } else if msg.contains("not found") || msg.contains("failed to execute") {
+        ErrorCode::Unavailable
     } else {
         ErrorCode::InvalidParams
     }
@@ -984,7 +986,20 @@ fn output_schema_for_action(action: &str) -> Map<String, Value> {
             "required": ["content"],
             "additionalProperties": false
         })),
-        "propose_config_edit" | "request_script_action" | "sync" => json_object(json!({
+        "propose_config_edit" | "request_script_action" => json_object(json!({
+            "type": "object",
+            "properties": {
+                "status": { "type": "string" },
+                "approval_id": { "type": "string" },
+                "ui_surface": { "type": "string" },
+                "ui_command": { "type": "string" },
+                "auto_execute_in_zone_b": { "type": "boolean" },
+                "card": { "type": "object" }
+            },
+            "required": ["status", "approval_id", "auto_execute_in_zone_b"],
+            "additionalProperties": true
+        })),
+        "sync" => json_object(json!({
             "type": "object",
             "properties": {
                 "status": { "type": "string" },
@@ -995,6 +1010,8 @@ fn output_schema_for_action(action: &str) -> Map<String, Value> {
                 "card": { "type": "object" },
                 "mode": { "type": "string" },
                 "ok": { "type": "boolean" },
+                "exit_code": { "type": ["integer", "null"] },
+                "sync_bin": { "type": "string" },
                 "stdout": { "type": "string" },
                 "stderr": { "type": "string" }
             },

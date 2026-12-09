@@ -29,11 +29,11 @@ use crate::security::{
 pub const SERVICE_NAME: &str = "harness";
 
 /// JSON Schema Draft 2020-12 dialect URI declared on all `AbilityManifest` command schemas.
-pub const DRAFT_2020_12_SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
+const DRAFT_2020_12_SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
 
 /// Supported `harness.sync` operation modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SyncMode {
+pub(crate) enum SyncMode {
     Sync,
     Doctor,
     Migrate,
@@ -43,7 +43,7 @@ pub enum SyncMode {
 
 impl SyncMode {
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Sync => "sync",
             Self::Doctor => "doctor",
@@ -56,25 +56,25 @@ impl SyncMode {
 
 /// Validated arguments for `harness.sync` / `owo_harness_sync`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SyncRequest {
-    pub mode: SyncMode,
-    pub offline: bool,
-    pub dry_run: bool,
-    pub auto_markdown: bool,
-    pub accept_personal: bool,
-    pub yes: bool,
+pub(crate) struct SyncRequest {
+    pub(crate) mode: SyncMode,
+    pub(crate) offline: bool,
+    pub(crate) dry_run: bool,
+    pub(crate) auto_markdown: bool,
+    pub(crate) accept_personal: bool,
+    pub(crate) yes: bool,
 }
 
 impl SyncRequest {
     /// Returns `true` for read-only `--doctor` mode (executes directly without approval).
     #[must_use]
-    pub const fn is_read_only(&self) -> bool {
+    pub(crate) const fn is_read_only(&self) -> bool {
         matches!(self.mode, SyncMode::Doctor)
     }
 
     /// Builds the `libexec/owo-sync` CLI argument vector for this request.
     #[must_use]
-    pub fn cli_args(&self) -> Vec<String> {
+    pub(crate) fn cli_args(&self) -> Vec<String> {
         let mut out = Vec::new();
         match self.mode {
             SyncMode::Sync => {}
@@ -106,11 +106,10 @@ impl SyncRequest {
 }
 
 /// Parses and validates `harness.sync` arguments, rejecting conflicting modes.
-pub fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncRequest, String> {
+pub(crate) fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncRequest, String> {
     reject_extra_keys(
         args,
         &[
-            "mode",
             "doctor",
             "offline",
             "migrate",
@@ -138,25 +137,6 @@ pub fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncRequest, Stri
         chosen_mode = Some(next);
         Ok(())
     };
-
-    if let Some(raw_mode) = args.get("mode") {
-        let s = raw_mode
-            .as_str()
-            .ok_or_else(|| "'mode' must be a string".to_string())?;
-        let parsed = match s {
-            "sync" => SyncMode::Sync,
-            "doctor" => SyncMode::Doctor,
-            "migrate" => SyncMode::Migrate,
-            "bump" => SyncMode::Bump,
-            "uninstall" => SyncMode::Uninstall,
-            other => {
-                return Err(format!(
-                    "unsupported sync mode '{other}' (expected sync, doctor, migrate, bump, or uninstall)"
-                ));
-            }
-        };
-        set_mode(parsed)?;
-    }
 
     let parse_bool = |key: &str| -> Result<bool, String> {
         match args.get(key) {
@@ -237,6 +217,7 @@ pub struct HarnessContext {
     pub owo_home: PathBuf,
     pub config_dir: PathBuf,
     pub monitor_bin: Option<PathBuf>,
+    pub sync_bin: Option<PathBuf>,
     pub started_at: Instant,
 }
 
@@ -248,8 +229,16 @@ impl HarnessContext {
             owo_home,
             config_dir,
             monitor_bin,
+            sync_bin: None,
             started_at: Instant::now(),
         }
+    }
+
+    /// Overrides the `libexec/owo-sync` binary path (primarily for isolated tests).
+    #[must_use]
+    pub fn with_sync_bin(mut self, sync_bin: PathBuf) -> Self {
+        self.sync_bin = Some(sync_bin);
+        self
     }
 
     /// Returns the canonical `owo_harness_*` tool definitions.
@@ -424,12 +413,6 @@ impl HarnessContext {
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {
-                        "mode": {
-                            "type": "string",
-                            "enum": ["sync", "doctor", "migrate", "bump", "uninstall"],
-                            "default": "sync",
-                            "description": "Sync operation mode ('doctor' is read-only; other modes require Pillar 5 approval)."
-                        },
                         "doctor": {
                             "type": "boolean",
                             "default": false,
@@ -842,6 +825,10 @@ impl HarnessContext {
 
     fn tool_sync(&self, args: &Map<String, Value>) -> Result<ToolCallResult, String> {
         let req = parse_sync_request(args)?;
+        let reason = validate_optional_reason(
+            args,
+            "Agent requested mutating OwO Harness sync operation",
+        )?;
         let sync_bin = self.resolve_sync_bin();
 
         if req.is_read_only() {
@@ -872,10 +859,6 @@ impl HarnessContext {
             }));
         }
 
-        let reason = validate_optional_reason(
-            args,
-            "Agent requested mutating OwO Harness sync operation",
-        )?;
         let approval_id = next_approval_id("harness-sync");
         let card = json!({
             "id": approval_id,
@@ -913,6 +896,7 @@ impl HarnessContext {
         let homebrew_prefix = std::env::var_os("HOMEBREW_PREFIX").map(PathBuf::from);
         let path_var = std::env::var_os("PATH");
         resolve_sync_bin_with(
+            self.sync_bin.as_deref(),
             env_bin.as_deref(),
             current_exe.as_deref(),
             homebrew_prefix.as_deref(),
@@ -1149,16 +1133,22 @@ pub fn resolve_monitor_bin_with(
     find_on_path_in("owo-monitor", path_var)
 }
 
-/// Resolves `libexec/owo-sync` off `$PATH` (env override, sibling `libexec/`, Homebrew `opt/owo/libexec/`,
-/// `$OWO_HOME/harness/libexec/owo-sync`, and legacy `$OWO_HOME/harness/bin/owo-sync` fallback).
+/// Resolves `libexec/owo-sync` off `$PATH` (explicit override, `OWO_SYNC_BIN`, sibling `libexec/`,
+/// Homebrew `opt/owo/libexec/`, `$OWO_HOME/harness/libexec/owo-sync`, and legacy `$OWO_HOME/harness/bin/owo-sync` fallback).
 #[must_use]
 pub fn resolve_sync_bin_with(
+    explicit: Option<&Path>,
     env_bin: Option<&OsStr>,
     current_exe: Option<&Path>,
     homebrew_prefix: Option<&Path>,
     owo_home: &Path,
     path_var: Option<&OsStr>,
 ) -> Option<PathBuf> {
+    if let Some(bin) = explicit
+        && bin.is_file()
+    {
+        return Some(bin.to_path_buf());
+    }
     if let Some(raw) = env_bin.filter(|v| !v.is_empty()) {
         let p = PathBuf::from(raw);
         if p.is_file() {

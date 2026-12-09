@@ -325,6 +325,12 @@ fi
 
 check "libexec/owo-sync passes bash -n" bash -n "$owo_sync_bin"
 
+# Compatibility shim at bin/owo-sync must also work when invoked through a symlink.
+shim_link="$scratch_root/symlinked-owo-sync"
+ln -s "$repo_root/bin/owo-sync" "$shim_link"
+shim_help_out="$("$shim_link" --help 2>&1)"
+check_contains "symlinked bin/owo-sync shim forwards --help to libexec/owo-sync" "--doctor" "$shim_help_out"
+
 help_out="$("$owo_sync_bin" --help 2>&1)"
 check_contains "--help mentions --migrate" "--migrate" "$help_out"
 check_contains "--help mentions --doctor" "--doctor" "$help_out"
