@@ -112,12 +112,14 @@ populate_fake_home() {
   printf '#!/bin/sh\nexit 0\n' > "${fake_home}/.local/bin/owo-statusline"
   printf '#!/bin/sh\nexit 0\n' > "${fake_home}/.local/bin/owo-harness-init"
   printf '#!/bin/sh\nexit 0\n' > "${fake_home}/.local/bin/owo-sync"
+  printf '#!/bin/sh\nexit 0\n' > "${fake_home}/.local/bin/owo-harness-mcp"
   printf '#!/bin/sh\nexit 0\n' > "${fake_home}/.cargo/bin/control-panel"
   chmod 0755 \
     "${fake_home}/.local/bin/owo-monitor" \
     "${fake_home}/.local/bin/owo-statusline" \
     "${fake_home}/.local/bin/owo-harness-init" \
     "${fake_home}/.local/bin/owo-sync" \
+    "${fake_home}/.local/bin/owo-harness-mcp" \
     "${fake_home}/.cargo/bin/control-panel"
 
   printf '# staged plugin\n' > "${fake_home}/.gemini/config/plugins/owo-harness/skills/demo.md"
@@ -215,6 +217,7 @@ HOME="$T5_HOME" OWO_HOME="" DARWIN_USER_TEMP_DIR="$T5_TMP" PATH="${T5_BIN}:${PAT
 grep -q 'launchctl bootout' "$T5_LOG" || fail "Tier-1 did not call launchctl bootout"
 grep -q 'pkill .*control-panel' "$T5_LOG" || fail "Tier-1 did not stop control-panel"
 grep -q 'pkill .*owo-monitor' "$T5_LOG" || fail "Tier-1 did not stop owo-monitor"
+grep -q 'pkill .*owo-harness-mcp' "$T5_LOG" || fail "Tier-1 did not stop owo-harness-mcp"
 if grep -q 'security ' "$T5_LOG"; then
   fail "Tier-1 must not touch Keychain"
 fi
@@ -226,6 +229,7 @@ assert_absent "${T5_HOME}/.local/bin/owo-monitor"
 assert_absent "${T5_HOME}/.local/bin/owo-statusline"
 assert_absent "${T5_HOME}/.local/bin/owo-harness-init"
 assert_absent "${T5_HOME}/.local/bin/owo-sync"
+assert_absent "${T5_HOME}/.local/bin/owo-harness-mcp"
 assert_absent "${T5_HOME}/.cargo/bin/control-panel"
 assert_absent "${T5_HOME}/.gemini/config/plugins/owo-harness"
 assert_absent "${T5_HOME}/.owo/harness"
