@@ -24,7 +24,7 @@
   };
 
   const hasLiveHost = (host) =>
-    Boolean(host && typeof host.call === 'function' && (!host.transport || host.transport() !== 'offline'));
+    Boolean(host && typeof host.call === 'function' && (typeof host.transport !== 'function' || host.transport() !== 'offline'));
 
   const createThemeController = ({ doc, storage, host } = {}) => {
     const readFallback = () => {

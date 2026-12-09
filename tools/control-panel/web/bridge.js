@@ -88,6 +88,7 @@
     return win.OwOUI;
   };
 
+  // shortcut: harness.panel_* RPC handlers activate once owo-control mounts external bundle_dir panels.
   // Adapts the master `owo ui` shell's `window.OwOUI` host bridge so the panel never assumes a
   // standalone 127.0.0.1 `control-panel serve` HTTP daemon.
   const createOwoUiTransport = (owoUi) => ({
@@ -180,6 +181,7 @@
     // Posts until the host takes it: a network failure retries with backoff, a 403 ends the session,
     // any other refusal is logged (the body was bad, which only a bug here can cause).
     const post = async (path, body, delay = 0, hostSend = null) => {
+      if (stopped) return;
       try {
         if (hostBridge && hostSend) {
           await hostSend(body);
@@ -189,10 +191,11 @@
         if (response.status === 403) { setStatus('ended'); return; }
         if (!response.ok) { console.error(`${path} refused with ${response.status}`, body); return; }
       } catch (err) {
+        if (stopped) return;
         console.warn(`${path} failed, retrying`, err);
         setStatus('disconnected');
         const wait = retryDelay(delay);
-        setTimer(() => post(path, body, wait, hostSend), wait);
+        if (!stopped) setTimer(() => post(path, body, wait, hostSend), wait);
       }
     };
 

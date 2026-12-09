@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 use crate::security::{
     HarnessTomlSummary, McpPolicyTier, OwoTomlSummary, contains_secret_payload,
-    inspect_harness_toml, inspect_owo_toml, load_harness_mcp_policy, resolve_fallback_theme,
+    inspect_harness_toml, inspect_owo_toml, load_harness_mcp_policy,
     verify_standalone_approval_token,
 };
 use crate::state::{
@@ -303,9 +303,11 @@ impl HarnessCtlState {
     /// Returns the active theme preset: `owod` theme when connected, falling back to local `owo.toml`
     /// (or `ThemePreset::OwoBrass`) when `owod` is absent.
     #[must_use]
-    pub fn effective_theme(&self) -> ThemePreset {
-        self.current_theme
-            .unwrap_or_else(|| resolve_fallback_theme(&self.ctx.config_dir))
+    pub const fn effective_theme(&self) -> ThemePreset {
+        match self.current_theme {
+            Some(preset) => preset,
+            None => self.cached_owo_toml.effective_theme(),
+        }
     }
 
     /// Returns the latest fail-closed `harness.toml` summary (refreshed on `config.harness.changed`).
@@ -503,6 +505,11 @@ impl HarnessCtlState {
                                 && cfg.validate().is_ok()
                             {
                                 self.reload_local_configs();
+                                self.current_theme = self
+                                    .cached_owo_toml
+                                    .valid
+                                    .then_some(self.cached_owo_toml.theme_preset)
+                                    .flatten();
                             }
                         }
                         _ => {}

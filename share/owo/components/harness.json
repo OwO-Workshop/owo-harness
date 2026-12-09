@@ -11,7 +11,7 @@
     "title": "OwO Harness",
     "description": "Inspect $OWO_HOME skills, rules, audits, artifacts, and control panel.",
     "bundle_dir": "share/control-panel/web",
-    "icon": "/icons/owo-harness.svg"
+    "icon": "owo-harness"
   },
   "default_policy_tier": "off",
   "purge_metadata": {

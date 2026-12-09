@@ -18,13 +18,16 @@ def resolve_ref(root_schema: dict, ref: str) -> dict:
     return node
 
 
+# shortcut: validates only the Draft 2020-12 subset used by component-manifest.schema.json; upgrade to jsonschema if schema adds arrays or combinators.
 def validate_node(value, schema: dict, root_schema: dict, path: str, errors: list[str]) -> None:
     if "$ref" in schema:
         schema = resolve_ref(root_schema, schema["$ref"])
 
-    if "const" in schema and value != schema["const"]:
-        errors.append(f"{path}: expected const {schema['const']!r}, got {value!r}")
-        return
+    if "const" in schema:
+        expected = schema["const"]
+        if type(value) is not type(expected) or value != expected:
+            errors.append(f"{path}: expected const {expected!r}, got {value!r}")
+            return
 
     expected_type = schema.get("type")
     if expected_type == "object":

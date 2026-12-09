@@ -3,6 +3,7 @@
 
 use std::env;
 use std::fs;
+use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -332,74 +333,102 @@ pub fn list_non_secret_machine_env_keys(owo_home: &Path) -> Vec<String> {
     keys
 }
 
+impl OwoTomlSummary {
+    /// Returns the validated `[theme].preset`, falling back to [`ThemePreset::OwoBrass`].
+    #[must_use]
+    pub const fn effective_theme(&self) -> ThemePreset {
+        if self.valid
+            && let Some(preset) = self.theme_preset
+        {
+            preset
+        } else {
+            ThemePreset::OwoBrass
+        }
+    }
+}
+
+/// Fail-closed reader for a private `0600` regular non-symlink TOML config file under `~/.config/owo/`.
+/// Returns `Ok(None)` when missing (`NotFound`), `Ok(Some(contents))` when safe, or `Err(reason)` on
+/// any permission, symlink, size, or I/O error (`RULE-025`).
+fn read_private_toml(path: &Path, label: &str) -> Result<Option<String>, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("failed to stat {label}: {err}")),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("{label} must be a regular non-symlink file"));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(format!(
+            "{label} has insecure mode {mode:04o}; expected 0600"
+        ));
+    }
+    if meta.len() > MAX_DOC_BYTES as u64 {
+        return Err(format!("{label} exceeds {MAX_DOC_BYTES}-byte cap"));
+    }
+    fs::read_to_string(path)
+        .map(Some)
+        .map_err(|err| format!("failed to read {label}: {err}"))
+}
+
+/// Strips a `#` TOML comment only outside single- or double-quoted string literals.
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            match ch {
+                '\\' => escaped = true,
+                '"' => in_double = false,
+                _ => {}
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '#' => return line[..idx].trim(),
+            _ => {}
+        }
+    }
+    line.trim()
+}
+
 /// Reads and summarizes `~/.config/owo/harness.toml` fail-closed.
 /// Always enforces `auto_execute_in_zone_b == false` as an effective invariant.
 #[must_use]
 pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
     let path = config_dir.join("harness.toml");
     let path_str = path.to_string_lossy().into_owned();
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return HarnessTomlSummary {
-            path: path_str,
-            exists: false,
-            valid: true,
-            auto_execute_in_zone_b: false,
-            zone_b_policy_violation: false,
-            default_merge_level: None,
-            pull_only_harness: None,
-            usage_tsv_path: None,
-            error: None,
-        };
-    };
-
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return HarnessTomlSummary {
-            path: path_str,
-            exists: true,
-            valid: false,
-            auto_execute_in_zone_b: false,
-            zone_b_policy_violation: false,
-            default_merge_level: None,
-            pull_only_harness: None,
-            usage_tsv_path: None,
-            error: Some("harness.toml must be a regular non-symlink file".to_string()),
-        };
-    }
-
-    let mode = meta.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return HarnessTomlSummary {
-            path: path_str,
-            exists: true,
-            valid: false,
-            auto_execute_in_zone_b: false,
-            zone_b_policy_violation: false,
-            default_merge_level: None,
-            pull_only_harness: None,
-            usage_tsv_path: None,
-            error: Some(format!(
-                "harness.toml has insecure mode {mode:04o}; expected 0600"
-            )),
-        };
-    }
-
-    if meta.len() > MAX_DOC_BYTES as u64 {
-        return HarnessTomlSummary {
-            path: path_str,
-            exists: true,
-            valid: false,
-            auto_execute_in_zone_b: false,
-            zone_b_policy_violation: false,
-            default_merge_level: None,
-            pull_only_harness: None,
-            usage_tsv_path: None,
-            error: Some(format!("harness.toml exceeds {MAX_DOC_BYTES}-byte cap")),
-        };
-    }
-
-    let raw = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) => {
+    let raw = match read_private_toml(&path, "harness.toml") {
+        Ok(Some(contents)) => contents,
+        Ok(None) => {
+            return HarnessTomlSummary {
+                path: path_str,
+                exists: false,
+                valid: true,
+                auto_execute_in_zone_b: false,
+                zone_b_policy_violation: false,
+                default_merge_level: None,
+                pull_only_harness: None,
+                usage_tsv_path: None,
+                error: None,
+            };
+        }
+        Err(reason) => {
             return HarnessTomlSummary {
                 path: path_str,
                 exists: true,
@@ -409,7 +438,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
                 default_merge_level: None,
                 pull_only_harness: None,
                 usage_tsv_path: None,
-                error: Some(format!("failed to read harness.toml: {e}")),
+                error: Some(reason),
             };
         }
     };
@@ -422,7 +451,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
     let mut usage_tsv_path = None;
 
     for line in raw.lines() {
-        let stripped = line.split('#').next().unwrap_or("").trim();
+        let stripped = strip_toml_comment(line);
         if stripped.is_empty() {
             continue;
         }
@@ -507,18 +536,7 @@ pub fn parse_theme_preset(raw: &str) -> Option<ThemePreset> {
         .and_then(|s| s.strip_suffix('"'))
         .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
         .unwrap_or(trimmed);
-    match unquoted {
-        "owo_brass" => Some(ThemePreset::OwoBrass),
-        "midnight" => Some(ThemePreset::Midnight),
-        "nord" => Some(ThemePreset::Nord),
-        "gruvbox" => Some(ThemePreset::Gruvbox),
-        "catppuccin" => Some(ThemePreset::Catppuccin),
-        "tokyo_night" => Some(ThemePreset::TokyoNight),
-        "monochrome_dark" => Some(ThemePreset::MonochromeDark),
-        "slate_light" => Some(ThemePreset::SlateLight),
-        "monochrome_light" => Some(ThemePreset::MonochromeLight),
-        _ => None,
-    }
+    serde_json::from_value::<ThemePreset>(Value::String(unquoted.to_string())).ok()
 }
 
 fn is_valid_hex_color(raw: &str) -> bool {
@@ -532,60 +550,20 @@ fn is_valid_hex_color(raw: &str) -> bool {
 pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
     let path = config_dir.join("owo.toml");
     let path_str = path.to_string_lossy().into_owned();
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return OwoTomlSummary {
-            path: path_str,
-            exists: false,
-            valid: true,
-            theme_preset: None,
-            follow_system: None,
-            accent_hex: None,
-            error: None,
-        };
-    };
-
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return OwoTomlSummary {
-            path: path_str,
-            exists: true,
-            valid: false,
-            theme_preset: None,
-            follow_system: None,
-            accent_hex: None,
-            error: Some("owo.toml must be a regular non-symlink file".to_string()),
-        };
-    }
-
-    let mode = meta.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return OwoTomlSummary {
-            path: path_str,
-            exists: true,
-            valid: false,
-            theme_preset: None,
-            follow_system: None,
-            accent_hex: None,
-            error: Some(format!(
-                "owo.toml has insecure mode {mode:04o}; expected 0600"
-            )),
-        };
-    }
-
-    if meta.len() > MAX_DOC_BYTES as u64 {
-        return OwoTomlSummary {
-            path: path_str,
-            exists: true,
-            valid: false,
-            theme_preset: None,
-            follow_system: None,
-            accent_hex: None,
-            error: Some(format!("owo.toml exceeds {MAX_DOC_BYTES}-byte cap")),
-        };
-    }
-
-    let raw = match fs::read_to_string(&path) {
-        Ok(s) => s,
-        Err(e) => {
+    let raw = match read_private_toml(&path, "owo.toml") {
+        Ok(Some(contents)) => contents,
+        Ok(None) => {
+            return OwoTomlSummary {
+                path: path_str,
+                exists: false,
+                valid: true,
+                theme_preset: None,
+                follow_system: None,
+                accent_hex: None,
+                error: None,
+            };
+        }
+        Err(reason) => {
             return OwoTomlSummary {
                 path: path_str,
                 exists: true,
@@ -593,7 +571,7 @@ pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
                 theme_preset: None,
                 follow_system: None,
                 accent_hex: None,
-                error: Some(format!("failed to read owo.toml: {e}")),
+                error: Some(reason),
             };
         }
     };
@@ -606,7 +584,7 @@ pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
     let mut invalid_theme: Option<String> = None;
 
     for line in raw.lines() {
-        let stripped = line.split('#').next().unwrap_or("").trim();
+        let stripped = strip_toml_comment(line);
         if stripped.is_empty() {
             continue;
         }
@@ -667,12 +645,7 @@ pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
 /// Resolves the local fallback theme preset from `~/.config/owo/owo.toml` when `owod` is absent.
 #[must_use]
 pub fn resolve_fallback_theme(config_dir: &Path) -> ThemePreset {
-    let summary = inspect_owo_toml(config_dir);
-    if summary.valid {
-        summary.theme_preset.unwrap_or(ThemePreset::OwoBrass)
-    } else {
-        ThemePreset::OwoBrass
-    }
+    inspect_owo_toml(config_dir).effective_theme()
 }
 
 /// Fail-closed MCP policy tier for the `harness` service (`~/.config/owo/mcp-policy.toml`).

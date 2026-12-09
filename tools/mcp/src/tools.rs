@@ -22,7 +22,7 @@ use crate::ipc::{
 };
 use crate::security::{
     MAX_DOC_BYTES, inspect_harness_toml, inspect_owo_toml, is_secret_path,
-    list_non_secret_machine_env_keys, read_safe_doc, resolve_fallback_theme,
+    list_non_secret_machine_env_keys, read_safe_doc,
 };
 use crate::state::{read_usage_summary, resolve_usage_tsv_path};
 
@@ -539,7 +539,7 @@ impl HarnessContext {
     fn tool_info(&self) -> Result<ToolCallResult, String> {
         let harness_toml = inspect_harness_toml(&self.config_dir);
         let owo_toml = inspect_owo_toml(&self.config_dir);
-        let effective_theme = resolve_fallback_theme(&self.config_dir);
+        let effective_theme = owo_toml.effective_theme();
         let machine_env_keys = list_non_secret_machine_env_keys(&self.owo_home);
         let payload = json!({
             "service": SERVICE_NAME,

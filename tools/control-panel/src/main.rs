@@ -113,8 +113,6 @@ fn main() -> ExitCode {
 struct Options {
     given: Vec<&'static str>,
     state: Option<PathBuf>,
-    web: Option<PathBuf>,
-    port: Option<u16>,
     route: Option<String>,
     timeout: Option<u64>,
     positionals: Vec<String>,
@@ -162,15 +160,14 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, Failure> {
                 "--state"
             }
             "--web" => {
-                options.web = Some(PathBuf::from(value("--web")?));
+                let _ = value("--web")?;
                 "--web"
             }
             "--port" => {
                 let text = value("--port")?;
-                options.port = Some(
-                    text.parse()
-                        .map_err(|_| Failure::Usage(format!("--port {text} is not a port")))?,
-                );
+                let _: u16 = text
+                    .parse()
+                    .map_err(|_| Failure::Usage(format!("--port {text} is not a port")))?;
                 "--port"
             }
             "--route" => {
@@ -679,23 +676,6 @@ fn try_open_in_mux(bin: &Path, socket: &Path, timeout: Duration) -> bool {
         .arg(socket)
         .args(["ui", "open", "--surface", "harness"]);
     run_opener_with_timeout(&mut command, "open mux", timeout)
-}
-
-#[cfg(test)]
-fn open_ui_with(
-    target: OpenTarget,
-    url: &str,
-    timeout: Duration,
-    open_browser: impl FnOnce(&str),
-) {
-    let opened = match target {
-        OpenTarget::OwoUi { bin, socket } => try_open_in_owo_ui(&bin, &socket, timeout),
-        OpenTarget::Mux { bin, socket } => try_open_in_mux(&bin, &socket, timeout),
-        OpenTarget::Browser => false,
-    };
-    if !opened {
-        open_browser(url);
-    }
 }
 
 /// Queries macOS `_CS_DARWIN_USER_TEMP_DIR` via `/usr/bin/getconf` only when needed for `SUN_LEN > 103`.
@@ -1346,7 +1326,7 @@ mod tests {
     }
 
     #[test]
-    fn open_ui_with_invokes_owo_ui_and_falls_back_on_failure() -> Result<(), String> {
+    fn try_open_in_owo_ui_invokes_cli_and_reports_failure() -> Result<(), String> {
         let base = TestDir::new("owo-ui-open")?;
         let argv_file = base.0.join("argv.txt");
         let sock_env_file = base.0.join("sock_env.txt");
@@ -1361,17 +1341,7 @@ mod tests {
         )?;
 
         let sock_path = base.0.join("owod.sock");
-        let mut browser_url = None;
-        open_ui_with(
-            OpenTarget::OwoUi {
-                bin: ok_bin,
-                socket: sock_path.clone(),
-            },
-            "http://127.0.0.1:1234/?t=abc#panel",
-            MUX_OPEN_TIMEOUT,
-            |url| browser_url = Some(url.to_string()),
-        );
-        assert_eq!(browser_url, None);
+        assert!(try_open_in_owo_ui(&ok_bin, &sock_path, MUX_OPEN_TIMEOUT));
         let recorded = fs::read_to_string(&argv_file).map_err(|error| error.to_string())?;
         assert_eq!(
             recorded.lines().collect::<Vec<_>>(),
@@ -1383,25 +1353,12 @@ mod tests {
 
         let fail_bin = base.0.join("owo-fail");
         write_exec(&fail_bin, "#!/bin/sh\nexit 1\n")?;
-        let mut fallback_url = None;
-        open_ui_with(
-            OpenTarget::OwoUi {
-                bin: fail_bin,
-                socket: sock_path,
-            },
-            "http://127.0.0.1:1234/?t=abc#panel",
-            MUX_OPEN_TIMEOUT,
-            |url| fallback_url = Some(url.to_string()),
-        );
-        assert_eq!(
-            fallback_url.as_deref(),
-            Some("http://127.0.0.1:1234/?t=abc#panel")
-        );
+        assert!(!try_open_in_owo_ui(&fail_bin, &sock_path, MUX_OPEN_TIMEOUT));
         Ok(())
     }
 
     #[test]
-    fn open_ui_with_invokes_mux_ctl_and_falls_back_on_failure() -> Result<(), String> {
+    fn try_open_in_mux_invokes_mux_ctl_and_reports_failure() -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
 
         let base = TestDir::new("mux-open")?;
@@ -1419,17 +1376,7 @@ mod tests {
             .map_err(|error| error.to_string())?;
 
         let sock_path = base.0.join("control.sock");
-        let mut browser_url = None;
-        open_ui_with(
-            OpenTarget::Mux {
-                bin: ok_bin,
-                socket: sock_path.clone(),
-            },
-            "http://127.0.0.1:1234/?t=abc#panel",
-            MUX_OPEN_TIMEOUT,
-            |url| browser_url = Some(url.to_string()),
-        );
-        assert_eq!(browser_url, None);
+        assert!(try_open_in_mux(&ok_bin, &sock_path, MUX_OPEN_TIMEOUT));
         let recorded = fs::read_to_string(&argv_file).map_err(|error| error.to_string())?;
         assert_eq!(
             recorded.lines().collect::<Vec<_>>(),
@@ -1444,38 +1391,11 @@ mod tests {
             ]
         );
 
-        // Failing owo-mux falls back to the browser with the URL.
         let fail_bin = base.0.join("mux-fail");
         fs::write(&fail_bin, "#!/bin/sh\nexit 1\n").map_err(|error| error.to_string())?;
         fs::set_permissions(&fail_bin, fs::Permissions::from_mode(0o700))
             .map_err(|error| error.to_string())?;
-        let mut fallback_url = None;
-        open_ui_with(
-            OpenTarget::Mux {
-                bin: fail_bin,
-                socket: sock_path,
-            },
-            "http://127.0.0.1:1234/?t=abc#panel",
-            MUX_OPEN_TIMEOUT,
-            |url| fallback_url = Some(url.to_string()),
-        );
-        assert_eq!(
-            fallback_url.as_deref(),
-            Some("http://127.0.0.1:1234/?t=abc#panel")
-        );
-
-        // Browser target calls browser directly.
-        let mut direct_url = None;
-        open_ui_with(
-            OpenTarget::Browser,
-            "http://127.0.0.1:1234/?t=abc#doctor",
-            MUX_OPEN_TIMEOUT,
-            |url| direct_url = Some(url.to_string()),
-        );
-        assert_eq!(
-            direct_url.as_deref(),
-            Some("http://127.0.0.1:1234/?t=abc#doctor")
-        );
+        assert!(!try_open_in_mux(&fail_bin, &sock_path, MUX_OPEN_TIMEOUT));
         Ok(())
     }
 }

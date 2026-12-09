@@ -1571,6 +1571,8 @@ fn config_harness_changed_and_theme_set_override_local_fallback_fail_closed()
     );
     assert!(state.owo_config().valid);
     assert_eq!(state.owo_config().theme_preset, Some(ThemePreset::TokyoNight));
+    assert_eq!(state.owo_config().follow_system, Some(false));
+    assert_eq!(state.owo_config().accent_hex.as_deref(), Some("#C8A86B"));
 
     let peer = mock_peer(CallerOrigin::AgentMcp);
 
