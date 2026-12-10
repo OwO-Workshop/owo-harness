@@ -307,22 +307,22 @@ fn rule_036_refuses_secret_paths_symlinks_traversal_and_oversized_files() -> Res
         vec!["BRANCH_HANDLE".to_string(), "PROJECT_ROOT".to_string()]
     );
 
-    // harness.toml fail-closed checks
+    // harness.toml auto_execute_in_zone_b accepts true/false/omitted; rejects non-boolean & 0644
     let toml_path = config_dir.join("harness.toml");
     fs::write(
         &toml_path,
         "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = true\n",
     )?;
     let summary = inspect_harness_toml(&config_dir);
-    assert!(!summary.valid);
-    assert!(summary.zone_b_policy_violation);
-    assert!(!summary.auto_execute_in_zone_b);
+    assert!(summary.valid);
+    assert!(!summary.zone_b_policy_violation);
+    assert!(summary.auto_execute_in_zone_b);
 
     fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o644))?;
     let insecure = inspect_harness_toml(&config_dir);
     assert!(!insecure.valid);
 
-    // Top-level dotted key with non-false value also fails closed.
+    // Top-level dotted key with non-boolean value still fails closed.
     fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o600))?;
     fs::write(
         &toml_path,
@@ -330,7 +330,7 @@ fn rule_036_refuses_secret_paths_symlinks_traversal_and_oversized_files() -> Res
     )?;
     let dotted = inspect_harness_toml(&config_dir);
     assert!(!dotted.valid);
-    assert!(dotted.zone_b_policy_violation);
+    assert!(!dotted.auto_execute_in_zone_b);
     Ok(())
 }
 
@@ -368,15 +368,23 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
     );
     assert_eq!(fs::read_to_string(&toml_path)?, before);
 
-    // Attempting to flip workspace.auto_execute_in_zone_b to true is hard-rejected.
-    let zone_b_err = ctx.execute_tool(
+    // Proposing workspace.auto_execute_in_zone_b = true is accepted (boolean); non-boolean is rejected.
+    let zone_b_ok = ctx.execute_tool(
         "owo_harness_propose_config_edit",
         &json!({
             "key": "workspace.auto_execute_in_zone_b",
             "value": true
         }),
+    )?;
+    assert!(!zone_b_ok.is_error);
+    let zone_b_bad = ctx.execute_tool(
+        "owo_harness_propose_config_edit",
+        &json!({
+            "key": "workspace.auto_execute_in_zone_b",
+            "value": "yes"
+        }),
     );
-    assert!(zone_b_err.is_err());
+    assert!(zone_b_bad.is_err());
 
     // Requesting an allowlisted Zone A script action stages a Micro-Approval Card and never executes.
     let act_res = ctx.execute_tool(

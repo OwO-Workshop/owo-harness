@@ -1,6 +1,7 @@
 //! Fail-closed path validation, `$OWO_HOME` resolution, `RULE-036` secret-path refusal,
 //! and non-secret `harness.toml` / `machine.env` inspection.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::io;
@@ -401,8 +402,8 @@ fn strip_toml_comment(line: &str) -> &str {
     line.trim()
 }
 
-/// Reads and summarizes `~/.config/owo/harness.toml` fail-closed.
-/// Always enforces `auto_execute_in_zone_b == false` as an effective invariant.
+/// Reads and summarizes `~/.config/owo/harness.toml` fail-closed on tampered/malformed files.
+/// Parses `workspace.auto_execute_in_zone_b` as an optional boolean (default `true`, accepting legacy `false`).
 #[must_use]
 pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
     let path = config_dir.join("harness.toml");
@@ -414,7 +415,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
                 path: path_str,
                 exists: false,
                 valid: true,
-                auto_execute_in_zone_b: false,
+                auto_execute_in_zone_b: true,
                 zone_b_policy_violation: false,
                 default_merge_level: None,
                 pull_only_harness: None,
@@ -439,7 +440,8 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
 
     let mut section = String::new();
     let mut schema_ok = false;
-    let mut zone_b_violation = false;
+    let mut auto_execute_in_zone_b: Option<bool> = None;
+    let mut invalid_auto_execute = false;
     let mut default_merge_level = None;
     let mut pull_only_harness = None;
     let mut usage_tsv_path = None;
@@ -460,10 +462,14 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
         let val = v.trim();
         match (section.as_str(), key) {
             ("", "schema_version") if val == "1" => schema_ok = true,
-            ("workspace", "auto_execute_in_zone_b") | ("", "workspace.auto_execute_in_zone_b")
-                if val != "false" =>
-            {
-                zone_b_violation = true;
+            ("workspace", "auto_execute_in_zone_b") | ("", "workspace.auto_execute_in_zone_b") => {
+                if val == "true" {
+                    auto_execute_in_zone_b = Some(true);
+                } else if val == "false" {
+                    auto_execute_in_zone_b = Some(false);
+                } else {
+                    invalid_auto_execute = true;
+                }
             }
             ("workspace", "default_merge_level") => {
                 let unquoted = val.trim_matches('"').to_string();
@@ -496,14 +502,11 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
         }
     }
 
-    let valid = schema_ok && !zone_b_violation;
+    let valid = schema_ok && !invalid_auto_execute;
     let error = if !schema_ok {
         Some("harness.toml missing required schema_version = 1".to_string())
-    } else if zone_b_violation {
-        Some(
-            "harness.toml violates Pillar 5 invariant: workspace.auto_execute_in_zone_b must be false"
-                .to_string(),
-        )
+    } else if invalid_auto_execute {
+        Some("harness.toml has invalid workspace.auto_execute_in_zone_b (expected boolean)".to_string())
     } else {
         None
     };
@@ -512,8 +515,12 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
         path: path_str,
         exists: true,
         valid,
-        auto_execute_in_zone_b: false,
-        zone_b_policy_violation: zone_b_violation,
+        auto_execute_in_zone_b: if valid {
+            auto_execute_in_zone_b.unwrap_or(true)
+        } else {
+            false
+        },
+        zone_b_policy_violation: false,
         default_merge_level,
         pull_only_harness,
         usage_tsv_path: if valid { usage_tsv_path } else { None },
@@ -642,17 +649,20 @@ pub fn resolve_fallback_theme(config_dir: &Path) -> ThemePreset {
     inspect_owo_toml(config_dir).effective_theme()
 }
 
-/// Fail-closed MCP policy tier for the `harness` service (`~/.config/owo/mcp-policy.toml`).
+/// MCP policy tier for the `harness` service (`~/.config/owo/mcp-policy.toml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpPolicyTier {
     Off,
+    Deny,
     ReadOnly,
     PromptUser,
     Allow,
 }
 
 impl McpPolicyTier {
-    fn parse(raw: &str) -> Option<Self> {
+    /// Parses a canonical `mcp-policy.toml` capability tier string.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
         let unquoted = trimmed
             .strip_prefix('"')
@@ -661,44 +671,229 @@ impl McpPolicyTier {
             .unwrap_or(trimmed);
         match unquoted {
             "off" => Some(Self::Off),
+            "deny" => Some(Self::Deny),
             "read-only" | "read_only" => Some(Self::ReadOnly),
             "prompt-user" | "prompt_user" => Some(Self::PromptUser),
             "allow" => Some(Self::Allow),
             _ => None,
         }
     }
+
+    #[must_use]
+    const fn strictness(self) -> u8 {
+        match self {
+            Self::Off => 4,
+            Self::Deny => 3,
+            Self::ReadOnly => 2,
+            Self::PromptUser => 1,
+            Self::Allow => 0,
+        }
+    }
+
+    #[must_use]
+    const fn stricter(self, other: Self) -> Self {
+        if self.strictness() >= other.strictness() {
+            self
+        } else {
+            other
+        }
+    }
 }
 
-/// Evaluates `~/.config/owo/mcp-policy.toml` fail-closed for the `harness` service.
+/// Parsed `~/.config/owo/mcp-policy.toml` policy for the `harness` service.
 ///
-/// Missing, symlinked, group/world-accessible (`mode & 0o077 != 0`), oversized, or malformed
-/// policy files immediately fail closed to [`McpPolicyTier::Off`].
+/// Follows the Start-Free Default (`Allow`) when `mcp-policy.toml` is absent or does not
+/// restrict `harness`, while failing closed (`Off`) on tampered, symlinked, insecure-mode,
+/// oversized, or malformed policy files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessMcpPolicy {
+    pub service_tier: McpPolicyTier,
+    pub allow_execution: bool,
+    pub action_rules: BTreeMap<String, McpPolicyTier>,
+    pub tool_denylist: Vec<String>,
+    pub tool_prompt_list: Vec<String>,
+}
+
+impl HarnessMcpPolicy {
+    /// Default-open policy returned when `mcp-policy.toml` is absent (`ErrorKind::NotFound`).
+    #[must_use]
+    pub fn default_open() -> Self {
+        Self {
+            service_tier: McpPolicyTier::Allow,
+            allow_execution: true,
+            action_rules: BTreeMap::new(),
+            tool_denylist: Vec::new(),
+            tool_prompt_list: Vec::new(),
+        }
+    }
+
+    /// Fail-closed policy returned when an existing `mcp-policy.toml` is tampered or malformed.
+    #[must_use]
+    pub fn fail_closed() -> Self {
+        Self {
+            service_tier: McpPolicyTier::Off,
+            allow_execution: false,
+            action_rules: BTreeMap::new(),
+            tool_denylist: Vec::new(),
+            tool_prompt_list: Vec::new(),
+        }
+    }
+
+    /// Resolves the effective tier for `action` (bare, `harness.<action>`, or `owo_harness_<action>`).
+    #[must_use]
+    pub fn effective_tier(&self, action: &str, is_mutating: bool) -> McpPolicyTier {
+        if matches!(self.service_tier, McpPolicyTier::Off | McpPolicyTier::Deny) {
+            return self.service_tier;
+        }
+        let bare = normalize_harness_action(action);
+        if list_matches_action(&self.tool_denylist, bare) {
+            return McpPolicyTier::Deny;
+        }
+
+        let mut explicit = self.action_rules.get(bare).copied();
+        if list_matches_action(&self.tool_prompt_list, bare) {
+            explicit = Some(match explicit {
+                Some(prev) => prev.stricter(McpPolicyTier::PromptUser),
+                None => McpPolicyTier::PromptUser,
+            });
+        }
+
+        let base = explicit.unwrap_or(self.service_tier);
+        if is_mutating && !self.allow_execution && base == McpPolicyTier::Allow {
+            McpPolicyTier::PromptUser
+        } else {
+            base
+        }
+    }
+}
+
+fn normalize_harness_action(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix("owo_harness_")
+        .or_else(|| trimmed.strip_prefix("harness."))
+        .unwrap_or(trimmed)
+}
+
+fn list_matches_action(list: &[String], bare_action: &str) -> bool {
+    list.iter()
+        .any(|entry| normalize_harness_action(entry) == bare_action)
+}
+
+fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
+    let trimmed = raw.trim();
+    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?.trim();
+    if inner.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out = Vec::new();
+    for item in inner.split(',') {
+        let tok = item.trim();
+        if tok.is_empty() {
+            continue;
+        }
+        let unquoted = tok
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| tok.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))?;
+        if unquoted.is_empty() {
+            return None;
+        }
+        out.push(unquoted.to_string());
+    }
+    Some(out)
+}
+
+fn bracket_balance(line: &str) -> i32 {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    let mut balance = 0i32;
+    for ch in line.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            match ch {
+                '\\' => escaped = true,
+                '"' => in_double = false,
+                _ => {}
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '[' => balance += 1,
+            ']' => balance -= 1,
+            _ => {}
+        }
+    }
+    balance
+}
+
+fn insert_stricter_rule(
+    rules: &mut BTreeMap<String, McpPolicyTier>,
+    action: &str,
+    tier: McpPolicyTier,
+) {
+    let key = action.to_string();
+    rules
+        .entry(key)
+        .and_modify(|existing| *existing = existing.stricter(tier))
+        .or_insert(tier);
+}
+
+/// Evaluates `~/.config/owo/mcp-policy.toml` for the `harness` service.
+///
+/// - Missing `mcp-policy.toml` (`ErrorKind::NotFound`) returns [`HarnessMcpPolicy::default_open`]
+///   (`Allow`, `allow_execution = true`).
+/// - Existing symlinked, non-regular, group/world-accessible (`mode & 0o077 != 0`), oversized,
+///   or malformed policy files immediately fail closed to [`HarnessMcpPolicy::fail_closed`] (`Off`).
 #[must_use]
-pub fn load_harness_mcp_policy(config_dir: &Path) -> McpPolicyTier {
+pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
     let path = config_dir.join("mcp-policy.toml");
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return McpPolicyTier::Off;
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return HarnessMcpPolicy::default_open(),
+        Err(_) => return HarnessMcpPolicy::fail_closed(),
     };
     if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_DOC_BYTES as u64 {
-        return McpPolicyTier::Off;
+        return HarnessMcpPolicy::fail_closed();
     }
     let mode = meta.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
-        return McpPolicyTier::Off;
+        return HarnessMcpPolicy::fail_closed();
     }
     let Ok(raw) = fs::read_to_string(&path) else {
-        return McpPolicyTier::Off;
+        return HarnessMcpPolicy::fail_closed();
     };
 
     let mut section = String::new();
     let mut schema_ok = false;
     let mut default_tier: Option<McpPolicyTier> = None;
     let mut harness_tier: Option<McpPolicyTier> = None;
+    let mut allow_execution = true;
+    let mut action_rules = BTreeMap::new();
+    let mut tool_denylist = Vec::new();
+    let mut tool_prompt_list = Vec::new();
     let mut parse_error = false;
 
-    for line in raw.lines() {
-        let stripped = line.split('#').next().unwrap_or("").trim();
+    let mut lines = raw.lines();
+    while let Some(line) = lines.next() {
+        let stripped = strip_toml_comment(line);
         if stripped.is_empty() {
+            continue;
+        }
+        if stripped.starts_with("[[") && stripped.ends_with("]]") {
+            section.clear();
             continue;
         }
         if let Some(header) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
@@ -710,14 +905,42 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> McpPolicyTier {
             break;
         };
         let key = k.trim();
-        let val = v.trim();
+        let mut val = v.trim().to_string();
+        if val.starts_with('[') {
+            let mut depth = bracket_balance(&val);
+            while depth > 0 {
+                let Some(next_line) = lines.next() else {
+                    parse_error = true;
+                    break;
+                };
+                let next_stripped = strip_toml_comment(next_line);
+                if !next_stripped.is_empty() {
+                    val.push(' ');
+                    val.push_str(next_stripped);
+                    depth += bracket_balance(next_stripped);
+                }
+            }
+            if parse_error || depth != 0 {
+                parse_error = true;
+                break;
+            }
+        }
+        let val = val.as_str();
+
         match (section.as_str(), key) {
-            ("", "schema_version") if val == "1" => schema_ok = true,
+            ("", "schema_version") => {
+                if val == "1" {
+                    schema_ok = true;
+                } else {
+                    parse_error = true;
+                    break;
+                }
+            }
             ("", "fail_closed_on_invalid") if val != "true" => {
                 parse_error = true;
                 break;
             }
-            ("", "immutable_via_mcp") if val != "true" => {
+            ("", "immutable_via_mcp") if !matches!(val, "true" | "false") => {
                 parse_error = true;
                 break;
             }
@@ -728,10 +951,28 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> McpPolicyTier {
                     break;
                 }
             },
-            ("services.harness", "allow_execution") if val != "false" => {
-                parse_error = true;
-                break;
-            }
+            ("services.harness", "allow_execution") => match val {
+                "true" => allow_execution = true,
+                "false" => allow_execution = false,
+                _ => {
+                    parse_error = true;
+                    break;
+                }
+            },
+            ("services.harness", "tool_denylist") => match parse_toml_string_array(val) {
+                Some(items) => tool_denylist = items,
+                None => {
+                    parse_error = true;
+                    break;
+                }
+            },
+            ("services.harness", "tool_prompt_list") => match parse_toml_string_array(val) {
+                Some(items) => tool_prompt_list = items,
+                None => {
+                    parse_error = true;
+                    break;
+                }
+            },
             ("services", "harness") | ("services.harness", "mode" | "tier" | "action") => {
                 match McpPolicyTier::parse(val) {
                     Some(tier) => harness_tier = Some(tier),
@@ -741,14 +982,45 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> McpPolicyTier {
                     }
                 }
             }
+            ("services.harness.rules" | "services.harness.actions", rule_action) => {
+                match McpPolicyTier::parse(val) {
+                    Some(tier) => insert_stricter_rule(
+                        &mut action_rules,
+                        normalize_harness_action(rule_action),
+                        tier,
+                    ),
+                    None => {
+                        parse_error = true;
+                        break;
+                    }
+                }
+            }
+            ("actions", wire_tool) => match McpPolicyTier::parse(val) {
+                Some(tier) => {
+                    if let Some(bare) = wire_tool.strip_prefix("owo_harness_") {
+                        insert_stricter_rule(&mut action_rules, bare, tier);
+                    }
+                }
+                None => {
+                    parse_error = true;
+                    break;
+                }
+            },
             _ => {}
         }
     }
 
     if !schema_ok || parse_error {
-        return McpPolicyTier::Off;
+        return HarnessMcpPolicy::fail_closed();
     }
-    harness_tier.or(default_tier).unwrap_or(McpPolicyTier::Off)
+    let service_tier = harness_tier.or(default_tier).unwrap_or(McpPolicyTier::Allow);
+    HarnessMcpPolicy {
+        service_tier,
+        allow_execution,
+        action_rules,
+        tool_denylist,
+        tool_prompt_list,
+    }
 }
 
 /// Scans a JSON value recursively for `RULE-036` secret paths, private key headers,
