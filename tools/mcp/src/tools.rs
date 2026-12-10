@@ -16,9 +16,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 
 use crate::ipc::{
-    HealthResult, HealthStatus, PeerCredentials, PingResult, SERVICE_RPC_VERSION,
-    ServiceDescribeResult, ServiceHandler, ServiceToolDef, ToolCallParams, ToolCallResult,
-    ToolContent,
+    HealthResult, HealthStatus, PeerCredentials, PingResult, SERVICE_RPC_SEMVER,
+    SERVICE_RPC_VERSION, ServiceDescribeResult, ServiceHandler, ServiceToolDef, ToolCallParams,
+    ToolCallResult, ToolContent,
 };
 use crate::security::{
     MAX_DOC_BYTES, inspect_harness_toml, inspect_owo_toml, is_secret_path,
@@ -544,6 +544,7 @@ impl HarnessContext {
         let payload = json!({
             "service": SERVICE_NAME,
             "version": env!("CARGO_PKG_VERSION"),
+            "protocol_semver": SERVICE_RPC_SEMVER,
             "owo_home": self.owo_home,
             "exists": self.owo_home.is_dir(),
             "directories": {
@@ -964,6 +965,7 @@ impl ServiceHandler for HarnessContext {
             service: SERVICE_NAME.to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             protocol_version: SERVICE_RPC_VERSION,
+            protocol_semver: Some(SERVICE_RPC_SEMVER.to_string()),
             tools: Self::tool_definitions(),
         })
     }

@@ -17,6 +17,9 @@ pub use owo_ctl::{CtlUnixListener, VerifiedPeer};
 /// OwO Service RPC protocol version (matches `owo-ipc::SERVICE_RPC_VERSION`).
 pub const SERVICE_RPC_VERSION: u32 = 1;
 
+/// OwO Service RPC SemVer 2.0.0 protocol version string.
+pub const SERVICE_RPC_SEMVER: &str = owo_ctl::PROTOCOL_VERSION_STR;
+
 /// Strict maximum NDJSON frame size (1 MiB, matches `owo-ipc::MAX_FRAME_BYTES`).
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
@@ -132,6 +135,8 @@ pub struct ServiceDescribeResult {
     pub service: String,
     pub version: String,
     pub protocol_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_semver: Option<String>,
     pub tools: Vec<ServiceToolDef>,
 }
 
