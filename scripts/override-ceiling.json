@@ -9,7 +9,7 @@
     "scripts/secret-guard.sh",
     "scripts/git-guard.sh"
   ],
-  "max_inline_python_guard_loc": 2060,
+  "max_inline_python_guard_loc": 0,
   "hand_rolled_toml_parser_allowlist": [
     "tools/artifact/artifact.sh",
     "tools/mcp/src/security.rs",
