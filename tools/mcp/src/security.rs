@@ -10,6 +10,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use owo_ctl::logging::{
+    DEFAULT_MAX_FILE_MB, DEFAULT_MAX_ROTATED_FILES, LogLevel, MAX_MAX_FILE_MB,
+    MAX_MAX_ROTATED_FILES, MIN_MAX_FILE_MB, MIN_MAX_ROTATED_FILES,
+};
 use owo_ctl::{ThemePreset, is_valid_approval_id, verify_socket_dir};
 use serde::Serialize;
 use serde_json::Value;
@@ -87,6 +91,10 @@ pub struct OwoTomlSummary {
     pub theme_preset: Option<ThemePreset>,
     pub follow_system: Option<bool>,
     pub accent_hex: Option<String>,
+    pub logging_level: Option<LogLevel>,
+    pub logging_harness_level: Option<LogLevel>,
+    pub logging_max_file_mb: Option<u64>,
+    pub logging_max_rotated_files: Option<usize>,
     pub error: Option<String>,
 }
 
@@ -344,6 +352,46 @@ impl OwoTomlSummary {
             preset
         } else {
             ThemePreset::OwoBrass
+        }
+    }
+
+    /// Returns the validated effective `[logging]` level for `harness`
+    /// (`logging.services.harness` > `logging.level` > `info`).
+    #[must_use]
+    pub const fn effective_logging_level(&self) -> LogLevel {
+        if !self.valid {
+            return LogLevel::Info;
+        }
+        if let Some(level) = self.logging_harness_level {
+            level
+        } else if let Some(level) = self.logging_level {
+            level
+        } else {
+            LogLevel::Info
+        }
+    }
+
+    /// Returns the validated `[logging].max_file_mb` (clamped `1..=256`, default `10`).
+    #[must_use]
+    pub const fn effective_max_file_mb(&self) -> u64 {
+        if self.valid
+            && let Some(mb) = self.logging_max_file_mb
+        {
+            mb
+        } else {
+            DEFAULT_MAX_FILE_MB
+        }
+    }
+
+    /// Returns the validated `[logging].max_rotated_files` (clamped `1..=32`, default `5`).
+    #[must_use]
+    pub const fn effective_max_rotated_files(&self) -> usize {
+        if self.valid
+            && let Some(count) = self.logging_max_rotated_files
+        {
+            count
+        } else {
+            DEFAULT_MAX_ROTATED_FILES
         }
     }
 }
@@ -775,6 +823,10 @@ pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
                 theme_preset: None,
                 follow_system: None,
                 accent_hex: None,
+                logging_level: None,
+                logging_harness_level: None,
+                logging_max_file_mb: None,
+                logging_max_rotated_files: None,
                 error: None,
             };
         }
@@ -786,6 +838,10 @@ pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
                 theme_preset: None,
                 follow_system: None,
                 accent_hex: None,
+                logging_level: None,
+                logging_harness_level: None,
+                logging_max_file_mb: None,
+                logging_max_rotated_files: None,
                 error: Some(reason),
             };
         }
@@ -796,6 +852,10 @@ pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
     let mut theme_preset = None;
     let mut follow_system = None;
     let mut accent_hex = None;
+    let mut logging_level = None;
+    let mut logging_harness_level = None;
+    let mut logging_max_file_mb = None;
+    let mut logging_max_rotated_files = None;
     let mut invalid_theme: Option<String> = None;
 
     for line in raw.lines() {
@@ -835,6 +895,37 @@ pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
                     accent_hex = Some(unquoted.to_string());
                 }
             }
+            ("logging", "level") => {
+                let unquoted = val
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                    .unwrap_or(val);
+                if let Ok(level) = unquoted.parse::<LogLevel>() {
+                    logging_level = Some(level);
+                }
+            }
+            ("logging", "max_file_mb") => {
+                if let Ok(mb) = val.parse::<u64>() {
+                    logging_max_file_mb = Some(mb.clamp(MIN_MAX_FILE_MB, MAX_MAX_FILE_MB));
+                }
+            }
+            ("logging", "max_rotated_files") => {
+                if let Ok(count) = val.parse::<usize>() {
+                    logging_max_rotated_files =
+                        Some(count.clamp(MIN_MAX_ROTATED_FILES, MAX_MAX_ROTATED_FILES));
+                }
+            }
+            ("logging.services", "harness") => {
+                let unquoted = val
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                    .unwrap_or(val);
+                if let Ok(level) = unquoted.parse::<LogLevel>() {
+                    logging_harness_level = Some(level);
+                }
+            }
             _ => {}
         }
     }
@@ -853,6 +944,14 @@ pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
         theme_preset: if valid { theme_preset } else { None },
         follow_system: if valid { follow_system } else { None },
         accent_hex: if valid { accent_hex } else { None },
+        logging_level: if valid { logging_level } else { None },
+        logging_harness_level: if valid { logging_harness_level } else { None },
+        logging_max_file_mb: if valid { logging_max_file_mb } else { None },
+        logging_max_rotated_files: if valid {
+            logging_max_rotated_files
+        } else {
+            None
+        },
         error,
     }
 }

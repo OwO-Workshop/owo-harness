@@ -460,7 +460,10 @@ window.cpViews.stepper = (root, bridge, flow) => {
 
   // A render that throws on a malformed event is logged, and the last good screen stays up.
   const render = () => {
-    try { draw(); } catch (err) { console.error('the stepper could not render the latest event', err); }
+    try { draw(); } catch (err) {
+      if (window.owoLog) window.owoLog.error('stepper.render_failed', { error: String(err && err.message || err) });
+      else console.error('the stepper could not render the latest event', err);
+    }
   };
 
   // ---------- actions ----------
@@ -559,7 +562,11 @@ window.cpViews.stepper = (root, bridge, flow) => {
     if (act === 'copy') {
       const item = s.leftForYou[Number(el.dataset.i)];
       if (!item) return render();
-      try { navigator.clipboard.writeText(item.command).catch((err) => console.warn('copy failed', err)); } catch (err) { console.warn('copy failed', err); }
+      const logCopyErr = (err) => {
+        if (window.owoLog) window.owoLog.warn('stepper.copy_failed', { error: String(err && err.message || err) });
+        else console.warn('copy failed', err);
+      };
+      try { navigator.clipboard.writeText(item.command).catch(logCopyErr); } catch (err) { logCopyErr(err); }
       ui.copied = Number(el.dataset.i);
       setTimeout(() => { ui.copied = null; render(); }, 1200);
     }

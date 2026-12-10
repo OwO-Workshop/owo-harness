@@ -9,12 +9,15 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
 
+use owo_ctl::logging::LogLevel;
 use owo_harness_mcp::ctl::{HubClientConfig, HubClientStatus, run_hub_client_loop};
 use owo_harness_mcp::ipc::{bind_secure_unix_socket, serve_verified_rpc_connection};
+use owo_harness_mcp::logging::{emit_log, init_global_logger};
 use owo_harness_mcp::security::{
     default_approvals_dir, default_socket_path, resolve_config_dir, resolve_owo_home,
 };
 use owo_harness_mcp::tools::HarnessContext;
+use serde_json::{Map, Value};
 
 enum Mode {
     ServeSocket(Option<PathBuf>),
@@ -101,6 +104,7 @@ fn main() {
         std::process::exit(1);
     };
 
+    let _ = init_global_logger(&config_dir);
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
 
     let Some(socket_path) = explicit_path.or_else(default_socket_path) else {
@@ -110,10 +114,21 @@ fn main() {
     let listener = match bind_secure_unix_socket(&socket_path) {
         Ok(l) => l,
         Err(e) => {
+            let mut fields = Map::new();
+            fields.insert("error".into(), Value::String(e.to_string()));
+            emit_log(None, LogLevel::Error, "harness::mcp", "socket.bind_failed", fields);
             eprintln!("owo-harness-mcp: {e}");
             std::process::exit(1);
         }
     };
+    {
+        let mut fields = Map::new();
+        fields.insert(
+            "version".into(),
+            Value::String(env!("CARGO_PKG_VERSION").into()),
+        );
+        emit_log(None, LogLevel::Info, "harness::mcp", "daemon.started", fields);
+    }
 
     if env::var_os("OWO_DISABLE_HUB").as_deref() != Some(std::ffi::OsStr::new("1")) {
         let hub_ctx = Arc::clone(&ctx);
@@ -128,6 +143,13 @@ fn main() {
                 let status =
                     run_hub_client_loop(hub_ctx, hub_cfg, Arc::new(AtomicBool::new(false)));
                 if status == HubClientStatus::SecurityHalted {
+                    emit_log(
+                        None,
+                        LogLevel::Error,
+                        "harness::ctl",
+                        "hub.security_halted",
+                        Map::new(),
+                    );
                     eprintln!(
                         "owo-harness-mcp: owod.sock client halted on security violation (fail-closed)"
                     );
@@ -148,6 +170,15 @@ fn main() {
                         if let Err(err) =
                             serve_verified_rpc_connection(stream, peer, handler.as_ref())
                         {
+                            let mut fields = Map::new();
+                            fields.insert("error".into(), Value::String(err.to_string()));
+                            emit_log(
+                                None,
+                                LogLevel::Warn,
+                                "harness::mcp",
+                                "rpc.connection_error",
+                                fields,
+                            );
                             eprintln!("owo-harness-mcp: rpc connection error: {err}");
                         }
                     })
@@ -156,6 +187,9 @@ fn main() {
                 }
             }
             Err(e) => {
+                let mut fields = Map::new();
+                fields.insert("error".into(), Value::String(e.to_string()));
+                emit_log(None, LogLevel::Warn, "harness::mcp", "rpc.accept_error", fields);
                 eprintln!("owo-harness-mcp: accept error: {e}");
             }
         }

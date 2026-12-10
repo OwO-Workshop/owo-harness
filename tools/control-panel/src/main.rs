@@ -3,6 +3,7 @@
 //! 2 for a bad argument, 3 for a timeout, 1 for anything else.
 
 mod guard;
+mod logging;
 mod store;
 
 use std::env;
@@ -94,9 +95,21 @@ fn io_failure(context: &str) -> impl FnOnce(io::Error) -> Failure + '_ {
 }
 
 fn main() -> ExitCode {
+    logging::init_global_logger();
     match run(env::args_os().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
+            let mut fields = serde_json::Map::new();
+            fields.insert(
+                "exit_code".into(),
+                serde_json::Value::from(failure.exit_code()),
+            );
+            logging::emit_cp_log(
+                None,
+                owo_ctl::logging::LogLevel::Warn,
+                "cli.failed",
+                fields,
+            );
             if print_line(&failure.to_json()).is_err() {
                 eprintln!("{}", failure.to_json());
             }
@@ -129,6 +142,16 @@ fn run(raw_arguments: Vec<OsString>) -> Result<(), Failure> {
         return Err(Failure::Usage(USAGE.to_string()));
     };
     let rest = rest.to_vec();
+    {
+        let mut fields = serde_json::Map::new();
+        fields.insert("command".into(), serde_json::Value::String(command.clone()));
+        logging::emit_cp_log(
+            None,
+            owo_ctl::logging::LogLevel::Debug,
+            "cli.command",
+            fields,
+        );
+    }
     match command.as_str() {
         "serve" => serve(&options, &rest),
         "say" => say(&options, &rest),
@@ -690,6 +713,7 @@ fn wait_for<T>(
     let deadline =
         timeout_seconds.map(|seconds| (seconds, Instant::now() + Duration::from_secs(seconds)));
     loop {
+        logging::check_live_reload();
         if let Some(value) = check()? {
             return Ok(value);
         }

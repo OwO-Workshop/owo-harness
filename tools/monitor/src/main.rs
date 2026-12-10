@@ -9,6 +9,7 @@ mod macos;
 mod sessions;
 
 mod config;
+mod logging;
 mod snapshot;
 mod ui;
 
@@ -179,6 +180,7 @@ fn main() -> std::io::Result<()> {
         .map(load_harness_config)
         .unwrap_or_default();
     let home = env_home.unwrap_or_else(|| PathBuf::from("/"));
+    let mut log_reloader = logging::LiveLoggingReloader::init(&home);
 
     let owo_home = resolve_owo_home(harness.workspace.owo_home.as_deref());
     let machine = load_machine_config(owo_home.as_deref());
@@ -195,6 +197,7 @@ fn main() -> std::io::Result<()> {
         &home,
     );
     if snapshot_mode {
+        logging::emit_monitor_log(None, owo_ctl::logging::LogLevel::Debug, "snapshot.emit", serde_json::Map::new());
         println!("{}", collect_snapshot_json(usage_tsv_path.as_deref(), &harness, &machine, &home, &projects_dir));
         return Ok(());
     }
@@ -257,6 +260,7 @@ fn main() -> std::io::Result<()> {
 
     ratatui::run(|terminal| loop {
         if last.is_none_or(|prev| prev.elapsed() >= refresh_interval) {
+            log_reloader.check_reload(None);
             sys.refresh_cpu_all();
             sys.refresh_memory();
             sys.refresh_processes(ProcessesToUpdate::All, true);
