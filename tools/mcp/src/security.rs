@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::env;
-use std::fs;
-use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use owo_ctl::{ThemePreset, is_valid_approval_id, verify_socket_dir};
@@ -70,6 +71,10 @@ pub struct HarnessTomlSummary {
     pub pull_only_harness: Option<bool>,
     #[serde(skip)]
     pub usage_tsv_path: Option<String>,
+    #[serde(skip)]
+    pub keep_awake: Option<bool>,
+    #[serde(skip)]
+    pub skip_keep_awake_in_mux: Option<bool>,
     pub error: Option<String>,
 }
 
@@ -421,6 +426,8 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
                 default_merge_level: None,
                 pull_only_harness: None,
                 usage_tsv_path: None,
+                keep_awake: None,
+                skip_keep_awake_in_mux: None,
                 error: None,
             };
         }
@@ -434,6 +441,8 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
                 default_merge_level: None,
                 pull_only_harness: None,
                 usage_tsv_path: None,
+                keep_awake: None,
+                skip_keep_awake_in_mux: None,
                 error: Some(reason),
             };
         }
@@ -446,6 +455,8 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
     let mut default_merge_level = None;
     let mut pull_only_harness = None;
     let mut usage_tsv_path = None;
+    let mut keep_awake = None;
+    let mut skip_keep_awake_in_mux = None;
 
     for line in raw.lines() {
         let stripped = strip_toml_comment(line);
@@ -499,6 +510,20 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
                     usage_tsv_path = Some(s.to_string());
                 }
             }
+            ("monitor", "keep_awake") => {
+                if val == "true" {
+                    keep_awake = Some(true);
+                } else if val == "false" {
+                    keep_awake = Some(false);
+                }
+            }
+            ("monitor", "skip_keep_awake_in_mux") => {
+                if val == "true" {
+                    skip_keep_awake_in_mux = Some(true);
+                } else if val == "false" {
+                    skip_keep_awake_in_mux = Some(false);
+                }
+            }
             _ => {}
         }
     }
@@ -525,8 +550,173 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
         default_merge_level,
         pull_only_harness,
         usage_tsv_path: if valid { usage_tsv_path } else { None },
+        keep_awake: if valid { keep_awake } else { None },
+        skip_keep_awake_in_mux: if valid {
+            skip_keep_awake_in_mux
+        } else {
+            None
+        },
         error,
     }
+}
+
+static NEXT_TOML_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn format_toml_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn format_toml_value(value: &Value) -> Result<String, String> {
+    match value {
+        Value::Bool(b) => Ok(if *b { "true" } else { "false" }.to_string()),
+        Value::Number(n) => Ok(n.to_string()),
+        Value::String(s) => Ok(format_toml_string(s)),
+        Value::Array(items) => {
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err("array config values must contain only strings".to_string());
+                };
+                parts.push(format_toml_string(s));
+            }
+            Ok(format!("[{}]", parts.join(", ")))
+        }
+        _ => Err("unsupported TOML value type".to_string()),
+    }
+}
+
+/// Applies an updated `section.field = value` into raw `harness.toml` text, preserving
+/// comments, `schema_version = 1`, and unrelated sections/keys.
+pub fn apply_toml_key_update(raw: &str, key: &str, value: &Value) -> Result<String, String> {
+    let Some((target_section, target_field)) = key.split_once('.') else {
+        return Err(format!("invalid dotted config key '{key}'"));
+    };
+    let toml_val = format_toml_value(value)?;
+    let assignment = format!("{target_field} = {toml_val}");
+
+    let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
+    let mut has_schema_version = false;
+    let mut current_section = String::new();
+    let mut replaced = false;
+    let mut section_insert_idx: Option<usize> = None;
+
+    for (idx, line) in lines.iter_mut().enumerate() {
+        let stripped = strip_toml_comment(line).to_string();
+        if stripped.is_empty() {
+            continue;
+        }
+        if let Some(header) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            current_section = header.trim().to_string();
+            if current_section == target_section {
+                section_insert_idx = Some(idx + 1);
+            }
+            continue;
+        }
+        if let Some((k, _)) = stripped.split_once('=') {
+            let k_trim = k.trim();
+            if current_section.is_empty() && k_trim == "schema_version" {
+                has_schema_version = true;
+            }
+            if !replaced && current_section == target_section && k_trim == target_field {
+                *line = assignment.clone();
+                replaced = true;
+            } else if !replaced && current_section.is_empty() && k_trim == key {
+                *line = format!("{key} = {toml_val}");
+                replaced = true;
+            }
+        }
+        if current_section == target_section {
+            section_insert_idx = Some(idx + 1);
+        }
+    }
+
+    if !replaced {
+        if let Some(insert_at) = section_insert_idx {
+            lines.insert(insert_at, assignment);
+        } else {
+            if !lines.is_empty() && !lines.last().is_some_and(|l| l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(format!("[{target_section}]"));
+            lines.push(assignment);
+        }
+    }
+
+    if !has_schema_version {
+        lines.insert(0, "schema_version = 1".to_string());
+    }
+
+    let mut out = lines.join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if out.len() > MAX_DOC_BYTES {
+        return Err(format!("updated harness.toml exceeds {MAX_DOC_BYTES}-byte cap"));
+    }
+    Ok(out)
+}
+
+/// Atomically updates a validated non-secret key in `<config_dir>/harness.toml` with `0600` mode.
+pub fn update_harness_toml_atomic(
+    config_dir: &Path,
+    key: &str,
+    value: &Value,
+) -> Result<PathBuf, String> {
+    match fs::symlink_metadata(config_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("config directory must be a real directory, not a symlink".to_string());
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir_all(config_dir)
+                .map_err(|e| format!("failed to create config dir: {e}"))?;
+            fs::set_permissions(config_dir, fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("failed to chmod config dir 0700: {e}"))?;
+        }
+        Err(err) => return Err(format!("failed to stat config dir: {err}")),
+    }
+
+    let target_path = config_dir.join("harness.toml");
+    let existing = read_private_toml(&target_path, "harness.toml")?
+        .unwrap_or_else(|| "schema_version = 1\n".to_string());
+    let updated = apply_toml_key_update(&existing, key, value)?;
+
+    let seq = NEXT_TOML_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = config_dir.join(format!(
+        ".harness.toml.tmp.{}.{seq}",
+        std::process::id()
+    ));
+    let write_res = (|| -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp_path)?;
+        file.write_all(updated.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to write temporary harness.toml: {err}"));
+    }
+    if let Err(err) = fs::rename(&tmp_path, &target_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("failed to atomically replace harness.toml: {err}"));
+    }
+    Ok(target_path)
 }
 
 /// Parses a canonical `owo.schema.json` `[theme].preset` string into [`ThemePreset`].
@@ -1097,9 +1287,23 @@ pub fn contains_secret_payload(val: &Value) -> bool {
     match val {
         Value::String(s) => is_secret_string(s),
         Value::Array(items) => items.iter().any(contains_secret_payload),
-        Value::Object(map) => map
-            .iter()
-            .any(|(k, v)| is_secret_key_name(k) || contains_secret_payload(v)),
+        Value::Object(map) => {
+            let is_project_markers = map.get("key").and_then(Value::as_str)
+                == Some("monitor.project_markers");
+            map.iter().any(|(k, v)| {
+                if is_secret_key_name(k) {
+                    return true;
+                }
+                if is_project_markers && k == "value"
+                    && let Some(arr) = v.as_array()
+                {
+                    return arr.iter().any(|item| {
+                        item.as_str() != Some(".git") && contains_secret_payload(item)
+                    });
+                }
+                contains_secret_payload(v)
+            })
+        }
         Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
 }

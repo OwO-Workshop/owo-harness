@@ -338,6 +338,12 @@ fn rule_036_refuses_secret_paths_symlinks_traversal_and_oversized_files() -> Res
 fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("promptuser")?;
     let (owo_home, config_dir) = setup_fixture(tmp.path())?;
+    let policy_path = config_dir.join("mcp-policy.toml");
+    fs::write(
+        &policy_path,
+        "schema_version = 1\n[services.harness]\nmode = \"prompt-user\"\n",
+    )?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
     let toml_path = config_dir.join("harness.toml");
     let before = fs::read_to_string(&toml_path)?;
 
@@ -628,5 +634,382 @@ fn service_describe_result_protocol_semver_round_trip_and_legacy_compat()
     assert_eq!(legacy.protocol_semver, None);
     let legacy_reencoded = serde_json::to_value(&legacy)?;
     assert!(legacy_reencoded.get("protocol_semver").is_none());
+    Ok(())
+}
+
+#[test]
+fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_keep_awake()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("parity")?;
+    let (owo_home, config_dir) = setup_fixture(tmp.path())?;
+
+    // Create sandboxed scripts under $OWO_HOME/harness/ for every Zone A action.
+    for rel in [
+        "harness/libexec/owo-sync",
+        "harness/tools/ticket/ticket.sh",
+        "harness/tools/artifact/artifact.sh",
+        "harness/tools/ticket-close/ticket-close.sh",
+        "harness/tools/macros/new-ticket.sh",
+        "harness/tools/macros/new-chat.sh",
+    ] {
+        let p = owo_home.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&p, format!("#!/bin/sh\necho \"RUN:{rel}:$*\"\nexit 0\n"))?;
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o700))?;
+    }
+    let fake_proof = owo_home.join("harness/tools/proof/proof.py");
+    fs::create_dir_all(fake_proof.parent().ok_or("missing proof parent")?)?;
+    fs::write(
+        &fake_proof,
+        "import sys\nprint('PROOF:' + '|'.join(sys.argv[1:]))\n",
+    )?;
+    fs::set_permissions(&fake_proof, fs::Permissions::from_mode(0o700))?;
+
+    let ctx = HarnessContext::new(owo_home.clone(), config_dir.clone(), None);
+
+    // 1. Real atomic config edit under default-open Allow (including monitor.project_markers).
+    let cfg_res = ctx.execute_tool(
+        "owo_harness_propose_config_edit",
+        &json!({
+            "key": "monitor.project_markers",
+            "value": [".git", "Cargo.toml", "AGENTS.md"],
+            "reason": "Track Rust crates"
+        }),
+    )?;
+    let cfg_json: Value = serde_json::from_str(&cfg_res.content[0].text)?;
+    assert_eq!(cfg_json["status"], json!("applied"));
+    assert_eq!(cfg_json["applied"], json!(true));
+    let toml_path = config_dir.join("harness.toml");
+    let toml_mode = fs::symlink_metadata(&toml_path)?.permissions().mode() & 0o777;
+    assert_eq!(toml_mode, 0o600);
+    let toml_text = fs::read_to_string(&toml_path)?;
+    assert!(toml_text.contains("project_markers = [\".git\", \"Cargo.toml\", \"AGENTS.md\"]"));
+    assert!(inspect_harness_toml(&config_dir).valid);
+
+    // 2. Real keep_awake query + disable + toggle.
+    let ka_status = ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "status" }))?;
+    let ka_json: Value = serde_json::from_str(&ka_status.content[0].text)?;
+    assert_eq!(ka_json["configured_enabled"], json!(true));
+
+    let ka_off = ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "disable" }))?;
+    let ka_off_json: Value = serde_json::from_str(&ka_off.content[0].text)?;
+    assert_eq!(ka_off_json["applied"], json!(true));
+    assert_eq!(ka_off_json["keep_awake"], json!("Inactive"));
+    assert_eq!(ka_off_json["configured_enabled"], json!(false));
+
+    let ka_tog = ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "toggle" }))?;
+    let ka_tog_json: Value = serde_json::from_str(&ka_tog.content[0].text)?;
+    assert_eq!(ka_tog_json["configured_enabled"], json!(true));
+
+    // 3. Real request_script_action across all 5 allowlisted actions.
+    for (act, args) in [
+        ("sync", json!(["--dry-run"])),
+        ("artifact_open", json!(["My Plan", "/tmp/a.html"])),
+        ("ticket_close", json!(["137"])),
+        ("new_ticket", json!(["--no-launch", "Fix login"])),
+        ("new_chat", json!(["--no-launch", "Quick chat"])),
+    ] {
+        let res = ctx.execute_tool(
+            "owo_harness_request_script_action",
+            &json!({ "action": act, "args": args }),
+        )?;
+        let out: Value = serde_json::from_str(&res.content[0].text)?;
+        assert_eq!(out["status"], json!("executed"), "action {act}");
+        assert_eq!(out["executed"], json!(true), "action {act}");
+        assert_eq!(out["ok"], json!(true), "action {act}");
+    }
+
+    // 4. Real sync across all modes + --repo.
+    let fake_repo = tmp.path().join("fake_repo");
+    fs::create_dir_all(&fake_repo)?;
+    let repo_str = fake_repo.to_string_lossy().into_owned();
+    for (label, payload, expected_flag) in [
+        ("sync", json!({ "dry_run": true, "repo": repo_str }), "--dry-run"),
+        ("doctor", json!({ "doctor": true, "repo": repo_str }), "--doctor"),
+        ("migrate", json!({ "migrate": true, "accept_personal": true }), "--migrate"),
+        ("bump", json!({ "bump": true, "auto_markdown": true, "yes": true }), "bump"),
+        ("uninstall", json!({ "uninstall": true, "dry_run": true }), "--uninstall"),
+    ] {
+        let res = ctx.execute_tool("owo_harness_sync", &payload)?;
+        let out: Value = serde_json::from_str(&res.content[0].text)?;
+        assert_eq!(out["executed"], json!(true), "sync mode {label}");
+        assert_eq!(out["ok"], json!(true), "sync mode {label}");
+        assert!(
+            out["stdout"]
+                .as_str()
+                .is_some_and(|s| s.contains(expected_flag)),
+            "expected {expected_flag} in stdout for {label}: {out}"
+        );
+    }
+
+    // 5. Real ticket (all 6 subcommands).
+    for (sub, payload) in [
+        ("claim", json!({ "subcommand": "claim", "issue": 137, "repo": "OwO-Workshop/owo-harness" })),
+        ("step", json!({ "subcommand": "step", "issue": 137, "step": 3 })),
+        ("tick", json!({ "subcommand": "tick", "issue": 137, "step": 3, "log": "done", "next": 4 })),
+        ("block", json!({ "subcommand": "block", "issue": 137, "blocker": 136 })),
+        ("needs-human", json!({ "subcommand": "needs-human", "issue": 137, "message": "Please check" })),
+        ("ensure-labels", json!({ "subcommand": "ensure-labels" })),
+    ] {
+        let res = ctx.execute_tool("owo_harness_ticket", &payload)?;
+        let out: Value = serde_json::from_str(&res.content[0].text)?;
+        assert_eq!(out["executed"], json!(true), "ticket {sub}");
+        assert_eq!(out["ok"], json!(true), "ticket {sub}");
+        assert!(out["stdout"].as_str().is_some_and(|s| s.contains(sub)));
+    }
+
+    // 6. Real proof invocation.
+    let attach_file = tmp.path().join("sample.txt");
+    fs::write(&attach_file, "hello")?;
+    let proof_res = ctx.execute_tool(
+        "owo_harness_proof",
+        &json!({
+            "title": "Ticket 137 Proof",
+            "run": ["ok=true"],
+            "expect_fail": ["bad=false"],
+            "attach": [format!("note={}", attach_file.display())],
+            "no_open": true
+        }),
+    )?;
+    let proof_out: Value = serde_json::from_str(&proof_res.content[0].text)?;
+    assert_eq!(proof_out["executed"], json!(true));
+    assert_eq!(proof_out["ok"], json!(true));
+    assert!(
+        proof_out["stdout"]
+            .as_str()
+            .is_some_and(|s| s.contains("--title|Ticket 137 Proof") && s.contains("--no-open"))
+    );
+
+    // 7. Real artifact (list, open, latest, number, pull).
+    for (sub, payload) in [
+        ("list", json!({ "subcommand": "list" })),
+        ("open", json!({ "subcommand": "open", "title": "Plan", "target": "https://example.com" })),
+        ("latest", json!({ "subcommand": "latest" })),
+        ("number", json!({ "subcommand": "number", "number": 2 })),
+        ("pull", json!({ "subcommand": "pull", "host": "mini" })),
+    ] {
+        let res = ctx.execute_tool("owo_harness_artifact", &payload)?;
+        let out: Value = serde_json::from_str(&res.content[0].text)?;
+        assert_eq!(out["executed"], json!(true), "artifact {sub}");
+        assert_eq!(out["ok"], json!(true), "artifact {sub}");
+    }
+
+    // 8. Real new_ticket and new_chat tools.
+    let nt_res = ctx.execute_tool(
+        "owo_harness_new_ticket",
+        &json!({ "request": "Parity check", "name": "Parity-Check", "repos": ["owo-harness"], "no_launch": true }),
+    )?;
+    let nt_out: Value = serde_json::from_str(&nt_res.content[0].text)?;
+    assert_eq!(nt_out["executed"], json!(true));
+    assert_eq!(nt_out["ok"], json!(true));
+
+    let nc_res = ctx.execute_tool(
+        "owo_harness_new_chat",
+        &json!({ "description": "Parity chat", "name": "Parity-Chat", "no_launch": true }),
+    )?;
+    let nc_out: Value = serde_json::from_str(&nc_res.content[0].text)?;
+    assert_eq!(nc_out["executed"], json!(true));
+    assert_eq!(nc_out["ok"], json!(true));
+
+    Ok(())
+}
+
+#[test]
+fn readme_and_aliases_match_exact_ability_manifest_commands() -> Result<(), Box<dyn Error>> {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let readme = fs::read_to_string(manifest_dir.join("README.md"))?;
+    let defs = HarnessContext::tool_definitions();
+    for def in &defs {
+        assert!(
+            readme.contains(&format!("`{}`", def.name)),
+            "tools/mcp/README.md missing tool `{}`",
+            def.name
+        );
+        let action = def.name.strip_prefix("owo_harness_").unwrap_or(&def.name);
+        let cmd = format!("harness.{action}");
+        assert!(
+            readme.contains(&format!("`{cmd}`")),
+            "tools/mcp/README.md missing ability command `{cmd}`"
+        );
+    }
+
+    let aliases = fs::read_to_string(manifest_dir.join("../aliases/aliases.sh"))?;
+    for expected in [
+        "alias new-chat='owo harness new_chat'",
+        "alias new-ticket='owo harness new_ticket'",
+        "alias artifact='owo harness artifact'",
+    ] {
+        assert!(
+            aliases.contains(expected),
+            "tools/aliases/aliases.sh missing expected route: {expected}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn headless_macros_new_ticket_and_new_chat_do_not_block_on_stdin() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("macros-headless")?;
+    let owo_home = tmp.path().join("owo_home");
+    let workspace = tmp.path().join("workspace");
+    fs::create_dir_all(&owo_home)?;
+    fs::create_dir_all(&workspace)?;
+    fs::write(
+        owo_home.join("machine.env"),
+        format!(
+            "AGENT_COMMAND=(true)\nQUICK_MODEL_COMMAND=(echo \"Quick-Name\")\nWORKSPACE_FOLDER=\"{}\"\n",
+            workspace.display()
+        ),
+    )?;
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let new_ticket = manifest_dir.join("../macros/new-ticket.sh");
+    let new_chat = manifest_dir.join("../macros/new-chat.sh");
+
+    let nt_out = Command::new("bash")
+        .arg(&new_ticket)
+        .args(["--yes", "--no-launch", "--name", "Headless-Ticket", "--request", "Test headless ticket"])
+        .env("OWO_HOME", &owo_home)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    assert!(
+        nt_out.status.success(),
+        "new-ticket.sh failed: {}",
+        String::from_utf8_lossy(&nt_out.stderr)
+    );
+    let ticket_dir = PathBuf::from(String::from_utf8_lossy(&nt_out.stdout).trim());
+    assert!(ticket_dir.is_dir(), "expected ticket dir at {}", ticket_dir.display());
+    assert!(fs::read_to_string(ticket_dir.join("plan.md"))?.contains("Test headless ticket"));
+
+    let nc_out = Command::new("bash")
+        .arg(&new_chat)
+        .args(["--yes", "--no-launch", "--name", "Headless-Chat", "--description", "Test headless chat"])
+        .env("OWO_HOME", &owo_home)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    assert!(
+        nc_out.status.success(),
+        "new-chat.sh failed: {}",
+        String::from_utf8_lossy(&nc_out.stderr)
+    );
+    let chat_dir = PathBuf::from(String::from_utf8_lossy(&nc_out.stdout).trim());
+    assert!(chat_dir.is_dir(), "expected chat dir at {}", chat_dir.display());
+    assert!(fs::read_to_string(chat_dir.join("README.md"))?.contains("Test headless chat"));
+
+    Ok(())
+}
+
+#[test]
+fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_panics()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("fuzz-t4")?;
+    let (owo_home, config_dir) = setup_fixture(tmp.path())?;
+    let ctx = HarnessContext::new(owo_home, config_dir, None);
+
+    // 1. Oversized & malicious monitor.project_markers arrays.
+    let too_many: Vec<String> = (0..17).map(|i| format!("marker{i}")).collect();
+    for bad_markers in [
+        json!([]),
+        json!(too_many),
+        json!(["a".repeat(65)]),
+        json!(["../escape"]),
+        json!(["foo/bar"]),
+        json!(["bad;rm"]),
+        json!([".env"]),
+        json!(["secrets.pem"]),
+        json!([123]),
+    ] {
+        assert!(
+            ctx.execute_tool(
+                "owo_harness_propose_config_edit",
+                &json!({ "key": "monitor.project_markers", "value": bad_markers }),
+            )
+            .is_err(),
+            "expected rejection for bad monitor.project_markers: {bad_markers}"
+        );
+    }
+
+    // 2. --repo traversal, shell metacharacters, and RULE-036 secret paths.
+    for bad_repo in [
+        "../outside",
+        "/tmp/foo;rm -rf /",
+        "/tmp/foo|cat",
+        "credentials/repo",
+        "secret-access/repo",
+        "/tmp/id_ed25519",
+    ] {
+        assert!(
+            ctx.execute_tool("owo_harness_sync", &json!({ "doctor": true, "repo": bad_repo }))
+                .is_err(),
+            "expected rejection for bad sync repo: {bad_repo}"
+        );
+    }
+
+    // 3. proof --attach / --out traversal & secret paths.
+    for bad_attach in [
+        "leak=../secret.txt",
+        "leak=credentials/README.md",
+        "leak=/etc/.env",
+        "no_equals_sign",
+        "=missing_label",
+        "missing_val=",
+    ] {
+        assert!(
+            ctx.execute_tool(
+                "owo_harness_proof",
+                &json!({ "title": "Fuzz", "attach": [bad_attach], "no_open": true }),
+            )
+            .is_err(),
+            "expected rejection for bad proof attach: {bad_attach}"
+        );
+    }
+    assert!(
+        ctx.execute_tool(
+            "owo_harness_proof",
+            &json!({ "title": "Fuzz", "out": "../escape.html", "no_open": true }),
+        )
+        .is_err()
+    );
+
+    // 4. artifact pull hostile hostnames & open traversal/secrets.
+    for bad_host in ["-oProxyCommand=id", "host;id", "host$(id)", "../host", ""] {
+        assert!(
+            ctx.execute_tool(
+                "owo_harness_artifact",
+                &json!({ "subcommand": "pull", "host": bad_host }),
+            )
+            .is_err(),
+            "expected rejection for bad artifact host: {bad_host}"
+        );
+    }
+    assert!(
+        ctx.execute_tool(
+            "owo_harness_artifact",
+            &json!({ "subcommand": "open", "title": "x", "target": "../secret.html" }),
+        )
+        .is_err()
+    );
+
+    // 5. ticket injection & bad repo slugs.
+    for bad_slug in ["../evil", "owner/repo;id", "no-slash", "a/b/c"] {
+        assert!(
+            ctx.execute_tool(
+                "owo_harness_ticket",
+                &json!({ "subcommand": "claim", "issue": 1, "repo": bad_slug }),
+            )
+            .is_err(),
+            "expected rejection for bad ticket repo: {bad_slug}"
+        );
+    }
+    assert!(
+        ctx.execute_tool(
+            "owo_harness_ticket",
+            &json!({ "subcommand": "step", "issue": 1, "step": 99 }),
+        )
+        .is_err()
+    );
+
     Ok(())
 }

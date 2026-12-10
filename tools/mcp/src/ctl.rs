@@ -740,9 +740,9 @@ impl HarnessCtlState {
             }
         }
 
-        // 7. Execute tool via `HarnessContext` and map result/errors to `owo-ctl/v1`.
+        // 7. Execute tool via `HarnessContext` with authorization already verified above.
         let started = Instant::now();
-        match self.ctx.execute_tool(action, &args_val) {
+        match self.ctx.execute_tool_with_auth(action, &args_val, true) {
             Ok(tool_res) => {
                 let text = tool_res
                     .content
@@ -1280,17 +1280,40 @@ fn output_schema_for_action(action: &str) -> Map<String, Value> {
             "required": ["content"],
             "additionalProperties": false
         })),
-        "propose_config_edit" | "request_script_action" => json_object(json!({
+        "propose_config_edit" => json_object(json!({
             "type": "object",
             "properties": {
                 "status": { "type": "string" },
+                "applied": { "type": "boolean" },
+                "target_file": { "type": "string" },
+                "key": { "type": "string" },
+                "value": {},
                 "approval_id": { "type": "string" },
                 "ui_surface": { "type": "string" },
                 "ui_command": { "type": "string" },
                 "auto_execute_in_zone_b": { "type": "boolean" },
                 "card": { "type": "object" }
             },
-            "required": ["status", "approval_id", "auto_execute_in_zone_b"],
+            "required": ["status"],
+            "additionalProperties": true
+        })),
+        "request_script_action" => json_object(json!({
+            "type": "object",
+            "properties": {
+                "status": { "type": "string" },
+                "executed": { "type": "boolean" },
+                "action": { "type": "string" },
+                "ok": { "type": "boolean" },
+                "exit_code": { "type": ["integer", "null"] },
+                "stdout": { "type": "string" },
+                "stderr": { "type": "string" },
+                "approval_id": { "type": "string" },
+                "ui_surface": { "type": "string" },
+                "ui_command": { "type": "string" },
+                "auto_execute_in_zone_b": { "type": "boolean" },
+                "card": { "type": "object" }
+            },
+            "required": ["status"],
             "additionalProperties": true
         })),
         "sync" => json_object(json!({
