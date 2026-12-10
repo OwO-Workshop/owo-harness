@@ -1,6 +1,6 @@
 {
   "monitor_main_path": "tools/monitor/src/main.rs",
-  "max_monitor_main_loc": 3128,
+  "max_monitor_main_loc": 1148,
   "theme_js_path": "tools/control-panel/web/theme.js",
   "max_theme_js_loc": 68,
   "shared_css_path": "tools/control-panel/web/shared.css",
@@ -11,8 +11,7 @@
   ],
   "max_inline_python_guard_loc": 0,
   "hand_rolled_toml_parser_allowlist": [
-    "tools/artifact/artifact.sh",
     "tools/mcp/src/security.rs",
-    "tools/monitor/src/main.rs"
+    "tools/monitor/src/config.rs"
   ]
 }
