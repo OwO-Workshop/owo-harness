@@ -39,7 +39,7 @@ out1="$(printf 'WORKSPACE_FOLDER ~/my-ws/\nBRANCH_HANDLE testuser\ninstall\n' \
     | env -i HOME="$home1" OWO_HOME="$owo1" USER="fallback" PATH="$base_path" bash "$wizard" 2>&1)"
 check "install flow prints Setup complete" grep -q "Setup complete" <<<"$out1"
 check "install flow creates machine.env" test -f "$owo1/machine.env"
-mode1="$(stat -f '%Lp' "$owo1/machine.env" 2>/dev/null || stat -c '%a' "$owo1/machine.env")"
+mode1="$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$owo1/machine.env")"
 check "machine.env created with mode 0600" test "$mode1" = "600"
 check "install sets WIPE_OLD_CONTEXT='no'" grep -qx "WIPE_OLD_CONTEXT='no'" "$owo1/machine.env"
 check "install sets DELETE_SECOND_RULES_FILES='no'" grep -qx "DELETE_SECOND_RULES_FILES='no'" "$owo1/machine.env"
