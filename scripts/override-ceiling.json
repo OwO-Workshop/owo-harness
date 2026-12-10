@@ -2,9 +2,9 @@
   "monitor_main_path": "tools/monitor/src/main.rs",
   "max_monitor_main_loc": 3128,
   "theme_js_path": "tools/control-panel/web/theme.js",
-  "max_theme_js_loc": 184,
+  "max_theme_js_loc": 68,
   "shared_css_path": "tools/control-panel/web/shared.css",
-  "max_shared_css_loc": 118,
+  "max_shared_css_loc": 85,
   "inline_python_guard_paths": [
     "scripts/secret-guard.sh",
     "scripts/git-guard.sh"
