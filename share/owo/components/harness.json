@@ -1,5 +1,7 @@
 {
   "schema_version": 1,
+  "protocol_version": "2.0.0",
+  "min_protocol_version": "2.0.0",
   "service_id": "harness",
   "display_name": "OwO Harness",
   "binary_path": "libexec/owo-harness-mcp",

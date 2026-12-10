@@ -18,9 +18,9 @@ use std::thread;
 use std::time::Duration;
 
 use owo_harness_mcp::ipc::{
-    HealthResult, HealthStatus, PingResult, RpcRequest, RpcResponse, SERVICE_RPC_VERSION,
-    ServiceDescribeResult, ToolCallResult, bind_secure_unix_socket, connect_verified, read_frame,
-    serve_rpc_connection, verify_socket_file, write_frame,
+    HealthResult, HealthStatus, PingResult, RpcRequest, RpcResponse, SERVICE_RPC_SEMVER,
+    SERVICE_RPC_VERSION, ServiceDescribeResult, ToolCallResult, bind_secure_unix_socket,
+    connect_verified, read_frame, serve_rpc_connection, verify_socket_file, write_frame,
 };
 use owo_harness_mcp::security::{
     MAX_DOC_BYTES, inspect_harness_toml, is_secret_path, list_non_secret_machine_env_keys,
@@ -506,6 +506,8 @@ fn service_rpc_v1_over_0600_unix_socket_enforces_perms_and_peer_auth() -> Result
     let desc: ServiceDescribeResult =
         serde_json::from_value(desc_resp.result.ok_or("missing describe result")?)?;
     assert_eq!(desc.protocol_version, SERVICE_RPC_VERSION);
+    assert_eq!(desc.protocol_semver.as_deref(), Some(SERVICE_RPC_SEMVER));
+    assert_eq!(desc.protocol_semver.as_deref(), Some("2.0.0"));
     assert_eq!(desc.service, "harness");
     assert!(desc.tools.iter().any(|t| t.name == "owo_harness_monitor_snapshot"));
 
@@ -522,6 +524,7 @@ fn service_rpc_v1_over_0600_unix_socket_enforces_perms_and_peer_auth() -> Result
         serde_json::from_value(call_resp.result.ok_or("missing call result")?)?;
     assert!(!call_res.is_error);
     assert!(call_res.content[0].text.contains("\"auto_execute_in_zone_b\": false"));
+    assert!(call_res.content[0].text.contains("\"protocol_semver\": \"2.0.0\""));
 
     // 5. tools/call RULE-036 refusal over control.sock returns JSON-RPC error
     let deny_req = RpcRequest {
@@ -588,5 +591,34 @@ fn cli_rejects_retired_stdio_flag_and_supports_metadata_flags() -> Result<(), Bo
         .as_array()
         .ok_or("--print-tools must output a JSON array")?;
     assert!(tools.len() >= 9);
+    Ok(())
+}
+
+#[test]
+fn service_describe_result_protocol_semver_round_trip_and_legacy_compat()
+-> Result<(), Box<dyn Error>> {
+    let modern = ServiceDescribeResult {
+        service: "harness".to_string(),
+        version: "0.3.0".to_string(),
+        protocol_version: SERVICE_RPC_VERSION,
+        protocol_semver: Some(SERVICE_RPC_SEMVER.to_string()),
+        tools: Vec::new(),
+    };
+    let encoded = serde_json::to_value(&modern)?;
+    assert_eq!(encoded["protocol_semver"], json!("2.0.0"));
+    let decoded: ServiceDescribeResult = serde_json::from_value(encoded)?;
+    assert_eq!(decoded, modern);
+
+    // Legacy payloads without `protocol_semver` deserialize cleanly as None and omit it on re-encode.
+    let legacy_json = json!({
+        "service": "harness",
+        "version": "0.3.0",
+        "protocol_version": 1,
+        "tools": []
+    });
+    let legacy: ServiceDescribeResult = serde_json::from_value(legacy_json)?;
+    assert_eq!(legacy.protocol_semver, None);
+    let legacy_reencoded = serde_json::to_value(&legacy)?;
+    assert!(legacy_reencoded.get("protocol_semver").is_none());
     Ok(())
 }

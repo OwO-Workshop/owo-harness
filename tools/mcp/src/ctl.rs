@@ -15,11 +15,13 @@ use owo_ctl::{
     Envelope, ErrorCode, ErrorObject, EventEmitParams, EventSpec, EventSubscribeParams,
     FleetHealthEntry, FleetHealthStatus, HANDSHAKE_TIMEOUT_MS, HealthGetParams, HealthGetResult,
     HealthReportParams, HelloParams, HelloResult, HubDrainingParams, MAX_FRAME_BYTES,
-    MAX_SUN_PATH_BYTES, PING_INTERVAL_MS, PROTOCOL_NAME, PROTOCOL_VERSION, PeerAuthPolicy,
-    PeerRole, PollInterest, ReconnectMachine, RegisterParams, RegisterResult, RiskTier,
+    MAX_SUN_PATH_BYTES, MIN_PROTOCOL_VERSION_STR, PING_INTERVAL_MS, PROTOCOL_NAME,
+    PROTOCOL_VERSION, PROTOCOL_VERSION_STR, PeerAuthPolicy, PeerRole, PollInterest,
+    ProtocolVersion, ReconnectMachine, RegisterParams, RegisterResult, RiskTier,
     ServiceHealthStatus, StatePublishParams, SubsystemHealth, SurfaceSpec, ThemePreset,
-    ThemeSetParams, ThemeSetResult, UpdateDrainParams, UpdateDrainResult, UpdatePrepareParams,
-    UpdatePrepareResult, VerifiedPeer, is_valid_approval_id, resolve_socket_path, wait_ready,
+    ThemeSetParams, ThemeSetResult, UnsupportedVersionData, UpdateDrainParams, UpdateDrainResult,
+    UpdatePrepareParams, UpdatePrepareResult, VerifiedPeer, is_valid_approval_id,
+    resolve_socket_path, wait_ready,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -61,6 +63,8 @@ pub enum HubClientStatus {
     Disconnected,
     /// Product was marked draining via `update.drain` before loop exit.
     Draining,
+    /// Halted without reconnect spinning after an `owo-ctl` SemVer mismatch; standalone `control.sock` stays alive.
+    UnsupportedVersion,
     /// Halted fail-closed after a security, peer-auth, permission, or policy violation (never falls back).
     SecurityHalted,
 }
@@ -128,6 +132,63 @@ pub fn is_security_error(err: &CtlError) -> bool {
         ),
         _ => false,
     }
+}
+
+/// Formats a client-vs-hub SemVer mismatch diagnostic when `err` is an `UnsupportedVersion` error.
+#[must_use]
+pub fn format_unsupported_version_diagnostic(err: &CtlError) -> Option<String> {
+    match err {
+        CtlError::UnsupportedVersion(data) => Some(format!(
+            "owo-ctl protocol SemVer mismatch: client supports {} (min {}), hub advertised {} (min {}); upgrade via `{}`; halting owod reconnect loop (standalone control.sock stays active)",
+            data.client_version,
+            MIN_PROTOCOL_VERSION_STR,
+            data.server_version,
+            data.server_min_version,
+            data.upgrade_cmd,
+        )),
+        CtlError::Remote(obj) if obj.code == ErrorCode::UnsupportedVersion => {
+            let hub_ver = obj
+                .data
+                .as_ref()
+                .and_then(|d| d.get("server_version"))
+                .and_then(Value::as_str);
+            let hub_min = obj
+                .data
+                .as_ref()
+                .and_then(|d| d.get("server_min_version"))
+                .and_then(Value::as_str);
+            let hub_detail = match (hub_ver, hub_min) {
+                (Some(v), Some(min)) => format!("hub advertised {v} (min {min}): {}", obj.message),
+                (Some(v), None) => format!("hub advertised {v}: {}", obj.message),
+                _ => obj.message.clone(),
+            };
+            Some(format!(
+                "owo-ctl protocol SemVer mismatch: client supports {PROTOCOL_VERSION_STR} (min {MIN_PROTOCOL_VERSION_STR}), {hub_detail}; halting owod reconnect loop (standalone control.sock stays active)"
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Validates a `hello` response against the client's offered SemVer range, failing closed with
+/// [`CtlError::UnsupportedVersion`] on major mismatch or floor/ceiling violation.
+pub fn validate_negotiated_hello(
+    hello: &HelloParams,
+    res: &HelloResult,
+) -> Result<ProtocolVersion, CtlError> {
+    res.validate()?;
+    let negotiated = res.negotiated_protocol_version;
+    if negotiated.major != hello.protocol_version.major
+        || negotiated < hello.min_protocol_version
+        || negotiated > hello.protocol_version
+    {
+        return Err(CtlError::UnsupportedVersion(UnsupportedVersionData::new(
+            res.server_protocol_version.to_string(),
+            res.server_min_protocol_version.to_string(),
+            hello.protocol_version.to_string(),
+        )));
+    }
+    Ok(negotiated)
 }
 
 /// Returns `true` ONLY when `err` indicates `owod.sock` is absent (`ENOENT`), stopped
@@ -275,6 +336,7 @@ pub struct HarnessCtlState {
     ctx: Arc<HarnessContext>,
     approvals_dir: Option<PathBuf>,
     current_theme: Option<ThemePreset>,
+    negotiated_protocol_semver: Option<String>,
     last_config: Option<(String, u64, String)>,
     cached_harness_toml: HarnessTomlSummary,
     cached_owo_toml: OwoTomlSummary,
@@ -292,6 +354,7 @@ impl HarnessCtlState {
             ctx,
             approvals_dir,
             current_theme: None,
+            negotiated_protocol_semver: None,
             last_config: None,
             cached_harness_toml,
             cached_owo_toml,
@@ -351,9 +414,16 @@ impl HarnessCtlState {
         self.hub_reconnect_after_ms.take()
     }
 
+    /// Returns the negotiated `owo-ctl` SemVer string recorded from the latest `hello` handshake.
+    #[must_use]
+    pub fn negotiated_protocol_semver(&self) -> Option<&str> {
+        self.negotiated_protocol_semver.as_deref()
+    }
+
     /// Applies initial snapshot state returned by `owod` in `hello`.
     pub fn apply_hello_snapshot(&mut self, hello: &HelloResult) {
         self.current_theme = Some(hello.snapshot.theme_preset);
+        self.negotiated_protocol_semver = Some(hello.negotiated_protocol_version.to_string());
     }
 
     /// Builds a `health.report` notification payload reflecting current `$OWO_HOME` & `harness.toml` state.
@@ -749,7 +819,7 @@ impl HarnessCtlState {
                 status: fleet_status,
                 version: report.version,
                 protocol_version: Some(PROTOCOL_VERSION.to_string()),
-                negotiated_protocol_version: None,
+                negotiated_protocol_version: self.negotiated_protocol_semver.clone(),
                 transport: None,
                 protocol_compat: None,
                 uptime_secs: report.uptime_secs,
@@ -823,6 +893,7 @@ pub fn perform_hello_and_register<S: Read + Write>(
 ) -> Result<(HelloResult, RegisterResult), CtlError> {
     let hello_params = build_hello_params(instance_id);
     let hello_res = client.handshake(&hello_params)?;
+    let _ = validate_negotiated_hello(&hello_params, &hello_res)?;
 
     let reg_params = build_register_params(direct_socket_path);
     reg_params.validate()?;
@@ -989,12 +1060,17 @@ pub fn run_hub_client_loop(
     let poll_timeout = config.io_timeout.min(Duration::from_millis(250));
 
     while !shutdown.load(Ordering::Relaxed) {
+        state.negotiated_protocol_semver = None;
         let (mut client, hello_res) =
             match connect_and_register_session(&sock_path, &config, &instance_id, &mut reconnect) {
                 Ok(pair) => pair,
                 Err(err) => {
                     if is_security_error(&err) {
                         return HubClientStatus::SecurityHalted;
+                    }
+                    if let Some(diag) = format_unsupported_version_diagnostic(&err) {
+                        eprintln!("owo-harness-mcp: {diag}");
+                        return HubClientStatus::UnsupportedVersion;
                     }
                     let _ = reconnect.on_failure();
                     if shutdown.load(Ordering::Relaxed) {
@@ -1068,6 +1144,10 @@ pub fn run_hub_client_loop(
                     if is_security_error(&err) {
                         return HubClientStatus::SecurityHalted;
                     }
+                    if let Some(diag) = format_unsupported_version_diagnostic(&err) {
+                        eprintln!("owo-harness-mcp: {diag}");
+                        return HubClientStatus::UnsupportedVersion;
+                    }
                     break;
                 }
             };
@@ -1080,6 +1160,16 @@ pub fn run_hub_client_loop(
                     if is_security_error(&CtlError::Remote(error.clone())) =>
                 {
                     return HubClientStatus::SecurityHalted;
+                }
+                Ok(Envelope::ResErr { ref error, .. })
+                    if error.code == ErrorCode::UnsupportedVersion =>
+                {
+                    if let Some(diag) =
+                        format_unsupported_version_diagnostic(&CtlError::Remote(error.clone()))
+                    {
+                        eprintln!("owo-harness-mcp: {diag}");
+                    }
+                    return HubClientStatus::UnsupportedVersion;
                 }
                 Ok(env) => {
                     if let Some(reply) = state.handle_envelope(env, &peer)
@@ -1099,6 +1189,10 @@ pub fn run_hub_client_loop(
                 Err(err) => {
                     if is_security_error(&err) {
                         return HubClientStatus::SecurityHalted;
+                    }
+                    if let Some(diag) = format_unsupported_version_diagnostic(&err) {
+                        eprintln!("owo-harness-mcp: {diag}");
+                        return HubClientStatus::UnsupportedVersion;
                     }
                     break;
                 }

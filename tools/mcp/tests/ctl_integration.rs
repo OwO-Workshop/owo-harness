@@ -17,20 +17,23 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use owo_ctl::{
     BackoffConfig, CallerOrigin, CtlClient, CtlError, CtlServerSession, CtlUnixListener, Envelope,
-    ErrorCode, ErrorObject, HealthGetResult, HealthReportParams, HelloSnapshot, HubDrainingReason,
-    HubHandoffMode, PROTOCOL_NAME, PROTOCOL_VERSION, PeerRole, RegisterParams, RegisterResult,
-    RiskTier, ServerConfig, ServiceHealthStatus, StatePublishParams, SummaryState, ThemePreset,
-    ThemeSetResult, UpdateDrainResult, UpdatePrepareResult, VerifiedPeer, is_valid_approval_id,
-    read_frame, write_frame,
+    ErrorCode, ErrorObject, HealthGetResult, HealthReportParams, HelloResult, HelloSnapshot,
+    HubDrainingReason, HubHandoffMode, MIN_PROTOCOL_VERSION, PROTOCOL_NAME, PROTOCOL_VERSION,
+    PROTOCOL_VERSION_STR, PeerRole, ProtocolVersion, RegisterParams, RegisterResult, RiskTier,
+    ServerConfig, ServiceHealthStatus, StatePublishParams, SummaryState, ThemePreset,
+    ThemeSetResult, UnsupportedVersionData, UpdateDrainResult, UpdatePrepareResult, VerifiedPeer,
+    is_valid_approval_id, read_frame, write_frame,
 };
 use owo_harness_mcp::ctl::{
     HarnessCtlState, HubClientConfig, HubClientStatus, build_ability_manifest, build_hello_params,
-    build_register_params, is_security_error, perform_hello_and_register, run_hub_client_loop,
-    send_health_report, should_fallback_to_standalone,
+    build_register_params, format_unsupported_version_diagnostic, is_security_error,
+    perform_hello_and_register, run_hub_client_loop, send_health_report,
+    should_fallback_to_standalone, validate_negotiated_hello,
 };
 use owo_harness_mcp::ipc::{
-    PingResult, RpcRequest, RpcResponse, bind_secure_unix_socket, connect_verified,
-    read_frame as read_ndjson_frame, serve_rpc_connection, write_frame as write_ndjson_frame,
+    PingResult, RpcRequest, RpcResponse, SERVICE_RPC_SEMVER, ServiceDescribeResult,
+    bind_secure_unix_socket, connect_verified, read_frame as read_ndjson_frame,
+    serve_rpc_connection, write_frame as write_ndjson_frame,
 };
 use owo_harness_mcp::security::{
     McpPolicyTier, default_socket_path, load_harness_mcp_policy,
@@ -1644,6 +1647,427 @@ fn config_harness_changed_and_theme_set_override_local_fallback_fail_closed()
     assert!(!symlink_owo.valid);
     assert!(symlink_owo.error.as_deref().is_some_and(|e| e.contains("symlink")));
     assert_eq!(resolve_fallback_theme(&config_dir), ThemePreset::OwoBrass);
+
+    Ok(())
+}
+
+fn sample_hello_result(
+    negotiated: ProtocolVersion,
+    server: ProtocolVersion,
+    server_min: ProtocolVersion,
+) -> HelloResult {
+    HelloResult {
+        protocol: PROTOCOL_NAME.to_string(),
+        negotiated_protocol_version: negotiated,
+        server_protocol_version: server,
+        server_min_protocol_version: server_min,
+        protocol_compat: None,
+        daemon_version: "0.3.0".to_string(),
+        session_id: "ses_0123456789abcdef".to_string(),
+        max_frame_bytes: 262_144,
+        ping_interval_ms: 15_000,
+        idle_timeout_ms: 45_000,
+        capabilities: vec!["command.invoke".to_string()],
+        snapshot: HelloSnapshot {
+            theme_preset: ThemePreset::OwoBrass,
+            config_rev: 1,
+        },
+    }
+}
+
+#[test]
+fn semver_hello_params_snapshot_and_unsupported_version_classification() -> Result<(), Box<dyn Error>>
+{
+    let tmp = TempDir::new("semver-unit")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+    let mut state = HarnessCtlState::new(ctx, Some(approvals_dir));
+
+    assert_eq!(state.negotiated_protocol_semver(), None);
+
+    let hello = build_hello_params("harness-semver-unit");
+    assert_eq!(hello.protocol_version, PROTOCOL_VERSION);
+    assert_eq!(hello.min_protocol_version, MIN_PROTOCOL_VERSION);
+    assert_eq!(hello.protocol_version.to_string(), "2.0.0");
+    assert_eq!(hello.min_protocol_version.to_string(), "2.0.0");
+
+    let ok_res = sample_hello_result(PROTOCOL_VERSION, PROTOCOL_VERSION, MIN_PROTOCOL_VERSION);
+    assert_eq!(
+        validate_negotiated_hello(&hello, &ok_res)?,
+        PROTOCOL_VERSION
+    );
+    state.apply_hello_snapshot(&ok_res);
+    assert_eq!(state.negotiated_protocol_semver(), Some("2.0.0"));
+
+    // health.get reports negotiated_protocol_version from the active handshake.
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+    let reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 2,
+                method: "health.get".to_string(),
+                params: Map::new(),
+            },
+            &peer,
+        )
+        .ok_or("missing health.get reply")?;
+    let Envelope::ResOk { result, .. } = reply else {
+        return Err("expected ResOk for health.get".into());
+    };
+    let health: HealthGetResult = serde_json::from_value(Value::Object(result))?;
+    assert_eq!(health.services.len(), 1);
+    assert_eq!(
+        health.services[0].protocol_version.as_deref(),
+        Some(PROTOCOL_VERSION_STR)
+    );
+    assert_eq!(
+        health.services[0].negotiated_protocol_version.as_deref(),
+        Some("2.0.0")
+    );
+
+    // Out-of-range negotiated versions fail closed with UnsupportedVersion.
+    for (neg, srv, srv_min) in [
+        (
+            ProtocolVersion::new(1, 0, 0),
+            ProtocolVersion::new(1, 0, 0),
+            ProtocolVersion::new(1, 0, 0),
+        ),
+        (
+            ProtocolVersion::new(3, 0, 0),
+            ProtocolVersion::new(3, 0, 0),
+            ProtocolVersion::new(3, 0, 0),
+        ),
+        (
+            ProtocolVersion::new(2, 1, 0),
+            ProtocolVersion::new(2, 1, 0),
+            ProtocolVersion::new(2, 0, 0),
+        ),
+    ] {
+        let bad_res = sample_hello_result(neg, srv, srv_min);
+        assert!(
+            matches!(
+                validate_negotiated_hello(&hello, &bad_res),
+                Err(CtlError::UnsupportedVersion(_))
+            ),
+            "expected UnsupportedVersion for negotiated={neg}"
+        );
+    }
+
+    // Classification helpers distinguish UnsupportedVersion from security & transient errors.
+    let local_err = CtlError::UnsupportedVersion(UnsupportedVersionData::new(
+        "3.0.0", "3.0.0", "2.0.0",
+    ));
+    let remote_err = CtlError::Remote(ErrorObject::new(
+        ErrorCode::UnsupportedVersion,
+        "hub requires 3.0.0",
+    ));
+    assert_eq!(local_err.error_code(), ErrorCode::UnsupportedVersion);
+    assert_eq!(remote_err.error_code(), ErrorCode::UnsupportedVersion);
+    assert!(!is_security_error(&local_err));
+    assert!(!is_security_error(&remote_err));
+    assert!(!should_fallback_to_standalone(&local_err));
+    assert!(!should_fallback_to_standalone(&remote_err));
+    assert!(
+        format_unsupported_version_diagnostic(&CtlError::Remote(ErrorObject::new(
+            ErrorCode::Unavailable,
+            "busy",
+        )))
+        .is_none()
+    );
+
+    let local_diag = format_unsupported_version_diagnostic(&local_err)
+        .ok_or("expected diagnostic for local UnsupportedVersion")?;
+    assert!(local_diag.contains("2.0.0"));
+    assert!(local_diag.contains("3.0.0"));
+    let remote_diag = format_unsupported_version_diagnostic(&remote_err)
+        .ok_or("expected diagnostic for remote UnsupportedVersion")?;
+    assert!(remote_diag.contains("2.0.0"));
+    assert!(remote_diag.contains("hub requires 3.0.0"));
+
+    Ok(())
+}
+
+#[test]
+fn hub_client_halts_non_spinning_on_unsupported_version_while_control_sock_stays_alive()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("semver-mismatch")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+
+    // Start standalone control.sock in its own dir (separate from owod.sock's .owod.lock)
+    // to prove it stays alive during owod version mismatch.
+    let control_dir = tmp.path().join("ctrl");
+    let hub_dir = tmp.path().join("hub");
+    fs::create_dir_all(&control_dir)?;
+    fs::create_dir_all(&hub_dir)?;
+    let control_sock = control_dir.join("control.sock");
+    let control_listener = bind_secure_unix_socket(&control_sock)?;
+    let control_ctx = Arc::clone(&ctx);
+    let control_handle = thread::spawn(move || -> Result<(), String> {
+        let (stream, _) = control_listener
+            .accept_verified()
+            .map_err(|e| e.to_string())?;
+        serve_rpc_connection(stream, control_ctx.as_ref())
+    });
+
+    // Mock owod.sock that rejects hello with ErrorCode::UnsupportedVersion and counts connections.
+    let hub_sock = hub_dir.join("owod.sock");
+    let hub_listener = CtlUnixListener::bind(&hub_sock)?;
+    let attempts = Arc::new(AtomicU64::new(0));
+    let attempts_srv = Arc::clone(&attempts);
+    let hub_srv = thread::spawn(move || -> Result<(), String> {
+        let (mut stream, _) = hub_listener.accept_verified().map_err(|e| e.to_string())?;
+        attempts_srv.fetch_add(1, Ordering::SeqCst);
+        let env = read_frame(&mut stream, 262_144).map_err(|e| e.to_string())?;
+        let Envelope::Req { id, method, .. } = env else {
+            return Err("expected hello req".to_string());
+        };
+        if method != "hello" {
+            return Err(format!("expected hello, got {method}"));
+        }
+        let mut data = Map::new();
+        data.insert("server_version".to_string(), json!("3.0.0"));
+        data.insert("server_min_version".to_string(), json!("3.0.0"));
+        data.insert("client_version".to_string(), json!("2.0.0"));
+        data.insert("upgrade_cmd".to_string(), json!("owo update"));
+        let err = ErrorObject::new(
+            ErrorCode::UnsupportedVersion,
+            "hub requires owo-ctl 3.0.0",
+        )
+        .with_data(data);
+        write_frame(&mut stream, &Envelope::ResErr { id, error: err }, 262_144)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    });
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let cfg = HubClientConfig {
+        socket_path: Some(hub_sock),
+        direct_socket_path: Some(control_sock.clone()),
+        approvals_dir: Some(approvals_dir),
+        backoff: BackoffConfig {
+            initial_ms: 10,
+            max_ms: 20,
+            jitter_pct: 0,
+        },
+        io_timeout: Duration::from_secs(2),
+        ..HubClientConfig::default()
+    };
+
+    let status = run_hub_client_loop(Arc::clone(&ctx), cfg, shutdown);
+    assert_eq!(status, HubClientStatus::UnsupportedVersion);
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "client must halt immediately on UnsupportedVersion without spinning reconnects"
+    );
+    hub_srv.join().map_err(|_| "hub server panicked")??;
+
+    // Standalone control.sock must still be alive and report protocol_semver: "2.0.0".
+    let (stream, _) = connect_verified(&control_sock, Duration::from_secs(2))?;
+    let mut writer = stream.try_clone()?;
+    let mut reader = std::io::BufReader::new(stream);
+    write_ndjson_frame(
+        &mut writer,
+        &RpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: json!(1),
+            method: "service/describe".to_string(),
+            params: json!({}),
+        },
+    )?;
+    let resp: RpcResponse = read_ndjson_frame(&mut reader)?.ok_or("missing describe response")?;
+    let desc: ServiceDescribeResult =
+        serde_json::from_value(resp.result.ok_or("missing describe result")?)?;
+    assert_eq!(desc.protocol_semver.as_deref(), Some(SERVICE_RPC_SEMVER));
+    assert_eq!(desc.protocol_semver.as_deref(), Some("2.0.0"));
+    drop(writer);
+    drop(reader);
+    control_handle
+        .join()
+        .map_err(|_| "control server panicked")??;
+
+    Ok(())
+}
+
+#[test]
+fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result<(), Box<dyn Error>>
+{
+    let tmp = TempDir::new("semver-sim")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+
+    // Peer A: compatible 2.0.0 <-> 2.0.0 hub succeeds and records negotiated_protocol_semver.
+    let sock_ok = tmp.path().join("owod-ok.sock");
+    let listener_ok = CtlUnixListener::bind(&sock_ok)?;
+    let srv_ok = thread::spawn(move || -> Result<(), String> {
+        let (stream, peer) = listener_ok.accept_verified().map_err(|e| e.to_string())?;
+        let mut server = CtlServerSession::new(stream, peer);
+        let server_cfg = ServerConfig {
+            daemon_version: "0.3.0".to_string(),
+            capabilities: vec!["command.invoke".to_string()],
+            ..ServerConfig::default()
+        };
+        let _hello = server
+            .accept_hello(
+                &server_cfg,
+                "ses_0123456789abcdef".to_string(),
+                HelloSnapshot {
+                    theme_preset: ThemePreset::OwoBrass,
+                    config_rev: 1,
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let max_frame = server.max_frame_bytes();
+        let mut raw = server.into_inner();
+        let reg_env = read_frame(&mut raw, max_frame).map_err(|e| e.to_string())?;
+        let Envelope::Req { id, method, .. } = reg_env else {
+            return Err("expected register req".to_string());
+        };
+        if method != "register" {
+            return Err(format!("expected register, got {method}"));
+        }
+        let reg_ok = serde_json::to_value(RegisterResult {
+            registered: true,
+            service_id: "harness".to_string(),
+            registry_rev: 1,
+        })
+        .map_err(|e| e.to_string())?;
+        write_frame(
+            &mut raw,
+            &Envelope::ResOk {
+                id,
+                result: json_map(reg_ok),
+            },
+            max_frame,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    });
+
+    let mut client_ok = CtlClient::connect(&sock_ok, Duration::from_secs(2))?;
+    let (hello_res, reg_res) = perform_hello_and_register(&mut client_ok, "harness-sim-ok", None)?;
+    assert!(reg_res.registered);
+    let mut state = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir));
+    state.apply_hello_snapshot(&hello_res);
+    assert_eq!(state.negotiated_protocol_semver(), Some("2.0.0"));
+    srv_ok.join().map_err(|_| "ok peer panicked")??;
+
+    // Peer B: rogue hub returning out-of-range negotiated_protocol_version "3.0.0" is rejected
+    // before register is ever sent.
+    let sock_bad = tmp.path().join("owod-bad.sock");
+    let listener_bad = CtlUnixListener::bind(&sock_bad)?;
+    let srv_bad = thread::spawn(move || -> Result<(), String> {
+        let (mut stream, _) = listener_bad.accept_verified().map_err(|e| e.to_string())?;
+        let env = read_frame(&mut stream, 262_144).map_err(|e| e.to_string())?;
+        let Envelope::Req { id, .. } = env else {
+            return Err("expected hello req".to_string());
+        };
+        let bad_hello = sample_hello_result(
+            ProtocolVersion::new(3, 0, 0),
+            ProtocolVersion::new(3, 0, 0),
+            ProtocolVersion::new(3, 0, 0),
+        );
+        let result = json_map(serde_json::to_value(&bad_hello).map_err(|e| e.to_string())?);
+        write_frame(&mut stream, &Envelope::ResOk { id, result }, 262_144)
+            .map_err(|e| e.to_string())?;
+        // Client must close without sending register.
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        match read_frame(&mut stream, 262_144) {
+            Err(_) => Ok(()),
+            Ok(unexpected) => Err(format!(
+                "client must not send register after version mismatch, got {unexpected:?}"
+            )),
+        }
+    });
+
+    let mut client_bad = CtlClient::connect(&sock_bad, Duration::from_secs(2))?;
+    let bad_outcome = perform_hello_and_register(&mut client_bad, "harness-sim-bad", None);
+    assert!(
+        matches!(bad_outcome, Err(CtlError::UnsupportedVersion(_))),
+        "expected UnsupportedVersion from rogue 3.0.0 hub, got {bad_outcome:?}"
+    );
+    drop(client_bad);
+    srv_bad.join().map_err(|_| "bad peer panicked")??;
+
+    // Verify share/owo/components/harness.json advertises SemVer 2.0.0 per component-manifest.schema.json.
+    let manifest_path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/owo/components/harness.json");
+    let manifest: Value = serde_json::from_str(&fs::read_to_string(&manifest_path)?)?;
+    assert_eq!(manifest["protocol_version"], json!("2.0.0"));
+    assert_eq!(manifest["min_protocol_version"], json!("2.0.0"));
+
+    Ok(())
+}
+
+#[test]
+fn fuzz_malformed_missing_and_out_of_range_negotiated_semver_fail_closed()
+-> Result<(), Box<dyn Error>> {
+    let hello = build_hello_params("harness-fuzz");
+
+    let base_hello = |neg_val: Option<Value>| -> Value {
+        let mut obj = json_map(json!({
+            "protocol": PROTOCOL_NAME,
+            "server_protocol_version": "2.0.0",
+            "server_min_protocol_version": "2.0.0",
+            "daemon_version": "0.3.0",
+            "session_id": "ses_0123456789abcdef",
+            "max_frame_bytes": 262_144,
+            "ping_interval_ms": 15_000,
+            "idle_timeout_ms": 45_000,
+            "capabilities": [],
+            "snapshot": {
+                "theme_preset": "owo_brass",
+                "config_rev": 1
+            }
+        }));
+        if let Some(v) = neg_val {
+            obj.insert("negotiated_protocol_version".to_string(), v);
+        }
+        Value::Object(obj)
+    };
+
+    // 1. Malformed or missing negotiated_protocol_version must fail deserialization with zero panics.
+    let oversized = "2.".to_string() + &"0".repeat(10_000) + ".0";
+    let malformed_cases: Vec<Option<Value>> = vec![
+        None,
+        Some(Value::Null),
+        Some(json!(1)),
+        Some(json!(2)),
+        Some(json!("")),
+        Some(json!("2")),
+        Some(json!("2.0")),
+        Some(json!("2.0.0.0")),
+        Some(json!("2.0.0-alpha")),
+        Some(json!("2.0.0+build.1")),
+        Some(json!("02.0.0")),
+        Some(json!("2.00.0")),
+        Some(json!("v2.0.0")),
+        Some(json!("2.a.0")),
+        Some(json!("99999.0.0")),
+        Some(json!("1.0.0-legacy")),
+        Some(json!(oversized)),
+    ];
+    for case in malformed_cases {
+        let parsed = serde_json::from_value::<HelloResult>(base_hello(case.clone()));
+        assert!(
+            parsed.is_err(),
+            "malformed/missing negotiated_protocol_version {case:?} must fail closed"
+        );
+    }
+
+    // 2. Syntactically valid SemVer strings outside [2.0.0, 2.0.0] must fail closed.
+    for out_of_range in ["0.0.0", "1.0.0", "1.9.9", "2.0.1", "2.1.0", "3.0.0", "65535.0.0"] {
+        let mut payload = json_map(base_hello(Some(json!(out_of_range))));
+        payload.insert("server_protocol_version".to_string(), json!(out_of_range));
+        payload.insert("server_min_protocol_version".to_string(), json!(out_of_range));
+        let parsed: HelloResult = serde_json::from_value(Value::Object(payload))?;
+        let res = validate_negotiated_hello(&hello, &parsed);
+        assert!(
+            matches!(res, Err(CtlError::UnsupportedVersion(_))),
+            "out-of-range negotiated_protocol_version '{out_of_range}' must return UnsupportedVersion, got {res:?}"
+        );
+    }
 
     Ok(())
 }
