@@ -29,6 +29,7 @@ Route natural-language requests (e.g., *"spin up 3 sessions in mux and rename th
 | OwO Speak | `owo_speak_*` | `off` — opt-in Touch ID / Micro-Approval Card for `.owoe` vaults & models |
 | OwO Hardware | `owo_hardware_*` | `allow` — `system.factory_wipe`, `espflash`, Vial EEPROM writes -> `prompt-user` |
 | OwO Macros | `owo_macros_*` | `read-only` — `macros.toml` writes (actions, keypad profile, hop hotkey) & macro execution -> `prompt-user` |
+| OwO Room | `owo_room_*` | `read-only` — zero idle ports, zero cloud relay; `start`, `admit_peer`, `share_terminal`, `grant_terminal_input` & `room.toml` writes -> `prompt-user` (kill-switches `AllowSafety`) |
 | OwO Maker | `owo_maker_*` | `read-only` — zero cloud uploads (`ADR-0014`); baseline CAD/ECAD & `maker.toml` writes -> `prompt-user` |
 | OwO Print | `owo_print_*` | `read-only` — starting prints, FTPS uploads, heating/motion, plate-clear confirmation & `print.toml` writes -> `prompt-user` |
 | OwO Harness & Monitor | `owo_harness_*` | `read-only` — Zone A mutations/executors -> `prompt-user` |
@@ -38,8 +39,8 @@ Route natural-language requests (e.g., *"spin up 3 sessions in mux and rename th
 - **Build verification (Zone B3):**
   - Call `owo_control_verify_installed` to verify all installed OwO builds on demand (SHA-256 + `codesign` / `stapler` + offline `.sigstore.json` verification).
   - Call `owo_control_verify_build` to verify any downloaded release artifact on demand against `SHA256SUMS.txt` and its `.sigstore.json` bundle.
-- **Declarative config:** Non-secret config lives in `~/.config/owo/{owo,mux,speak,hardware,macros,maker,print,harness,mcp-policy}.toml` (`0700` dir, `0600` files, validated against `.owo-spec/schemas/v1/*.schema.json`; shell consumers read `owo config export-env`).
-- **MCP router modes:** Prefer the standalone zero-network `owo mcp` stdio router (all allowed services), single-service `owo mcp --service control|config|mux|speak|hardware|macros|maker|print|harness`, or one of the 3 canonical Persona Suite profiles `owo mcp --profile dev|maker|hardware` (`dev`: `owo-control`, `owo-harness`, `owo-mux`, `owo-speak`, `owo-macros`; `maker`: `owo-maker`, `owo-print`, alongside official Figma MCP; `hardware`: `owo-hardware-terminal`, `owo-hardware-pad`).
+- **Declarative config:** Non-secret config lives in `~/.config/owo/{owo,mux,speak,hardware,macros,room,maker,print,harness,mcp-policy}.toml` (`0700` dir, `0600` files, validated against `.owo-spec/schemas/v1/*.schema.json`; shell consumers read `owo config export-env`).
+- **MCP router modes:** Prefer the standalone zero-network `owo mcp` stdio router (all allowed services), single-service `owo mcp --service control|config|mux|speak|hardware|macros|room|maker|print|harness`, or one of the 3 canonical Persona Suite profiles `owo mcp --profile dev|maker|hardware` (`dev`: `owo-control`, `owo-harness`, `owo-mux`, `owo-speak`, `owo-macros`, `owo-room`; `maker`: `owo-maker`, `owo-print`, alongside official Figma MCP; `hardware`: `owo-hardware-terminal`, `owo-hardware-pad`).
 - **External agent configs:** Manage `~/.claude.json`, `~/.codex`, `~/.gemini`, and Cursor via `owo mcp print`, `owo mcp doctor`, or interactive / approval-gated `owo mcp register --apply` instead of mutating them directly.
 
 ## 3. Missing, Stopped, or `off` Services
@@ -61,6 +62,7 @@ Per `.owo-spec/CHARTER.md` Pillar 5 (**100% Agent-User Action Parity**), every p
   - **Encrypted `OwO Speak` vaults:** unlocking `.owoe` transcripts (`16 KiB` cap, `10-min` TTL RAM lease), personal dictionary/snippet vault writes, and model installs (raw audio and Keychain keys are never exported).
   - **Destructive hardware / firmware:** `system.factory_wipe`, `espflash`, and Vial EEPROM keymap writes.
   - **Physical safety (`OwO Print`):** slicing, telemetry, `.3mf` inspection, and camera snapshots run directly; starting prints, FTPS uploads, heating and motion, plate-clear confirmation, and printer config writes always go through a 1-click Micro-Approval Card. Keep Keychain access codes secret (never echo them).
+  - **Direct P2P rooms (`OwO Room`):** status, peer/knock inspection, join link, and `AllowSafety` kill-switches (`owo_room_stop`, `owo_room_kick_peer`, `owo_room_reject_knock`, `owo_room_revoke_terminal_share`, `owo_room_mute_local`) run directly; starting a room (`owo_room_start`), admitting knocking guests (`owo_room_admit_peer`), Phase 3 terminal sharing and remote PTY input (`owo_room_share_terminal`, `owo_room_grant_terminal_input`), and `room.toml` writes (`owo_room_config_write`) always go through a 1-click Micro-Approval Card. Keep optional BYO TURN credentials in Keychain (never in `room.toml`).
   - **Zone A harness actions:** privileged mutations or script executions from Zone B.
 
 ## 5. Headless `owo ui` Launcher Contract (`owo ui <surface>[/<path>]`)
@@ -73,7 +75,7 @@ owo ui hardware/setup --detach --json
 owo ui print/jobs --detach --json
 ```
 
-- **Canonical surfaces:** `config` (shared `owo.toml`, themes, profiles, MCP policy view), `mux`, `speak`, `hardware` (Terminal & Pad configurator via `owo-hw-broker`), `macros` (OwO Macros hotkeys, keypad profiles, actions, permissions), `maker` (OwO Maker local CAD/ECAD/Blender/DFM), `harness`, `install` (3-zone add-on installer), `approve` (Micro-Approval Cards), and `print` (OwO Print). Unknown surfaces and invalid subpaths (`..`, control chars, segments starting with `-`, > 128 bytes) fail closed.
+- **Canonical surfaces:** `config` (shared `owo.toml`, themes, profiles, MCP policy view), `mux`, `speak`, `hardware` (Terminal & Pad configurator via `owo-hw-broker`), `macros` (OwO Macros hotkeys, keypad profiles, actions, permissions), `room` (OwO Room host control plane, knocking room & co-working), `maker` (OwO Maker local CAD/ECAD/Blender/DFM), `harness`, `install` (3-zone add-on installer), `approve` (Micro-Approval Cards), and `print` (OwO Print). Unknown surfaces and invalid subpaths (`..`, control chars, segments starting with `-`, > 128 bytes) fail closed.
 - **Launcher flags:**
   - `--detach`: return once the surface is open (Mux handoff complete or loopback server up and browser tab launched); daemons always pass `--detach`.
   - `--json`: print one JSON object `{"opened_in": "mux" | "browser" | "none", "url"?: "<loopback url>"}` (`"none"` with `--no-open`; `url` is present for `"browser"` and `"none"`).
