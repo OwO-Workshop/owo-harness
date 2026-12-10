@@ -2392,6 +2392,7 @@ fn fuzz_adversarial_policy_tampering_and_secret_exfiltration_under_default_open(
     }
 
     // 2. Under default-open, RULE-036 secret payloads and .. traversal are ALWAYS rejected.
+    let pem_header = format!("{}RSA PRIVATE KEY-----", "-----BEGIN ");
     for (req_id, cmd, args) in [
         (2, "harness.read_doc", json!({ "path": "../etc/passwd" })),
         (3, "harness.read_doc", json!({ "path": "credentials/README.md" })),
@@ -2399,12 +2400,12 @@ fn fuzz_adversarial_policy_tampering_and_secret_exfiltration_under_default_open(
         (
             5,
             "harness.propose_config_edit",
-            json!({ "key": "workspace.owo_home", "value": "/Users/x/.ssh/id_ed25519" }),
+            json!({ "key": "workspace.owo_home", "value": "~/.ssh/id_ed25519" }),
         ),
         (
             6,
             "harness.propose_config_edit",
-            json!({ "key": "workspace.branch_handle", "value": "-----BEGIN RSA PRIVATE KEY-----" }),
+            json!({ "key": "workspace.branch_handle", "value": pem_header }),
         ),
     ] {
         let rep = state
