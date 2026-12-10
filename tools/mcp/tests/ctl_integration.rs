@@ -2245,7 +2245,6 @@ fn sim_policy_toggles_across_owod_and_control_sock() -> Result<(), Box<dyn Error
     let sock_path = sock_dir.join("control.sock");
 
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir.clone(), None));
-    let state = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir.clone()));
     let peer = mock_peer(CallerOrigin::AgentMcp);
 
     let invoke_ctl = |id: u64,
@@ -2268,7 +2267,6 @@ fn sim_policy_toggles_across_owod_and_control_sock() -> Result<(), Box<dyn Error
         )
         .ok_or_else(|| "missing ctl reply".into())
     };
-    let _ = &state;
 
     // Helper: send one Service RPC v1 tools/call over direct control.sock.
     let invoke_direct = |name: &str, args: Value| -> Result<RpcResponse, Box<dyn Error>> {
@@ -2434,13 +2432,16 @@ fn fuzz_adversarial_policy_tampering_and_secret_exfiltration_under_default_open(
     assert_eq!(load_harness_mcp_policy(&config_dir).service_tier, McpPolicyTier::Off);
     fs::remove_file(&policy_path)?;
 
-    // 4. Malformed TOML / invalid schema_version / invalid fail_closed_on_invalid all fail closed.
+    // 4. Malformed TOML / invalid schema_version / invalid fail_closed_on_invalid / bad arrays all fail closed.
     for bad in [
         "not valid toml line without equals\n",
         "schema_version = 2\n[services.harness]\nmode = \"allow\"\n",
         "schema_version = 1\nfail_closed_on_invalid = false\n",
         "schema_version = 1\n[services.harness]\nmode = \"allow\"\nallow_execution = \"maybe\"\n",
         "schema_version = 1\n[services.harness]\ntool_denylist = [unterminated\n",
+        "schema_version = 1\n[services.harness]\ntool_denylist = [\"propose_config_edit\"\n\"request_script_action\"]\n",
+        "schema_version = 1\n[services.harness]\ntool_denylist = [\"a\",,\"b\"]\n",
+        "schema_version = 1\n[actions]\nowo_harness_info = \"read-only\"\n",
     ] {
         fs::write(&policy_path, bad)?;
         fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
@@ -2450,6 +2451,60 @@ fn fuzz_adversarial_policy_tampering_and_secret_exfiltration_under_default_open(
             "bad policy must fail closed: {bad:?}"
         );
     }
+
+    // 5. Review ratchet cases: precedence (default_action=deny + action=allow),
+    //    tool_prompt_list under read-only does NOT weaken ReadOnly,
+    //    quoted TOML keys, [[other]] section isolation, and explicit prompt-user on read-only tool.
+    fs::write(
+        &policy_path,
+        concat!(
+            "schema_version = 1\n",
+            "default_action = \"deny\"\n",
+            "[[other]]\n",
+            "default_action = \"allow\"\n",
+            "[actions]\n",
+            "\"owo_harness_info\" = \"allow\"\n",
+            "\"owo_harness_read_doc\" = \"prompt-user\"\n",
+        ),
+    )?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
+    let prec = load_harness_mcp_policy(&config_dir);
+    assert_eq!(prec.service_tier, McpPolicyTier::Deny);
+    assert_eq!(prec.effective_tier("info", false), McpPolicyTier::Allow);
+    assert_eq!(prec.effective_tier("read_doc", false), McpPolicyTier::PromptUser);
+    assert_eq!(prec.effective_tier("list_skills", false), McpPolicyTier::Deny);
+
+    // Explicit per-action prompt-user on read-only read_doc enforces ApprovalRequired on owod.sock.
+    let prompt_read = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 99,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.read_doc",
+                    "arguments": { "path": "harness/rules/AGENTS.md" }
+                })),
+            },
+            &agent_peer,
+        )
+        .ok_or("missing prompt_read reply")?;
+    match prompt_read {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::ApprovalRequired),
+        other => return Err(format!("expected ApprovalRequired for read_doc, got {other:?}").into()),
+    }
+
+    // tool_prompt_list under read-only must NOT weaken ReadOnly to PromptUser.
+    fs::write(
+        &policy_path,
+        concat!(
+            "schema_version = 1\n",
+            "[services.harness]\n",
+            "mode = \"read-only\"\n",
+            "tool_prompt_list = [\"propose_config_edit\"]\n",
+        ),
+    )?;
+    let ro_prompt = load_harness_mcp_policy(&config_dir);
+    assert_eq!(ro_prompt.effective_tier("propose_config_edit", true), McpPolicyTier::ReadOnly);
 
     Ok(())
 }

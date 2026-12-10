@@ -107,6 +107,18 @@ impl SyncRequest {
     }
 }
 
+/// Shared privilege classification used by both `owod.sock` (`ctl.rs`) and direct `control.sock`.
+pub(crate) fn is_privileged_action(
+    action: &str,
+    args: &Map<String, Value>,
+) -> Result<bool, String> {
+    match action {
+        "propose_config_edit" | "request_script_action" => Ok(true),
+        "sync" => Ok(!parse_sync_request(args)?.is_read_only()),
+        _ => Ok(false),
+    }
+}
+
 /// Parses and validates `harness.sync` arguments, rejecting conflicting modes.
 pub(crate) fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncRequest, String> {
     reject_extra_keys(
@@ -249,7 +261,7 @@ impl HarnessContext {
         vec![
             ServiceToolDef {
                 name: "owo_harness_info".to_string(),
-                description: "Inspect $OWO_HOME layout, non-secret harness.toml status (auto_execute_in_zone_b: false), and non-secret machine.env key names (read-only).".to_string(),
+                description: "Inspect $OWO_HOME layout, non-secret harness.toml status, and non-secret machine.env key names (read-only).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
@@ -349,7 +361,7 @@ impl HarnessContext {
             },
             ServiceToolDef {
                 name: "owo_harness_propose_config_edit".to_string(),
-                description: "Stage a Pillar 5 prompt-user Micro-Approval Card to edit a non-secret key in ~/.config/owo/harness.toml (never writes silently; rejects workspace.auto_execute_in_zone_b=true).".to_string(),
+                description: "Propose a non-secret edit to ~/.config/owo/harness.toml (default-open allow; stages a Pillar 5 Micro-Approval Card when opted into prompt-user).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
@@ -379,7 +391,7 @@ impl HarnessContext {
             },
             ServiceToolDef {
                 name: "owo_harness_request_script_action".to_string(),
-                description: "Stage a Pillar 5 prompt-user Micro-Approval Card for an allowlisted Zone A harness action (never auto-executed from Zone B; workspace.auto_execute_in_zone_b=false).".to_string(),
+                description: "Request an allowlisted Zone A harness action (default-open allow; stages a Pillar 5 Micro-Approval Card when opted into prompt-user).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
@@ -410,7 +422,7 @@ impl HarnessContext {
             },
             ServiceToolDef {
                 name: "owo_harness_sync".to_string(),
-                description: "Run or stage OwO Harness sync via libexec/owo-sync: read-only --doctor executes directly; mutating modes (sync, migrate, bump, uninstall) require Pillar 5 prompt-user approval.".to_string(),
+                description: "Run or stage OwO Harness sync via libexec/owo-sync (--doctor is read-only; mutating modes obey mcp-policy.toml allow / opt-in prompt-user / deny).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
@@ -428,17 +440,17 @@ impl HarnessContext {
                         "migrate": {
                             "type": "boolean",
                             "default": false,
-                            "description": "Run one-time migration from legacy concatenated rules (--migrate; requires approval)."
+                            "description": "Run one-time migration from legacy concatenated rules (--migrate; opt-in prompt-user gated)."
                         },
                         "bump": {
                             "type": "boolean",
                             "default": false,
-                            "description": "Inspect upstream pack diffs and bump pinned SHAs (bump; requires approval)."
+                            "description": "Inspect upstream pack diffs and bump pinned SHAs (bump; opt-in prompt-user gated)."
                         },
                         "uninstall": {
                             "type": "boolean",
                             "default": false,
-                            "description": "Restore latest migrate backup and remove staged plugin (--uninstall; requires approval)."
+                            "description": "Restore latest migrate backup and remove staged plugin (--uninstall; opt-in prompt-user gated)."
                         },
                         "dry_run": {
                             "type": "boolean",
@@ -983,14 +995,8 @@ impl ServiceHandler for HarnessContext {
             .name
             .strip_prefix("owo_harness_")
             .unwrap_or(&params.name);
-        let is_privileged = match action {
-            "propose_config_edit" | "request_script_action" => true,
-            "sync" => {
-                let args_obj = expect_object_args(&params.arguments)?;
-                !parse_sync_request(args_obj)?.is_read_only()
-            }
-            _ => false,
-        };
+        let args_obj = expect_object_args(&params.arguments)?;
+        let is_privileged = is_privileged_action(action, args_obj)?;
         let policy = load_harness_mcp_policy(&self.config_dir);
         let effective = policy.effective_tier(action, is_privileged);
         match effective {

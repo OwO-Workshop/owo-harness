@@ -35,7 +35,7 @@ use crate::security::{
 use crate::state::{
     build_state_publish_params, count_pending_approvals, snapshot_from_monitor_json,
 };
-use crate::tools::{HarnessContext, SERVICE_NAME, parse_sync_request};
+use crate::tools::{HarnessContext, SERVICE_NAME, is_privileged_action};
 
 /// Capabilities advertised by `owo-harness` in `hello` and `register`.
 const HARNESS_CAPABILITIES: &[&str] = &[
@@ -649,18 +649,14 @@ impl HarnessCtlState {
         }
 
         // 4. Locate command metadata and enforce fail-closed `mcp-policy.toml`.
-        let is_privileged = match action {
-            "propose_config_edit" | "request_script_action" => true,
-            "sync" => match parse_sync_request(&req.arguments) {
-                Ok(sync_req) => !sync_req.is_read_only(),
-                Err(msg) => {
-                    return Envelope::ResErr {
-                        id,
-                        error: ErrorObject::new(ErrorCode::InvalidParams, msg),
-                    };
-                }
-            },
-            _ => false,
+        let is_privileged = match is_privileged_action(action, &req.arguments) {
+            Ok(flag) => flag,
+            Err(msg) => {
+                return Envelope::ResErr {
+                    id,
+                    error: ErrorObject::new(ErrorCode::InvalidParams, msg),
+                };
+            }
         };
         let policy = load_harness_mcp_policy(&self.ctx.config_dir);
         let effective = policy.effective_tier(action, is_privileged);
@@ -689,8 +685,8 @@ impl HarnessCtlState {
             McpPolicyTier::ReadOnly | McpPolicyTier::PromptUser | McpPolicyTier::Allow => {}
         }
 
-        // 5. Opt-in Pillar 5 `prompt-user` approval_token gate on privileged actions.
-        if is_privileged && effective == McpPolicyTier::PromptUser {
+        // 5. Opt-in Pillar 5 `prompt-user` approval_token gate (privileged or explicit per-action).
+        if effective == McpPolicyTier::PromptUser {
             match req.approval_token.as_deref() {
                 None => {
                     let apr_id = mint_approval_id();

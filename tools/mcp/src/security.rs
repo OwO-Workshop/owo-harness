@@ -64,6 +64,7 @@ pub struct HarnessTomlSummary {
     pub exists: bool,
     pub valid: bool,
     pub auto_execute_in_zone_b: bool,
+    /// Retained as `false` for JSON wire compatibility with `owo_harness_info` consumers.
     pub zone_b_policy_violation: bool,
     pub default_merge_level: Option<String>,
     pub pull_only_harness: Option<bool>,
@@ -650,13 +651,14 @@ pub fn resolve_fallback_theme(config_dir: &Path) -> ThemePreset {
 }
 
 /// MCP policy tier for the `harness` service (`~/.config/owo/mcp-policy.toml`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Ordered from least strict (`Allow`) to most strict (`Off`) for `Ord::max` merging.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum McpPolicyTier {
-    Off,
-    Deny,
-    ReadOnly,
-    PromptUser,
     Allow,
+    PromptUser,
+    ReadOnly,
+    Deny,
+    Off,
 }
 
 impl McpPolicyTier {
@@ -679,23 +681,12 @@ impl McpPolicyTier {
         }
     }
 
+    /// Parses a per-action decision (`allow`, `prompt-user`, `deny`) per `mcp-policy.schema.json`.
     #[must_use]
-    const fn strictness(self) -> u8 {
-        match self {
-            Self::Off => 4,
-            Self::Deny => 3,
-            Self::ReadOnly => 2,
-            Self::PromptUser => 1,
-            Self::Allow => 0,
-        }
-    }
-
-    #[must_use]
-    const fn stricter(self, other: Self) -> Self {
-        if self.strictness() >= other.strictness() {
-            self
-        } else {
-            other
+    pub fn parse_action_decision(raw: &str) -> Option<Self> {
+        match Self::parse(raw)? {
+            tier @ (Self::Allow | Self::PromptUser | Self::Deny) => Some(tier),
+            Self::ReadOnly | Self::Off => None,
         }
     }
 }
@@ -740,25 +731,39 @@ impl HarnessMcpPolicy {
     }
 
     /// Resolves the effective tier for `action` (bare, `harness.<action>`, or `owo_harness_<action>`).
+    ///
+    /// Precedence (highest to lowest, per `mcp-policy.schema.json`):
+    /// 1. Fail-closed / explicit `Off`
+    /// 2. `tool_denylist` -> `Deny`
+    /// 3. Per-action `[actions]` / `[services.harness.{actions,rules}]` (overrides `service_tier`)
+    /// 4. `service_tier` (service-level `PromptUser` on non-mutating actions resolves to `Allow`)
+    /// 5. `tool_prompt_list` (tightens to at least `PromptUser`, never weakens `ReadOnly`/`Deny`)
+    /// 6. `allow_execution = false` (downgrades mutating `Allow` to `PromptUser`)
     #[must_use]
     pub fn effective_tier(&self, action: &str, is_mutating: bool) -> McpPolicyTier {
-        if matches!(self.service_tier, McpPolicyTier::Off | McpPolicyTier::Deny) {
-            return self.service_tier;
+        if self.service_tier == McpPolicyTier::Off {
+            return McpPolicyTier::Off;
         }
         let bare = normalize_harness_action(action);
         if list_matches_action(&self.tool_denylist, bare) {
             return McpPolicyTier::Deny;
         }
 
-        let mut explicit = self.action_rules.get(bare).copied();
+        let mut base = match self.action_rules.get(bare).copied() {
+            Some(tier) => tier,
+            None => {
+                if !is_mutating && self.service_tier == McpPolicyTier::PromptUser {
+                    McpPolicyTier::Allow
+                } else {
+                    self.service_tier
+                }
+            }
+        };
+
         if list_matches_action(&self.tool_prompt_list, bare) {
-            explicit = Some(match explicit {
-                Some(prev) => prev.stricter(McpPolicyTier::PromptUser),
-                None => McpPolicyTier::PromptUser,
-            });
+            base = base.max(McpPolicyTier::PromptUser);
         }
 
-        let base = explicit.unwrap_or(self.service_tier);
         if is_mutating && !self.allow_execution && base == McpPolicyTier::Allow {
             McpPolicyTier::PromptUser
         } else {
@@ -780,6 +785,31 @@ fn list_matches_action(list: &[String], bare_action: &str) -> bool {
         .any(|entry| normalize_harness_action(entry) == bare_action)
 }
 
+fn parse_toml_key(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let inner = rest.strip_suffix('"')?;
+        if inner.is_empty() || inner.contains('"') {
+            return None;
+        }
+        return Some(inner);
+    }
+    if let Some(rest) = trimmed.strip_prefix('\'') {
+        let inner = rest.strip_suffix('\'')?;
+        if inner.is_empty() || inner.contains('\'') {
+            return None;
+        }
+        return Some(inner);
+    }
+    if trimmed.contains('"') || trimmed.contains('\'') {
+        return None;
+    }
+    Some(trimmed)
+}
+
 fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
     let trimmed = raw.trim();
     let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?.trim();
@@ -787,19 +817,63 @@ fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
         return Some(Vec::new());
     }
     let mut out = Vec::new();
-    for item in inner.split(',') {
-        let tok = item.trim();
-        if tok.is_empty() {
-            continue;
+    let bytes = inner.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
         }
-        let unquoted = tok
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .or_else(|| tok.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))?;
-        if unquoted.is_empty() {
+        if i >= bytes.len() {
+            break;
+        }
+        let quote = bytes[i];
+        if quote != b'"' && quote != b'\'' {
             return None;
         }
-        out.push(unquoted.to_string());
+        i += 1;
+        let mut item = String::new();
+        let mut closed = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if quote == b'"' && b == b'\\' {
+                i += 1;
+                if i >= bytes.len() {
+                    return None;
+                }
+                item.push(bytes[i] as char);
+                i += 1;
+                continue;
+            }
+            if b == quote {
+                closed = true;
+                i += 1;
+                break;
+            }
+            let ch = inner[i..].chars().next()?;
+            item.push(ch);
+            i += ch.len_utf8();
+        }
+        if !closed || item.is_empty() {
+            return None;
+        }
+        out.push(item);
+
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() {
+            if bytes[i] != b',' {
+                return None;
+            }
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            // Reject consecutive commas like ["a",, "b"].
+            if i < bytes.len() && bytes[i] == b',' {
+                return None;
+            }
+        }
     }
     Some(out)
 }
@@ -847,7 +921,7 @@ fn insert_stricter_rule(
     let key = action.to_string();
     rules
         .entry(key)
-        .and_modify(|existing| *existing = existing.stricter(tier))
+        .and_modify(|existing| *existing = (*existing).max(tier))
         .or_insert(tier);
 }
 
@@ -860,20 +934,10 @@ fn insert_stricter_rule(
 #[must_use]
 pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
     let path = config_dir.join("mcp-policy.toml");
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return HarnessMcpPolicy::default_open(),
+    let raw = match read_private_toml(&path, "mcp-policy.toml") {
+        Ok(Some(contents)) => contents,
+        Ok(None) => return HarnessMcpPolicy::default_open(),
         Err(_) => return HarnessMcpPolicy::fail_closed(),
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_DOC_BYTES as u64 {
-        return HarnessMcpPolicy::fail_closed();
-    }
-    let mode = meta.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return HarnessMcpPolicy::fail_closed();
-    }
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return HarnessMcpPolicy::fail_closed();
     };
 
     let mut section = String::new();
@@ -893,7 +957,7 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
             continue;
         }
         if stripped.starts_with("[[") && stripped.ends_with("]]") {
-            section.clear();
+            section = "[[".to_string();
             continue;
         }
         if let Some(header) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
@@ -904,7 +968,10 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
             parse_error = true;
             break;
         };
-        let key = k.trim();
+        let Some(key) = parse_toml_key(k) else {
+            parse_error = true;
+            break;
+        };
         let mut val = v.trim().to_string();
         if val.starts_with('[') {
             let mut depth = bracket_balance(&val);
@@ -983,7 +1050,7 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
                 }
             }
             ("services.harness.rules" | "services.harness.actions", rule_action) => {
-                match McpPolicyTier::parse(val) {
+                match McpPolicyTier::parse_action_decision(val) {
                     Some(tier) => insert_stricter_rule(
                         &mut action_rules,
                         normalize_harness_action(rule_action),
@@ -995,7 +1062,7 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
                     }
                 }
             }
-            ("actions", wire_tool) => match McpPolicyTier::parse(val) {
+            ("actions", wire_tool) => match McpPolicyTier::parse_action_decision(val) {
                 Some(tier) => {
                     if let Some(bare) = wire_tool.strip_prefix("owo_harness_") {
                         insert_stricter_rule(&mut action_rules, bare, tier);
