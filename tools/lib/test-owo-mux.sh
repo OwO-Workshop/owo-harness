@@ -520,7 +520,7 @@ run_helper 'owo_ui_open "print/$max_subpath" --detach' "OWO_BIN=$stub_owo" "max_
 assert_last_argv "owo_ui_open accepts 128-byte subpath boundary" \
     ui "print/$max_subpath" --detach
 
-for valid_surface in config mux speak hardware macros maker harness install approve print; do
+for valid_surface in config mux speak hardware macros maker harness install approve print room; do
     rm -f "$call_log"
     run_helper "owo_ui_open '$valid_surface' --detach" "OWO_BIN=$stub_owo" >/dev/null
     assert_last_argv "owo_ui_open accepts canonical surface $valid_surface" \
@@ -533,6 +533,7 @@ for bad_ui_case in \
     'owo_ui_open' \
     'owo_ui_open "" print' \
     'owo_ui_open bogus' \
+    'owo_ui_open rooms' \
     'owo_ui_open control' \
     'owo_ui_open print/' \
     'owo_ui_open print//jobs' \

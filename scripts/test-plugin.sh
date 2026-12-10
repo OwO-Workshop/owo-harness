@@ -1092,6 +1092,7 @@ for required in (
     "owo_macros_*",
     "owo_maker_*",
     "owo_print_*",
+    "owo_room_*",
     "owo_harness_*",
     "owo ui config",
     "owo config",
@@ -1144,6 +1145,8 @@ for required in (
     "OwO Maker",
     "print.toml",
     "OwO Print",
+    "room.toml",
+    "OwO Room",
     "Terminal & Pad configurator",
 ):
     assert required in body, f"skills/owo/SKILL.md missing required contract term: {required}"
@@ -1160,13 +1163,27 @@ for print_safety in (
 ):
     assert print_safety in pillar5.group(0), f"Pillar 5 section missing OwO Print physical-safety term: {print_safety}"
 
+for room_safety in (
+    "OwO Room",
+    "owo_room_start",
+    "owo_room_admit_peer",
+    "owo_room_share_terminal",
+    "owo_room_grant_terminal_input",
+    "AllowSafety",
+    "BYO TURN",
+):
+    assert room_safety in pillar5.group(0), f"Pillar 5 section missing OwO Room gate term: {room_safety}"
+
 assert re.search(r"~/.config/owo/\{[^}]*\bmacros\b[^}]*\}\.toml", body), "config list must include macros"
 assert re.search(r"~/.config/owo/\{[^}]*\bmaker\b[^}]*\}\.toml", body), "config list must include maker"
 assert re.search(r"~/.config/owo/\{[^}]*\bprint\b[^}]*\}\.toml", body), "config list must include print"
+assert re.search(r"~/.config/owo/\{[^}]*\broom\b[^}]*\}\.toml", body), "config list must include room"
 assert re.search(r"owo mcp --service [^\s`]*\bmacros\b", body), "--service list must include macros"
 assert re.search(r"owo mcp --service [^\s`]*\bmaker\b", body), "--service list must include maker"
 assert re.search(r"owo mcp --service [^\s`]*\bprint\b", body), "--service list must include print"
+assert re.search(r"owo mcp --service [^\s`]*\broom\b", body), "--service list must include room"
 assert re.search(r"\|\s*OwO Print\s*\|\s*`owo_print_\*`\s*\|\s*`read-only`", body), "service table must include OwO Print row with read-only default tier"
+assert re.search(r"\|\s*OwO Room\s*\|\s*`owo_room_\*`\s*\|\s*`read-only`", body), "service table must include OwO Room row with read-only default tier"
 assert not re.search(r"hardware studio", text, re.IGNORECASE), "must not reference retired 'Hardware Studio' name"
 assert not re.search(r"terminal-space\s+`?WKWebView`?", text, re.IGNORECASE), "must not describe owo-ui:// as terminal-space WKWebView"
 assert not re.search(r"Center-Stage surfaces", text), "must not list owo-ui:// as a Center-Stage settings surface"
@@ -1175,6 +1192,7 @@ assert launcher, "missing owo ui launcher section"
 assert "`macros`" in launcher.group(0), "launcher surface list must include macros"
 assert "`maker`" in launcher.group(0), "launcher surface list must include maker"
 assert "`print`" in launcher.group(0), "launcher surface list must include print"
+assert "`room`" in launcher.group(0), "launcher surface list must include room"
 PY
 
 # 9. cleanup-comments ratchet: only a new keep raises the ceiling, by one, in the commit that adds it.
