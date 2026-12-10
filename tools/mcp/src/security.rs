@@ -605,39 +605,62 @@ pub fn apply_toml_key_update(raw: &str, key: &str, value: &Value) -> Result<Stri
     let toml_val = format_toml_value(value)?;
     let assignment = format!("{target_field} = {toml_val}");
 
-    let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
+    let raw_lines: Vec<&str> = raw.lines().collect();
+    let mut lines: Vec<String> = Vec::with_capacity(raw_lines.len() + 4);
     let mut has_schema_version = false;
     let mut current_section = String::new();
     let mut replaced = false;
     let mut section_insert_idx: Option<usize> = None;
+    let mut skip_multiline_array = false;
 
-    for (idx, line) in lines.iter_mut().enumerate() {
-        let stripped = strip_toml_comment(line).to_string();
+    for raw_line in raw_lines {
+        let stripped = strip_toml_comment(raw_line);
+        if skip_multiline_array {
+            if stripped.contains(']') {
+                skip_multiline_array = false;
+            }
+            continue;
+        }
         if stripped.is_empty() {
+            lines.push(raw_line.to_string());
             continue;
         }
         if let Some(header) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             current_section = header.trim().to_string();
+            lines.push(raw_line.to_string());
             if current_section == target_section {
-                section_insert_idx = Some(idx + 1);
+                section_insert_idx = Some(lines.len());
             }
             continue;
         }
-        if let Some((k, _)) = stripped.split_once('=') {
+        if let Some((k, v)) = stripped.split_once('=') {
             let k_trim = k.trim();
+            let v_trim = v.trim();
             if current_section.is_empty() && k_trim == "schema_version" {
                 has_schema_version = true;
             }
             if !replaced && current_section == target_section && k_trim == target_field {
-                *line = assignment.clone();
+                lines.push(assignment.clone());
                 replaced = true;
+                if v_trim.starts_with('[') && !v_trim.contains(']') {
+                    skip_multiline_array = true;
+                }
+                if current_section == target_section {
+                    section_insert_idx = Some(lines.len());
+                }
+                continue;
             } else if !replaced && current_section.is_empty() && k_trim == key {
-                *line = format!("{key} = {toml_val}");
+                lines.push(format!("{key} = {toml_val}"));
                 replaced = true;
+                if v_trim.starts_with('[') && !v_trim.contains(']') {
+                    skip_multiline_array = true;
+                }
+                continue;
             }
         }
+        lines.push(raw_line.to_string());
         if current_section == target_section {
-            section_insert_idx = Some(idx + 1);
+            section_insert_idx = Some(lines.len());
         }
     }
 

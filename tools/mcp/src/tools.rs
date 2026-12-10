@@ -1569,8 +1569,19 @@ impl HarnessContext {
             if s.len() > 2048 || s.contains('\0') {
                 return Err("'summary' exceeds 2048-byte limit or contains NUL".to_string());
             }
-            if is_secret_path(Path::new(s)) {
-                return Err("RULE-036: refused secret path in 'summary'".to_string());
+            if s.contains("..") || is_secret_path(Path::new(s)) {
+                return Err("RULE-036: refused traversal or secret path in 'summary'".to_string());
+            }
+            let summary_path = Path::new(s);
+            if let Ok(meta) = fs::symlink_metadata(summary_path) {
+                if meta.file_type().is_symlink() {
+                    return Err("RULE-036: refused symlink path in 'summary'".to_string());
+                }
+                if let Ok(canon) = fs::canonicalize(summary_path)
+                    && is_secret_path(&canon)
+                {
+                    return Err("RULE-036: refused secret path in 'summary'".to_string());
+                }
             }
             cli_args.push("--summary".to_string());
             cli_args.push(s.to_string());
@@ -1933,8 +1944,14 @@ impl HarnessContext {
                     .resolve_harness_tool("tools/macros/new-ticket.sh")
                     .ok_or_else(|| "tools/macros/new-ticket.sh not found".to_string())?;
                 let mut argv = vec![script.to_string_lossy().into_owned()];
-                if !validated_args.iter().any(|a| a == "--yes" || a == "-y" || a == "--non-interactive") {
+                if !validated_args
+                    .iter()
+                    .any(|a| a == "--yes" || a == "-y" || a == "--non-interactive")
+                {
                     argv.push("--yes".to_string());
+                }
+                if !validated_args.iter().any(|a| a == "--no-launch") {
+                    argv.push("--no-launch".to_string());
                 }
                 argv.extend(validated_args.iter().cloned());
                 Ok((PathBuf::from("bash"), argv))
@@ -1944,8 +1961,14 @@ impl HarnessContext {
                     .resolve_harness_tool("tools/macros/new-chat.sh")
                     .ok_or_else(|| "tools/macros/new-chat.sh not found".to_string())?;
                 let mut argv = vec![script.to_string_lossy().into_owned()];
-                if !validated_args.iter().any(|a| a == "--yes" || a == "-y" || a == "--non-interactive") {
+                if !validated_args
+                    .iter()
+                    .any(|a| a == "--yes" || a == "-y" || a == "--non-interactive")
+                {
                     argv.push("--yes".to_string());
+                }
+                if !validated_args.iter().any(|a| a == "--no-launch") {
+                    argv.push("--no-launch".to_string());
                 }
                 argv.extend(validated_args.iter().cloned());
                 Ok((PathBuf::from("bash"), argv))
@@ -2266,10 +2289,43 @@ fn validate_safe_path_arg(field: &str, value: &str) -> Result<(), String> {
     if value.contains("..") {
         return Err(format!("'{field}' rejected by path traversal guard"));
     }
-    if is_secret_path(Path::new(value)) {
+    let path = Path::new(value);
+    if is_secret_path(path) {
         return Err(format!(
             "'{field}' rejected by RULE-036 secret-path guard"
         ));
+    }
+    if !value.starts_with("http://") && !value.starts_with("https://") {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "'{field}' rejected: symlink paths are forbidden under RULE-036"
+                ));
+            }
+            if let Ok(canon) = fs::canonicalize(path)
+                && is_secret_path(&canon)
+            {
+                return Err(format!(
+                    "'{field}' rejected by RULE-036 secret-path guard"
+                ));
+            }
+        } else if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Ok(pmeta) = fs::symlink_metadata(parent)
+        {
+            if pmeta.file_type().is_symlink() {
+                return Err(format!(
+                    "'{field}' rejected: symlink parent directory is forbidden under RULE-036"
+                ));
+            }
+            if let Ok(canon) = fs::canonicalize(parent)
+                && is_secret_path(&canon)
+            {
+                return Err(format!(
+                    "'{field}' rejected by RULE-036 secret-path guard"
+                ));
+            }
+        }
     }
     Ok(())
 }

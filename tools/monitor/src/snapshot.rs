@@ -232,6 +232,14 @@ fn collect_disk_by_project_bounded(root: &Path, markers: &[String]) -> DirUsage 
         return Vec::new();
     };
 
+    let stdout_handle = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = stdout.take(256 * 1024).read_to_string(&mut buf);
+            buf
+        })
+    });
+
     let deadline = Instant::now() + SNAPSHOT_DU_TIMEOUT;
     loop {
         match child.try_wait() {
@@ -240,6 +248,9 @@ fn collect_disk_by_project_bounded(root: &Path, markers: &[String]) -> DirUsage 
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(handle) = stdout_handle {
+                        let _ = handle.join();
+                    }
                     return Vec::new();
                 }
                 std::thread::sleep(Duration::from_millis(20));
@@ -248,10 +259,9 @@ fn collect_disk_by_project_bounded(root: &Path, markers: &[String]) -> DirUsage 
         }
     }
 
-    let mut buf = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_string(&mut buf);
-    }
+    let buf = stdout_handle
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
     let mut usage = parse_du(&buf, &root_str);
     usage.sort_by_key(|(_, bytes_used)| std::cmp::Reverse(*bytes_used));
     usage

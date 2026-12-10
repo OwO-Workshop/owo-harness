@@ -1011,5 +1011,50 @@ fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_pan
         .is_err()
     );
 
+    // 6. Symlink escape refused in proof --attach, proof --summary, and sync --repo (RULE-036).
+    let secret_target = tmp.path().join("owo_home/credentials/README.md");
+    let innocent_link = tmp.path().join("innocent.txt");
+    symlink(&secret_target, &innocent_link)?;
+    assert!(
+        ctx.execute_tool(
+            "owo_harness_proof",
+            &json!({
+                "title": "Symlink Fuzz",
+                "attach": [format!("leak={}", innocent_link.display())],
+                "no_open": true
+            }),
+        )
+        .is_err()
+    );
+    assert!(
+        ctx.execute_tool(
+            "owo_harness_proof",
+            &json!({
+                "title": "Summary Symlink Fuzz",
+                "summary": innocent_link.display().to_string(),
+                "no_open": true
+            }),
+        )
+        .is_err()
+    );
+    assert!(
+        ctx.execute_tool(
+            "owo_harness_sync",
+            &json!({ "doctor": true, "repo": innocent_link.display().to_string() }),
+        )
+        .is_err()
+    );
+
+    // 7. Multiline TOML array replacement in harness.toml leaves no dangling lines.
+    let multiline_toml = "schema_version = 1\n[monitor]\nproject_markers = [\n  \".git\",\n  \"docs\",\n]\nkeep_awake = true\n";
+    let updated_ml = owo_harness_mcp::security::apply_toml_key_update(
+        multiline_toml,
+        "monitor.project_markers",
+        &json!([".git", "Cargo.toml"]),
+    )?;
+    assert!(updated_ml.contains("project_markers = [\".git\", \"Cargo.toml\"]"));
+    assert!(!updated_ml.contains("\"docs\""));
+    assert!(updated_ml.contains("keep_awake = true"));
+
     Ok(())
 }
