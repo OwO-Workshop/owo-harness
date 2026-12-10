@@ -27,7 +27,7 @@ use owo_ctl::{
 use owo_harness_mcp::ctl::{
     HarnessCtlState, HubClientConfig, HubClientStatus, build_ability_manifest, build_hello_params,
     build_register_params, format_unsupported_version_diagnostic, is_security_error,
-    perform_hello_and_register, run_hub_client_loop, send_health_report,
+    perform_hello_and_register, run_control_socket_loop, run_hub_client_loop, send_health_report,
     should_fallback_to_standalone, validate_negotiated_hello,
 };
 use owo_harness_mcp::ipc::{
@@ -2516,6 +2516,315 @@ fn fuzz_adversarial_policy_tampering_and_secret_exfiltration_under_default_open(
     )?;
     let ro_prompt = load_harness_mcp_policy(&config_dir);
     assert_eq!(ro_prompt.effective_tier("propose_config_edit", true), McpPolicyTier::ReadOnly);
+
+    Ok(())
+}
+
+#[test]
+fn lifecycle_capability_advertised_in_hello_and_register() -> Result<(), Box<dyn Error>> {
+    let hello = build_hello_params("harness-life-cap");
+    hello.validate()?;
+    for required in ["command.invoke", "update.prepare", "update.drain", "lifecycle"] {
+        assert!(
+            hello.capabilities.iter().any(|cap| cap == required),
+            "hello.capabilities missing '{required}': {:?}",
+            hello.capabilities
+        );
+    }
+
+    let reg = build_register_params(None);
+    reg.validate()?;
+    for required in ["command.invoke", "update.prepare", "update.drain", "lifecycle"] {
+        assert!(
+            reg.capabilities.iter().any(|cap| cap == required),
+            "register.capabilities missing '{required}': {:?}",
+            reg.capabilities
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn lifecycle_close_windows_returns_zero_without_interrupting_daemon() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("life-cw")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+    let mut state = HarnessCtlState::new(ctx, Some(approvals_dir));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+
+    for (req_id, params) in [
+        (1, json!({})),
+        (2, json!({ "all": true })),
+        (3, json!({ "surface": "harness" })),
+        (4, json!({ "surface": "harness", "all": false })),
+    ] {
+        let reply = state
+            .handle_envelope(
+                Envelope::Req {
+                    id: req_id,
+                    method: "lifecycle.close_windows".to_string(),
+                    params: json_map(params),
+                },
+                &peer,
+            )
+            .ok_or("missing lifecycle.close_windows reply")?;
+        match reply {
+            Envelope::ResOk { id, result } => {
+                assert_eq!(id, req_id);
+                assert_eq!(result.get("closed_count").and_then(Value::as_u64), Some(0));
+                assert_eq!(result.len(), 1);
+            }
+            other => {
+                return Err(format!("expected ResOk for close_windows, got {other:?}").into());
+            }
+        }
+        assert!(!state.is_draining());
+        assert!(!state.quit_requested());
+    }
+    Ok(())
+}
+
+#[test]
+fn lifecycle_malformed_params_fail_closed_with_invalid_params() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("life-bad")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+    let mut state = HarnessCtlState::new(ctx, Some(approvals_dir));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+
+    let bad_cases: &[(&str, Value)] = &[
+        ("lifecycle.close_windows", json!({ "surface": 123 })),
+        ("lifecycle.close_windows", json!({ "all": "yes" })),
+        ("lifecycle.close_windows", json!({ "surface": "" })),
+        ("lifecycle.close_windows", json!({ "surface": "   " })),
+        ("lifecycle.close_windows", json!({ "unknown_key": true })),
+        ("lifecycle.quit", json!({ "reason": 42 })),
+        ("lifecycle.quit", json!({ "deadline_ms": "soon" })),
+        ("lifecycle.quit", json!({ "deadline_ms": -5 })),
+        ("lifecycle.quit", json!({ "reason": "" })),
+        ("lifecycle.quit", json!({ "reason": "   " })),
+        ("lifecycle.quit", json!({ "force": true })),
+    ];
+
+    for (idx, (method, params)) in bad_cases.iter().enumerate() {
+        let req_id = (idx as u64) + 10;
+        let reply = state
+            .handle_envelope(
+                Envelope::Req {
+                    id: req_id,
+                    method: (*method).to_string(),
+                    params: json_map(params.clone()),
+                },
+                &peer,
+            )
+            .ok_or("missing error reply")?;
+        match reply {
+            Envelope::ResErr { id, error } => {
+                assert_eq!(id, req_id);
+                assert_eq!(
+                    error.code,
+                    ErrorCode::InvalidParams,
+                    "expected InvalidParams for {method} with {params}, got {:?}",
+                    error
+                );
+            }
+            other => {
+                return Err(
+                    format!("expected ResErr for {method} with {params}, got {other:?}").into(),
+                );
+            }
+        }
+        assert!(
+            !state.quit_requested(),
+            "malformed {method} must never set quit_requested"
+        );
+    }
+
+    // Wire-level non-object params in an owo-ctl request frame must fail closed in read_frame.
+    for raw_json in [
+        r#"{"type":"req","id":1,"method":"lifecycle.quit","params":[1,2,3]}"#,
+        r#"{"type":"req","id":2,"method":"lifecycle.close_windows","params":"bad"}"#,
+    ] {
+        let payload = raw_json.as_bytes();
+        let mut framed = Vec::with_capacity(4 + payload.len());
+        framed.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        framed.extend_from_slice(payload);
+        let mut cursor = std::io::Cursor::new(framed);
+        match read_frame(&mut cursor, owo_ctl::MAX_FRAME_BYTES) {
+            Ok(env) => {
+                return Err(format!(
+                    "non-object params must be rejected fail-closed, got {env:?}"
+                )
+                .into());
+            }
+            Err(err) => {
+                assert!(
+                    !is_security_error(&err),
+                    "malformed params should be InvalidFrame/InvalidParams, not SecurityHalted: {err:?}"
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn lifecycle_quit_acks_before_exit_and_terminates_both_loops_cleanly() -> Result<(), Box<dyn Error>>
+{
+    let tmp = TempDir::new("life-quit")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+
+    let owod_sock = tmp.path().join("r").join("owod.sock");
+    let owod_listener = CtlUnixListener::bind(&owod_sock)?;
+
+    let ctl_sock = tmp.path().join("c").join("control.sock");
+    let ctl_listener = bind_secure_unix_socket(&ctl_sock)?;
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+
+    // Start local control.sock accept loop sharing `shutdown`.
+    let ctl_ctx = Arc::clone(&ctx);
+    let ctl_shutdown = Arc::clone(&shutdown);
+    let ctl_handle = thread::spawn(move || {
+        run_control_socket_loop(
+            &ctl_listener,
+            ctl_ctx,
+            ctl_shutdown,
+            Duration::from_millis(25),
+        );
+    });
+
+    // Verify control.sock is actively serving Service RPC v1 pings before lifecycle.quit.
+    {
+        let (mut rpc_stream, _peer) = connect_verified(&ctl_sock, Duration::from_secs(2))?;
+        let ping_req = RpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: json!(1),
+            method: "ping".to_string(),
+            params: json!({}),
+        };
+        write_ndjson_frame(&mut rpc_stream, &ping_req)?;
+        let mut reader = std::io::BufReader::new(rpc_stream);
+        let resp: RpcResponse = read_ndjson_frame(&mut reader)?
+            .ok_or("expected ping response from control.sock")?;
+        let ping_res: PingResult = serde_json::from_value(
+            resp.result.ok_or("expected result in ping response")?,
+        )?;
+        assert!(ping_res.ok);
+    }
+
+    // Start outbound owod.sock loop sharing `shutdown`.
+    let hub_ctx = Arc::clone(&ctx);
+    let hub_shutdown = Arc::clone(&shutdown);
+    let hub_cfg = HubClientConfig {
+        socket_path: Some(owod_sock),
+        direct_socket_path: Some(ctl_sock),
+        approvals_dir: Some(approvals_dir),
+        health_report_interval: Duration::from_secs(60),
+        state_publish_interval: Duration::from_secs(60),
+        io_timeout: Duration::from_millis(100),
+        ..HubClientConfig::default()
+    };
+    let hub_handle = thread::spawn(move || run_hub_client_loop(hub_ctx, hub_cfg, hub_shutdown));
+
+    // Mock owod accepts connection, completes hello + register, consumes initial notifies.
+    let (stream, peer) = owod_listener.accept_verified()?;
+    let mut session = CtlServerSession::new(stream, peer);
+    let hello = session.accept_hello(
+        &ServerConfig::default(),
+        "ses_0123456789abcdef".to_string(),
+        HelloSnapshot {
+            theme_preset: ThemePreset::OwoBrass,
+            config_rev: 1,
+        },
+    )?;
+    assert!(hello.capabilities.iter().any(|c| c == "lifecycle"));
+
+    let (reg_id, reg_params) = match session.recv_envelope()? {
+        Envelope::Req { id, method, params } if method == "register" => (id, params),
+        other => return Err(format!("expected register req, got {other:?}").into()),
+    };
+    let reg: RegisterParams = serde_json::from_value(Value::Object(reg_params))?;
+    reg.validate()?;
+    assert!(reg.capabilities.iter().any(|c| c == "lifecycle"));
+    let Value::Object(reg_map) = serde_json::to_value(RegisterResult {
+        registered: true,
+        service_id: reg.service_id,
+        registry_rev: 1,
+    })?
+    else {
+        return Err("register result not object".into());
+    };
+    session.send_response_ok(reg_id, reg_map)?;
+
+    // Consume initial health.report + state.publish notifies.
+    match session.recv_envelope()? {
+        Envelope::Notify { method, .. } if method == "health.report" => {}
+        other => return Err(format!("expected health.report notify, got {other:?}").into()),
+    }
+    match session.recv_envelope()? {
+        Envelope::Notify { method, .. } if method == "state.publish" => {}
+        other => return Err(format!("expected state.publish notify, got {other:?}").into()),
+    }
+
+    let max_bytes = session.max_frame_bytes();
+    let mut raw_stream = session.into_inner();
+    raw_stream.set_read_timeout(Some(Duration::from_secs(3)))?;
+
+    // 1. lifecycle.close_windows returns { closed_count: 0 } and leaves shutdown == false.
+    write_frame(
+        &mut raw_stream,
+        &Envelope::Req {
+            id: 20,
+            method: "lifecycle.close_windows".to_string(),
+            params: json_map(json!({ "all": true })),
+        },
+        max_bytes,
+    )?;
+    match read_frame(&mut raw_stream, max_bytes)? {
+        Envelope::ResOk { id: 20, result } => {
+            assert_eq!(result.get("closed_count").and_then(Value::as_u64), Some(0));
+        }
+        other => return Err(format!("unexpected close_windows reply: {other:?}").into()),
+    }
+    assert!(
+        !shutdown.load(Ordering::Acquire),
+        "lifecycle.close_windows must not set shutdown"
+    );
+
+    // 2. lifecycle.quit MUST flush { accepted: true, exiting: true } BEFORE flipping shutdown.
+    write_frame(
+        &mut raw_stream,
+        &Envelope::Req {
+            id: 21,
+            method: "lifecycle.quit".to_string(),
+            params: json_map(json!({ "reason": "user_quit", "deadline_ms": 2000 })),
+        },
+        max_bytes,
+    )?;
+    match read_frame(&mut raw_stream, max_bytes)? {
+        Envelope::ResOk { id: 21, result } => {
+            assert_eq!(result.get("accepted").and_then(Value::as_bool), Some(true));
+            assert_eq!(result.get("exiting").and_then(Value::as_bool), Some(true));
+        }
+        other => return Err(format!("unexpected lifecycle.quit reply: {other:?}").into()),
+    }
+
+    // 3. Both owod.sock loop and local control.sock loop exit cleanly.
+    let hub_status = hub_handle
+        .join()
+        .map_err(|_| "hub loop thread panicked")?;
+    assert_eq!(hub_status, HubClientStatus::Disconnected);
+    assert!(
+        shutdown.load(Ordering::Acquire),
+        "shutdown flag must be true after lifecycle.quit ACK"
+    );
+
+    ctl_handle
+        .join()
+        .map_err(|_| "control.sock loop thread panicked")?;
 
     Ok(())
 }

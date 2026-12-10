@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use owo_ctl::logging::{LogLevel, OwoLogger};
 use owo_ctl::{
     AbilityManifest, BackoffConfig, CallerOrigin, ClientIdentity, CommandInvokeParams,
-    CommandInvokeResult, CommandSpec, ConfigChangedParams, CtlClient, CtlError, DirWatcher,
-    Envelope, ErrorCode, ErrorObject, EventEmitParams, EventSpec, EventSubscribeParams,
+    CommandInvokeResult, CommandSpec, ConfigChangedParams, CtlClient, CtlError, CtlUnixListener,
+    DirWatcher, Envelope, ErrorCode, ErrorObject, EventEmitParams, EventSpec, EventSubscribeParams,
     FleetHealthEntry, FleetHealthStatus, HANDSHAKE_TIMEOUT_MS, HealthGetParams, HealthGetResult,
     HealthReportParams, HelloParams, HelloResult, HubDrainingParams, MAX_FRAME_BYTES,
     MAX_SUN_PATH_BYTES, MIN_PROTOCOL_VERSION_STR, PING_INTERVAL_MS, PROTOCOL_NAME,
@@ -24,10 +24,11 @@ use owo_ctl::{
     UpdatePrepareParams, UpdatePrepareResult, VerifiedPeer, is_valid_approval_id,
     resolve_socket_path, wait_ready,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::ipc::serve_verified_rpc_connection;
 use crate::logging::emit_log;
 use crate::security::{
     HarnessTomlSummary, McpPolicyTier, OwoTomlSummary, contains_secret_payload,
@@ -48,7 +49,63 @@ const HARNESS_CAPABILITIES: &[&str] = &[
     "theme.set",
     "update.prepare",
     "update.drain",
+    "lifecycle",
 ];
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LifecycleCloseWindowsParams {
+    #[serde(default)]
+    surface: Option<String>,
+    #[serde(default)]
+    all: Option<bool>,
+}
+
+impl LifecycleCloseWindowsParams {
+    fn validate(&self) -> Result<(), CtlError> {
+        if let Some(surface) = &self.surface
+            && surface.trim().is_empty()
+        {
+            return Err(CtlError::InvalidParams(
+                "lifecycle.close_windows surface must be non-empty".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct LifecycleCloseWindowsResult {
+    closed_count: u32,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LifecycleQuitParams {
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    deadline_ms: Option<u64>,
+}
+
+impl LifecycleQuitParams {
+    fn validate(&self) -> Result<(), CtlError> {
+        if let Some(reason) = &self.reason
+            && reason.trim().is_empty()
+        {
+            return Err(CtlError::InvalidParams(
+                "lifecycle.quit reason must be non-empty".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct LifecycleQuitResult {
+    accepted: bool,
+    exiting: bool,
+}
 
 /// Default interval between periodic `health.report` notifications to `owod`.
 const DEFAULT_HEALTH_REPORT_INTERVAL: Duration = Duration::from_millis(PING_INTERVAL_MS);
@@ -343,6 +400,7 @@ pub struct HarnessCtlState {
     cached_harness_toml: HarnessTomlSummary,
     cached_owo_toml: OwoTomlSummary,
     draining: bool,
+    quit_requested: bool,
     hub_reconnect_after_ms: Option<u64>,
 }
 
@@ -355,6 +413,7 @@ impl std::fmt::Debug for HarnessCtlState {
             .field("negotiated_protocol_semver", &self.negotiated_protocol_semver)
             .field("last_config", &self.last_config)
             .field("draining", &self.draining)
+            .field("quit_requested", &self.quit_requested)
             .finish()
     }
 }
@@ -375,6 +434,7 @@ impl HarnessCtlState {
             cached_harness_toml,
             cached_owo_toml,
             draining: false,
+            quit_requested: false,
             hub_reconnect_after_ms: None,
         }
     }
@@ -454,6 +514,12 @@ impl HarnessCtlState {
     #[must_use]
     pub const fn is_draining(&self) -> bool {
         self.draining
+    }
+
+    /// Returns whether `lifecycle.quit` has requested a clean daemon exit.
+    #[must_use]
+    pub const fn quit_requested(&self) -> bool {
+        self.quit_requested
     }
 
     /// Consumes a pending `hub.draining` reconnect delay if received.
@@ -565,6 +631,8 @@ impl HarnessCtlState {
             "theme.set" => self.handle_theme_set_req(id, params),
             "update.prepare" => self.handle_update_prepare(id, params),
             "update.drain" => self.handle_update_drain(id, params),
+            "lifecycle.close_windows" => self.handle_lifecycle_close_windows(id, params),
+            "lifecycle.quit" => self.handle_lifecycle_quit(id, params),
             other => Envelope::ResErr {
                 id,
                 error: ErrorObject::new(
@@ -913,6 +981,49 @@ impl HarnessCtlState {
         };
         serialize_res_ok(id, &result)
     }
+
+    fn handle_lifecycle_close_windows(&self, id: u64, params: Map<String, Value>) -> Envelope {
+        let req = match parse_params(
+            id,
+            "lifecycle.close_windows",
+            params,
+            LifecycleCloseWindowsParams::validate,
+        ) {
+            Ok(p) => p,
+            Err(env) => return env,
+        };
+        let _ = req.all;
+        serialize_res_ok(id, &LifecycleCloseWindowsResult { closed_count: 0 })
+    }
+
+    fn handle_lifecycle_quit(&mut self, id: u64, params: Map<String, Value>) -> Envelope {
+        let req = match parse_params(id, "lifecycle.quit", params, LifecycleQuitParams::validate) {
+            Ok(p) => p,
+            Err(env) => return env,
+        };
+        self.quit_requested = true;
+        let mut fields = Map::new();
+        if let Some(reason) = req.reason {
+            fields.insert("reason".into(), Value::String(reason));
+        }
+        if let Some(deadline_ms) = req.deadline_ms {
+            fields.insert("deadline_ms".into(), Value::from(deadline_ms));
+        }
+        emit_log(
+            self.logger.as_deref(),
+            LogLevel::Info,
+            "harness::ctl",
+            "lifecycle.quit",
+            fields,
+        );
+        serialize_res_ok(
+            id,
+            &LifecycleQuitResult {
+                accepted: true,
+                exiting: true,
+            },
+        )
+    }
 }
 
 /// Completes `hello` + `register` over an already-connected [`CtlClient`].
@@ -1089,7 +1200,7 @@ pub fn run_hub_client_loop(
     let instance_id = format!("harness-{}", std::process::id());
     let poll_timeout = config.io_timeout.min(Duration::from_millis(250));
 
-    while !shutdown.load(Ordering::Relaxed) {
+    while !shutdown.load(Ordering::Acquire) {
         state.negotiated_protocol_semver = None;
         let (mut client, hello_res) =
             match connect_and_register_session(&sock_path, &config, &instance_id, &mut reconnect) {
@@ -1103,7 +1214,7 @@ pub fn run_hub_client_loop(
                         return HubClientStatus::UnsupportedVersion;
                     }
                     let _ = reconnect.on_failure();
-                    if shutdown.load(Ordering::Relaxed) {
+                    if shutdown.load(Ordering::Acquire) {
                         break;
                     }
                     reconnect.wait_or_dir_event(watcher.as_mut());
@@ -1140,7 +1251,7 @@ pub fn run_hub_client_loop(
         let mut stream = client.into_inner();
         let mut drained_by_hub = false;
 
-        while !shutdown.load(Ordering::Relaxed) {
+        while !shutdown.load(Ordering::Acquire) {
             if last_health.elapsed() >= config.health_report_interval {
                 if let Err(err) = send_health_report_frame(
                     &mut stream,
@@ -1202,12 +1313,24 @@ pub fn run_hub_client_loop(
                     return HubClientStatus::UnsupportedVersion;
                 }
                 Ok(env) => {
-                    if let Some(reply) = state.handle_envelope(env, &peer)
-                        && let Err(err) = owo_ctl::write_frame(&mut stream, &reply, max_frame_bytes)
-                    {
+                    let write_res = if let Some(reply) = state.handle_envelope(env, &peer) {
+                        owo_ctl::write_frame(&mut stream, &reply, max_frame_bytes)
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(err) = write_res {
                         if is_security_error(&err) {
                             return HubClientStatus::SecurityHalted;
                         }
+                        if state.quit_requested() {
+                            shutdown.store(true, Ordering::Release);
+                        }
+                        break;
+                    }
+                    if state.quit_requested() {
+                        // ACK-before-exit: flush the reply onto owod.sock before flipping shutdown.
+                        let _ = stream.flush();
+                        shutdown.store(true, Ordering::Release);
                         break;
                     }
                     if let Some(delay_ms) = state.take_hub_reconnect_after_ms() {
@@ -1229,7 +1352,7 @@ pub fn run_hub_client_loop(
             }
         }
 
-        if shutdown.load(Ordering::Relaxed) {
+        if shutdown.load(Ordering::Acquire) {
             return if state.is_draining() {
                 HubClientStatus::Draining
             } else {
@@ -1243,6 +1366,70 @@ pub fn run_hub_client_loop(
     }
 
     HubClientStatus::Disconnected
+}
+
+/// Runs the local `0600` `AF_UNIX` `control.sock` Service RPC v1 accept loop until `shutdown` is set.
+pub fn run_control_socket_loop(
+    listener: &CtlUnixListener,
+    ctx: Arc<HarnessContext>,
+    shutdown: Arc<AtomicBool>,
+    poll_timeout: Duration,
+) {
+    let _ = listener.set_nonblocking(true);
+    while !shutdown.load(Ordering::Acquire) {
+        let ready = match wait_ready(listener.as_raw_fd(), PollInterest::Readable, poll_timeout) {
+            Ok(r) => r,
+            Err(err) => {
+                let mut fields = Map::new();
+                fields.insert("error".into(), Value::String(err.to_string()));
+                emit_log(None, LogLevel::Warn, "harness::mcp", "rpc.poll_error", fields);
+                continue;
+            }
+        };
+        if !ready.readable && !ready.hangup {
+            continue;
+        }
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        match listener.accept_verified() {
+            Ok((stream, peer)) => {
+                // macOS/BSD inherits O_NONBLOCK from the listener fd; restore blocking I/O for RPC.
+                let _ = stream.set_nonblocking(false);
+                let handler = Arc::clone(&ctx);
+                if let Err(e) = std::thread::Builder::new()
+                    .name("owo-harness-rpc".to_string())
+                    .spawn(move || {
+                        if let Err(err) =
+                            serve_verified_rpc_connection(stream, peer, handler.as_ref())
+                        {
+                            let mut fields = Map::new();
+                            fields.insert("error".into(), Value::String(err.to_string()));
+                            emit_log(
+                                None,
+                                LogLevel::Warn,
+                                "harness::mcp",
+                                "rpc.connection_error",
+                                fields,
+                            );
+                            eprintln!("owo-harness-mcp: rpc connection error: {err}");
+                        }
+                    })
+                {
+                    eprintln!("owo-harness-mcp: failed to spawn rpc worker: {e}");
+                }
+            }
+            Err(CtlError::Io { ref source, .. }) if source.kind() == ErrorKind::WouldBlock => {
+                continue;
+            }
+            Err(e) => {
+                let mut fields = Map::new();
+                fields.insert("error".into(), Value::String(e.to_string()));
+                emit_log(None, LogLevel::Warn, "harness::mcp", "rpc.accept_error", fields);
+                eprintln!("owo-harness-mcp: accept error: {e}");
+            }
+        }
+    }
 }
 
 fn parse_params<T: DeserializeOwned>(
