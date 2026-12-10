@@ -1,6 +1,6 @@
 [package]
 name = "owo-harness-mcp"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Pillar 5 0600 AF_UNIX Service RPC v1 endpoint and owo-ctl/v1 (owod.sock) client for OwO Harness"
