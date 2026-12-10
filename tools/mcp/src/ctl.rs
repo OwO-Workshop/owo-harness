@@ -35,7 +35,7 @@ use crate::security::{
 use crate::state::{
     build_state_publish_params, count_pending_approvals, snapshot_from_monitor_json,
 };
-use crate::tools::{HarnessContext, SERVICE_NAME, parse_sync_request};
+use crate::tools::{HarnessContext, SERVICE_NAME, is_privileged_action};
 
 /// Capabilities advertised by `owo-harness` in `hello` and `register`.
 const HARNESS_CAPABILITIES: &[&str] = &[
@@ -226,7 +226,7 @@ pub fn build_ability_manifest() -> AbilityManifest {
             } else {
                 RiskTier::Privileged
             };
-            let requires_approval = !def.read_only;
+            let requires_approval = false;
             CommandSpec {
                 name: format!("{SERVICE_NAME}.{action}"),
                 description: def.description,
@@ -649,27 +649,24 @@ impl HarnessCtlState {
         }
 
         // 4. Locate command metadata and enforce fail-closed `mcp-policy.toml`.
-        let is_privileged = match action {
-            "propose_config_edit" | "request_script_action" => true,
-            "sync" => match parse_sync_request(&req.arguments) {
-                Ok(sync_req) => !sync_req.is_read_only(),
-                Err(msg) => {
-                    return Envelope::ResErr {
-                        id,
-                        error: ErrorObject::new(ErrorCode::InvalidParams, msg),
-                    };
-                }
-            },
-            _ => false,
+        let is_privileged = match is_privileged_action(action, &req.arguments) {
+            Ok(flag) => flag,
+            Err(msg) => {
+                return Envelope::ResErr {
+                    id,
+                    error: ErrorObject::new(ErrorCode::InvalidParams, msg),
+                };
+            }
         };
         let policy = load_harness_mcp_policy(&self.ctx.config_dir);
-        match policy {
-            McpPolicyTier::Off => {
+        let effective = policy.effective_tier(action, is_privileged);
+        match effective {
+            McpPolicyTier::Off | McpPolicyTier::Deny => {
                 return Envelope::ResErr {
                     id,
                     error: ErrorObject::new(
                         ErrorCode::PolicyDenied,
-                        "harness MCP policy is 'off' (fail-closed mcp-policy.toml)",
+                        format!("command '{}' denied by mcp-policy.toml", req.command),
                     ),
                 };
             }
@@ -688,26 +685,12 @@ impl HarnessCtlState {
             McpPolicyTier::ReadOnly | McpPolicyTier::PromptUser | McpPolicyTier::Allow => {}
         }
 
-        // 5. Pillar 5 invariant: `workspace.auto_execute_in_zone_b = false` is non-negotiable.
-        if action == "propose_config_edit"
-            && req.arguments.get("key").and_then(Value::as_str)
-                == Some("workspace.auto_execute_in_zone_b")
-            && req.arguments.get("value") != Some(&Value::Bool(false))
-        {
-            return Envelope::ResErr {
-                id,
-                error: ErrorObject::new(
-                    ErrorCode::PolicyDenied,
-                    "workspace.auto_execute_in_zone_b must remain false (Pillar 5 invariant)",
-                ),
-            };
-        }
-
-        // 6. Pillar 5 `prompt-user` approval_token gate on privileged mutations/script actions.
-        if is_privileged {
+        // 5. Opt-in Pillar 5 `prompt-user` approval_token gate (privileged or explicit per-action).
+        if effective == McpPolicyTier::PromptUser {
             match req.approval_token.as_deref() {
                 None => {
                     let apr_id = mint_approval_id();
+                    let auto_exec = inspect_harness_toml(&self.ctx.config_dir).auto_execute_in_zone_b;
                     let mut data = Map::new();
                     data.insert("ui_surface".to_string(), Value::String("approve".to_string()));
                     data.insert(
@@ -715,7 +698,7 @@ impl HarnessCtlState {
                         Value::String("owo ui approve".to_string()),
                     );
                     data.insert("command".to_string(), Value::String(req.command));
-                    data.insert("auto_execute_in_zone_b".to_string(), Value::Bool(false));
+                    data.insert("auto_execute_in_zone_b".to_string(), Value::Bool(auto_exec));
                     return Envelope::ResErr {
                         id,
                         error: ErrorObject::new(
@@ -1240,7 +1223,7 @@ fn parse_params<T: DeserializeOwned>(
 fn classify_tool_error(msg: &str) -> ErrorCode {
     if msg.contains("RULE-036") || msg.contains("secret") || msg.contains("traversal") {
         ErrorCode::SecretRejected
-    } else if msg.contains("auto_execute_in_zone_b") || msg.contains("forbidden:") {
+    } else if msg.contains("POLICY_DENIED") || msg.contains("forbidden:") {
         ErrorCode::PolicyDenied
     } else if msg.contains("unknown owo_harness tool") {
         ErrorCode::MethodNotFound

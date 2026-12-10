@@ -700,7 +700,7 @@ pub(crate) fn parse_harness_toml(contents: &str) -> HarnessConfig {
                 }
             }
             ("workspace", "auto_execute_in_zone_b") => {
-                if parse_toml_bool(&value) != Some(false) {
+                if parse_toml_bool(&value).is_none() {
                     return HarnessConfig::default();
                 }
             }
@@ -920,11 +920,11 @@ project_markers = ["../escape", "ok"]
         assert_eq!(at_cfg.monitor.refresh_interval_ms, 500);
         assert!(at_cfg.monitor.keep_awake);
 
-        // Trust-boundary invariant: workspace.auto_execute_in_zone_b != false fails closed.
-        let bad_zone = "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = true\n[monitor]\nrefresh_interval_ms = 500\n";
-        assert_eq!(parse_harness_toml(bad_zone), HarnessConfig::default());
-        let ok_zone = "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = false\n[monitor]\nrefresh_interval_ms = 500\n";
-        assert_eq!(parse_harness_toml(ok_zone).monitor.refresh_interval_ms, 500);
+        // workspace.auto_execute_in_zone_b accepts true/false/omitted; non-boolean fails closed.
+        for line in ["auto_execute_in_zone_b = true\n", "auto_execute_in_zone_b = false\n", ""] {
+            assert_eq!(parse_harness_toml(&format!("schema_version = 1\n[workspace]\n{line}[monitor]\nrefresh_interval_ms = 500\n")).monitor.refresh_interval_ms, 500);
+        }
+        assert_eq!(parse_harness_toml("schema_version = 1\n[workspace]\nauto_execute_in_zone_b = \"yes\"\n[monitor]\nrefresh_interval_ms = 500\n"), HarnessConfig::default());
     }
 
     #[test]

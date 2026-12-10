@@ -75,7 +75,7 @@ OwO-Workshop/owo-harness/
 │   └── audits.md                       # Moved RULE-020, 022, 023, 046 + RULE-021 fallback
 ├── skills/                             # Standard agentskills.io — discovered natively everywhere
 │   ├── artifact/SKILL.md               # NEW: absorbs RULE-045, RULE-047 fallback, RULE-049 (FigJam diagrams)
-│   ├── owo/SKILL.md                    # /owo OwO Helper: bootstraps all OwO MCPs, build verification, owo ui & Pillar 5 Micro-Approval Cards
+│   ├── owo/SKILL.md                    # /owo OwO Helper: bootstraps all OwO MCPs, build verification, owo ui & default-open allow / opt-in Pillar 5 Micro-Approval Cards
 │   ├── ticket-runbook/SKILL.md
 │   ├── clean-slate-audit/SKILL.md
 │   ├── cleanup-comments/SKILL.md

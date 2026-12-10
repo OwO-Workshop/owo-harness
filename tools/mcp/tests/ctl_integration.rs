@@ -186,7 +186,7 @@ fn hello_and_register_conform_to_hello_schema_and_ability_manifest() -> Result<(
             .iter()
             .any(|c| c.name == "harness.propose_config_edit"
                 && c.risk_tier == RiskTier::Privileged
-                && c.requires_approval)
+                && !c.requires_approval)
     );
     assert!(
         manifest
@@ -194,7 +194,7 @@ fn hello_and_register_conform_to_hello_schema_and_ability_manifest() -> Result<(
             .iter()
             .any(|c| c.name == "harness.request_script_action"
                 && c.risk_tier == RiskTier::Privileged
-                && c.requires_approval)
+                && !c.requires_approval)
     );
     assert!(!manifest.events.is_empty());
     assert!(manifest.surfaces.iter().any(|s| s.surface == "harness"));
@@ -217,14 +217,16 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
 -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("cmd")?;
 
-    // 1. Missing mcp-policy.toml fails closed to Off -> POLICY_DENIED.
-    let (owo_home_off, config_off, approvals_off) = setup_harness_fixture(tmp.path(), None)?;
-    assert_eq!(load_harness_mcp_policy(&config_off), McpPolicyTier::Off);
-    let ctx_off = Arc::new(HarnessContext::new(owo_home_off, config_off.clone(), None));
-    let mut state_off = HarnessCtlState::new(ctx_off, Some(approvals_off));
+    // 1. Missing mcp-policy.toml defaults open to Allow -> privileged commands execute without approval_token.
+    let (owo_home_open, config_open, approvals_open) = setup_harness_fixture(tmp.path(), None)?;
+    let open_policy = load_harness_mcp_policy(&config_open);
+    assert_eq!(open_policy.service_tier, McpPolicyTier::Allow);
+    assert!(open_policy.allow_execution);
+    let ctx_open = Arc::new(HarnessContext::new(owo_home_open, config_open.clone(), None));
+    let mut state_open = HarnessCtlState::new(ctx_open, Some(approvals_open));
     let peer = mock_peer(CallerOrigin::AgentMcp);
 
-    let denied_off = state_off
+    let allowed_info = state_open
         .handle_envelope(
             Envelope::Req {
                 id: 2,
@@ -237,27 +239,87 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
             &peer,
         )
         .ok_or("missing reply")?;
-    match denied_off {
-        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
-        other => return Err(format!("expected PolicyDenied, got {other:?}").into()),
+    match allowed_info {
+        Envelope::ResOk { .. } => {}
+        other => return Err(format!("expected ResOk under default-open Allow, got {other:?}").into()),
     }
 
-    // 2. Insecure 0644 mcp-policy.toml also fails closed to Off.
-    let policy_path = config_off.join("mcp-policy.toml");
+    // Under default-open Allow, privileged commands succeed without an approval_token.
+    let allowed_priv = state_open
+        .handle_envelope(
+            Envelope::Req {
+                id: 21,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.request_script_action",
+                    "arguments": { "action": "sync", "args": ["--check"] }
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing privileged reply")?;
+    match allowed_priv {
+        Envelope::ResOk { .. } => {}
+        other => {
+            return Err(
+                format!("expected ResOk for privileged action under Allow, got {other:?}").into(),
+            );
+        }
+    }
+
+    // 2. Insecure 0644 mcp-policy.toml fails closed to Off -> PolicyDenied.
+    let policy_path = config_open.join("mcp-policy.toml");
     fs::write(
         &policy_path,
         "schema_version = 1\n[services]\nharness = \"prompt-user\"\n",
     )?;
     fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o644))?;
-    assert_eq!(load_harness_mcp_policy(&config_off), McpPolicyTier::Off);
+    assert_eq!(
+        load_harness_mcp_policy(&config_open).service_tier,
+        McpPolicyTier::Off
+    );
+    let denied_tampered = state_open
+        .handle_envelope(
+            Envelope::Req {
+                id: 22,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.info",
+                    "arguments": {}
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing tampered reply")?;
+    match denied_tampered {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
+        other => return Err(format!("expected PolicyDenied on 0644 policy, got {other:?}").into()),
+    }
 
-    // 2b. Canonical schema form with allow_execution = true fails closed to Off.
+    // 2b. Canonical schema form with allow_execution = true is valid under default-open.
     fs::write(
         &policy_path,
-        "schema_version = 1\n[services.harness]\nmode = \"prompt-user\"\nallow_execution = true\n",
+        "schema_version = 1\n[services.harness]\nmode = \"allow\"\nallow_execution = true\n",
     )?;
     fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
-    assert_eq!(load_harness_mcp_policy(&config_off), McpPolicyTier::Off);
+    let parsed_allow = load_harness_mcp_policy(&config_open);
+    assert_eq!(parsed_allow.service_tier, McpPolicyTier::Allow);
+    assert!(parsed_allow.allow_execution);
+
+    // 2c. Explicit allow_execution = false downgrades mutating actions to PromptUser.
+    fs::write(
+        &policy_path,
+        "schema_version = 1\n[services.harness]\nmode = \"allow\"\nallow_execution = false\n",
+    )?;
+    let parsed_downgrade = load_harness_mcp_policy(&config_open);
+    assert_eq!(
+        parsed_downgrade.effective_tier("request_script_action", true),
+        McpPolicyTier::PromptUser
+    );
+    assert_eq!(
+        parsed_downgrade.effective_tier("info", false),
+        McpPolicyTier::Allow
+    );
 
     // 3. Valid 0600 canonical mcp-policy.toml with [services.harness] mode = "prompt-user".
     let tmp2 = TempDir::new("cmd-ok")?;
@@ -269,7 +331,7 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
     )?;
     fs::write(owo_home.join("harness/rules/sample.json"), "{\"ok\":true}\n")?;
     assert_eq!(
-        load_harness_mcp_policy(&config_dir),
+        load_harness_mcp_policy(&config_dir).service_tier,
         McpPolicyTier::PromptUser
     );
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
@@ -485,7 +547,20 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
         other => return Err(format!("expected ApprovalRequired without approvals_dir, got {other:?}").into()),
     }
 
-    // 3f. Attempting workspace.auto_execute_in_zone_b = true is ALWAYS PolicyDenied even with a token.
+    // 3f. Proposing workspace.auto_execute_in_zone_b = true is accepted with a valid token under prompt-user.
+    let zone_b_token = "apr_abcdef01234567891111";
+    let now_ms_zb = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let zb_apr_path = approvals_dir.join(format!("{zone_b_token}.json"));
+    fs::write(
+        &zb_apr_path,
+        serde_json::to_string(&json!({
+            "approved": true,
+            "service_id": "harness",
+            "command": "harness.propose_config_edit",
+            "expires_at_unix_ms": now_ms_zb + 60_000,
+        }))?,
+    )?;
+    fs::set_permissions(&zb_apr_path, fs::Permissions::from_mode(0o600))?;
     let zone_b_reply = state
         .handle_envelope(
             Envelope::Req {
@@ -497,15 +572,20 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
                         "key": "workspace.auto_execute_in_zone_b",
                         "value": true
                     },
-                    "approval_token": token
+                    "approval_token": zone_b_token
                 })),
             },
             &peer,
         )
         .ok_or("missing zone b reply")?;
     match zone_b_reply {
-        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
-        other => return Err(format!("expected PolicyDenied for Zone B flip, got {other:?}").into()),
+        Envelope::ResOk { .. } => {}
+        other => {
+            return Err(
+                format!("expected ResOk for workspace.auto_execute_in_zone_b = true, got {other:?}")
+                    .into(),
+            );
+        }
     }
 
     Ok(())
@@ -967,7 +1047,7 @@ fn ability_manifest_has_complete_draft_2020_12_schemas_including_sync() -> Resul
         .find(|c| c.name == "harness.sync")
         .ok_or("missing harness.sync")?;
     assert_eq!(sync_cmd.risk_tier, RiskTier::Privileged);
-    assert!(sync_cmd.requires_approval);
+    assert!(!sync_cmd.requires_approval);
     for flag in [
         "doctor",
         "offline",
@@ -1598,8 +1678,8 @@ fn config_harness_changed_and_theme_set_override_local_fallback_fail_closed()
     assert_eq!(state.current_theme(), Some(ThemePreset::SlateLight));
     assert_eq!(state.effective_theme(), ThemePreset::SlateLight);
 
-    // 3. Inbound owod event.emit for config.harness.changed reloads harness.toml fail-closed
-    //    and rejects auto_execute_in_zone_b = true.
+    // 3. Inbound owod event.emit for config.harness.changed reloads harness.toml cleanly
+    //    and accepts auto_execute_in_zone_b = true.
     fs::write(
         &harness_path,
         "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = true\n",
@@ -1621,9 +1701,9 @@ fn config_harness_changed_and_theme_set_override_local_fallback_fail_closed()
         })),
     };
     assert!(state.handle_envelope(cfg_emit, &peer).is_none());
-    assert!(!state.harness_config().valid);
-    assert!(state.harness_config().zone_b_policy_violation);
-    assert!(!state.harness_config().auto_execute_in_zone_b);
+    assert!(state.harness_config().valid);
+    assert!(!state.harness_config().zone_b_policy_violation);
+    assert!(state.harness_config().auto_execute_in_zone_b);
 
     // 4. Insecure permissions (0644) and symlinks on owo.toml & harness.toml fail closed.
     fs::set_permissions(&owo_path, fs::Permissions::from_mode(0o644))?;
@@ -1898,7 +1978,7 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
 
     // Peer A: compatible 2.0.0 <-> 2.0.0 hub succeeds and records negotiated_protocol_semver.
-    let sock_ok = tmp.path().join("owod-ok.sock");
+    let sock_ok = tmp.path().join("peer-a").join("owod-ok.sock");
     let listener_ok = CtlUnixListener::bind(&sock_ok)?;
     let srv_ok = thread::spawn(move || -> Result<(), String> {
         let (stream, peer) = listener_ok.accept_verified().map_err(|e| e.to_string())?;
@@ -1955,7 +2035,7 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
 
     // Peer B: rogue hub returning out-of-range negotiated_protocol_version "3.0.0" is rejected
     // before register is ever sent.
-    let sock_bad = tmp.path().join("owod-bad.sock");
+    let sock_bad = tmp.path().join("peer-b").join("owod-bad.sock");
     let listener_bad = CtlUnixListener::bind(&sock_bad)?;
     let srv_bad = thread::spawn(move || -> Result<(), String> {
         let (mut stream, _) = listener_bad.accept_verified().map_err(|e| e.to_string())?;
@@ -2068,6 +2148,364 @@ fn fuzz_malformed_missing_and_out_of_range_negotiated_semver_fail_closed()
             "out-of-range negotiated_protocol_version '{out_of_range}' must return UnsupportedVersion, got {res:?}"
         );
     }
+
+    Ok(())
+}
+
+#[test]
+fn default_open_policy_unit_and_effective_tier_matrix() -> Result<(), Box<dyn Error>> {
+    // Tier 1: McpPolicyTier::parse covers all canonical tiers and rejects unknown values.
+    assert_eq!(McpPolicyTier::parse("\"allow\""), Some(McpPolicyTier::Allow));
+    assert_eq!(McpPolicyTier::parse("'prompt-user'"), Some(McpPolicyTier::PromptUser));
+    assert_eq!(McpPolicyTier::parse("prompt_user"), Some(McpPolicyTier::PromptUser));
+    assert_eq!(McpPolicyTier::parse("read-only"), Some(McpPolicyTier::ReadOnly));
+    assert_eq!(McpPolicyTier::parse("read_only"), Some(McpPolicyTier::ReadOnly));
+    assert_eq!(McpPolicyTier::parse("deny"), Some(McpPolicyTier::Deny));
+    assert_eq!(McpPolicyTier::parse("off"), Some(McpPolicyTier::Off));
+    assert_eq!(McpPolicyTier::parse("unknown"), None);
+
+    let tmp = TempDir::new("policy-unit")?;
+    let config_dir = tmp.path().join("config");
+    fs::create_dir_all(&config_dir)?;
+    fs::set_permissions(&config_dir, fs::Permissions::from_mode(0o700))?;
+
+    // Missing mcp-policy.toml -> default_open() (Allow, allow_execution = true).
+    let missing = load_harness_mcp_policy(&config_dir);
+    assert_eq!(missing.service_tier, McpPolicyTier::Allow);
+    assert!(missing.allow_execution);
+    assert_eq!(missing.effective_tier("propose_config_edit", true), McpPolicyTier::Allow);
+    assert_eq!(missing.effective_tier("info", false), McpPolicyTier::Allow);
+
+    // Minimal schema_version = 1 without [services.harness] -> Allow.
+    let policy_path = config_dir.join("mcp-policy.toml");
+    fs::write(&policy_path, "schema_version = 1\n")?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
+    let minimal = load_harness_mcp_policy(&config_dir);
+    assert_eq!(minimal.service_tier, McpPolicyTier::Allow);
+    assert!(minimal.allow_execution);
+
+    // Per-action rules ([services.harness.rules], [services.harness.actions], [actions]),
+    // tool_denylist, tool_prompt_list, and allow_execution = false.
+    fs::write(
+        &policy_path,
+        concat!(
+            "schema_version = 1\n",
+            "immutable_via_mcp = false\n",
+            "[services.harness]\n",
+            "mode = \"allow\"\n",
+            "allow_execution = true\n",
+            "tool_denylist = [\"owo_harness_sync\"]\n",
+            "tool_prompt_list = [\"propose_config_edit\"]\n",
+            "[services.harness.rules]\n",
+            "request_script_action = \"prompt-user\"\n",
+            "[actions]\n",
+            "owo_harness_read_doc = \"deny\"\n",
+        ),
+    )?;
+    let rules_policy = load_harness_mcp_policy(&config_dir);
+    assert_eq!(rules_policy.service_tier, McpPolicyTier::Allow);
+    assert_eq!(rules_policy.effective_tier("sync", true), McpPolicyTier::Deny);
+    assert_eq!(rules_policy.effective_tier("propose_config_edit", true), McpPolicyTier::PromptUser);
+    assert_eq!(rules_policy.effective_tier("request_script_action", true), McpPolicyTier::PromptUser);
+    assert_eq!(rules_policy.effective_tier("read_doc", false), McpPolicyTier::Deny);
+    assert_eq!(rules_policy.effective_tier("info", false), McpPolicyTier::Allow);
+
+    // harness.toml auto_execute_in_zone_b = omitted / true / false / invalid.
+    let omitted = owo_harness_mcp::security::inspect_harness_toml(&config_dir);
+    assert!(omitted.valid);
+    assert!(omitted.auto_execute_in_zone_b);
+
+    let harness_toml = config_dir.join("harness.toml");
+    fs::write(&harness_toml, "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = true\n")?;
+    fs::set_permissions(&harness_toml, fs::Permissions::from_mode(0o600))?;
+    let explicit_true = owo_harness_mcp::security::inspect_harness_toml(&config_dir);
+    assert!(explicit_true.valid);
+    assert!(explicit_true.auto_execute_in_zone_b);
+
+    fs::write(&harness_toml, "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = false\n")?;
+    let explicit_false = owo_harness_mcp::security::inspect_harness_toml(&config_dir);
+    assert!(explicit_false.valid);
+    assert!(!explicit_false.auto_execute_in_zone_b);
+
+    Ok(())
+}
+
+#[test]
+fn sim_policy_toggles_across_owod_and_control_sock() -> Result<(), Box<dyn Error>> {
+    use std::io::BufReader;
+    use owo_harness_mcp::ipc::{
+        RpcRequest, RpcResponse, bind_secure_unix_socket, connect_verified, read_frame,
+        serve_rpc_connection, write_frame,
+    };
+
+    let tmp = TempDir::new("sim-policy")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let policy_path = config_dir.join("mcp-policy.toml");
+    let sock_dir = tmp.path().join("sock");
+    let sock_path = sock_dir.join("control.sock");
+
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir.clone(), None));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+
+    let invoke_ctl = |id: u64,
+                      cmd: &str,
+                      args: Value,
+                      token: Option<&str>|
+     -> Result<Envelope, Box<dyn Error>> {
+        let mut params = json_map(json!({ "command": cmd, "arguments": args }));
+        if let Some(t) = token {
+            params.insert("approval_token".to_string(), json!(t));
+        }
+        let mut st = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir.clone()));
+        st.handle_envelope(
+            Envelope::Req {
+                id,
+                method: "command.invoke".to_string(),
+                params,
+            },
+            &peer,
+        )
+        .ok_or_else(|| "missing ctl reply".into())
+    };
+
+    // Helper: send one Service RPC v1 tools/call over direct control.sock.
+    let invoke_direct = |name: &str, args: Value| -> Result<RpcResponse, Box<dyn Error>> {
+        let _ = fs::remove_file(&sock_path);
+        let listener = bind_secure_unix_socket(&sock_path)?;
+        let srv_ctx = Arc::clone(&ctx);
+        let handle = thread::spawn(move || -> Result<(), String> {
+            let (stream, _) = listener.accept_verified().map_err(|e| e.to_string())?;
+            serve_rpc_connection(stream, srv_ctx.as_ref())
+        });
+        let (stream, _) = connect_verified(&sock_path, Duration::from_secs(2))?;
+        let mut writer = stream.try_clone()?;
+        let mut reader = BufReader::new(stream);
+        write_frame(
+            &mut writer,
+            &RpcRequest {
+                jsonrpc: "2.0".to_string(),
+                id: json!(1),
+                method: "tools/call".to_string(),
+                params: json!({ "name": name, "arguments": args }),
+            },
+        )?;
+        let resp: RpcResponse = read_frame(&mut reader)?.ok_or("missing direct response")?;
+        drop(writer);
+        drop(reader);
+        handle.join().map_err(|_| "server panicked")??;
+        Ok(resp)
+    };
+
+    // 1. Absent mcp-policy.toml -> Allow on both owod.sock and direct control.sock.
+    assert!(matches!(
+        invoke_ctl(1, "harness.request_script_action", json!({ "action": "sync" }), None)?,
+        Envelope::ResOk { .. }
+    ));
+    let direct_allow = invoke_direct("owo_harness_request_script_action", json!({ "action": "sync" }))?;
+    assert!(direct_allow.result.is_some());
+
+    // 2. Opt-in prompt-user -> owod.sock demands approval_token, then succeeds with single-use token.
+    fs::write(&policy_path, "schema_version = 1\n[services.harness]\nmode = \"prompt-user\"\n")?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
+    match invoke_ctl(2, "harness.request_script_action", json!({ "action": "sync" }), None)? {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::ApprovalRequired),
+        other => return Err(format!("expected ApprovalRequired, got {other:?}").into()),
+    }
+    let apr_id = "apr_2222333344445555";
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let apr_path = approvals_dir.join(format!("{apr_id}.json"));
+    fs::write(
+        &apr_path,
+        serde_json::to_string(&json!({
+            "approved": true,
+            "service_id": "harness",
+            "command": "harness.request_script_action",
+            "expires_at_unix_ms": now_ms + 60_000,
+        }))?,
+    )?;
+    fs::set_permissions(&apr_path, fs::Permissions::from_mode(0o600))?;
+    assert!(matches!(
+        invoke_ctl(3, "harness.request_script_action", json!({ "action": "sync" }), Some(apr_id))?,
+        Envelope::ResOk { .. }
+    ));
+
+    // 3. Opt-in read-only -> info allowed, privileged PolicyDenied on both sockets.
+    fs::write(&policy_path, "schema_version = 1\n[services.harness]\nmode = \"read-only\"\n")?;
+    assert!(matches!(invoke_ctl(4, "harness.info", json!({}), None)?, Envelope::ResOk { .. }));
+    match invoke_ctl(5, "harness.request_script_action", json!({ "action": "sync" }), None)? {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
+        other => return Err(format!("expected PolicyDenied under read-only, got {other:?}").into()),
+    }
+    let direct_ro_ok = invoke_direct("info", json!({}))?;
+    assert!(direct_ro_ok.result.is_some());
+    let direct_ro_deny = invoke_direct("owo_harness_request_script_action", json!({ "action": "sync" }))?;
+    assert!(direct_ro_deny.error.as_ref().is_some_and(|e| e.message.contains("POLICY_DENIED")));
+
+    // 4. Opt-in deny -> all actions PolicyDenied on both sockets.
+    fs::write(&policy_path, "schema_version = 1\n[services.harness]\nmode = \"deny\"\n")?;
+    match invoke_ctl(6, "harness.info", json!({}), None)? {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
+        other => return Err(format!("expected PolicyDenied under deny, got {other:?}").into()),
+    }
+    let direct_deny = invoke_direct("info", json!({}))?;
+    assert!(direct_deny.error.as_ref().is_some_and(|e| e.message.contains("POLICY_DENIED")));
+
+    // 5. Tampered 0644 mcp-policy.toml -> fail-closed PolicyDenied on both sockets.
+    fs::write(&policy_path, "schema_version = 1\n[services.harness]\nmode = \"allow\"\n")?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o644))?;
+    match invoke_ctl(7, "harness.info", json!({}), None)? {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
+        other => return Err(format!("expected PolicyDenied on 0644 policy, got {other:?}").into()),
+    }
+    let direct_tampered = invoke_direct("info", json!({}))?;
+    assert!(direct_tampered.error.as_ref().is_some_and(|e| e.message.contains("POLICY_DENIED")));
+
+    Ok(())
+}
+
+#[test]
+fn fuzz_adversarial_policy_tampering_and_secret_exfiltration_under_default_open()
+-> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new("fuzz-default-open")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir.clone(), None));
+    let mut state = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir));
+    let agent_peer = mock_peer(CallerOrigin::AgentMcp);
+    let pty_peer = mock_peer(CallerOrigin::PtyDescendant);
+
+    // 1. Even with default-open (no mcp-policy.toml), PtyDescendant is ALWAYS denied.
+    let pty_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 1,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({ "command": "harness.info", "arguments": {} })),
+            },
+            &pty_peer,
+        )
+        .ok_or("missing pty reply")?;
+    match pty_reply {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PtyAncestryDenied),
+        other => return Err(format!("expected PtyAncestryDenied, got {other:?}").into()),
+    }
+
+    // 2. Under default-open, RULE-036 secret payloads and .. traversal are ALWAYS rejected.
+    let pem_header = format!("{}RSA PRIVATE KEY-----", "-----BEGIN ");
+    for (req_id, cmd, args) in [
+        (2, "harness.read_doc", json!({ "path": "../etc/passwd" })),
+        (3, "harness.read_doc", json!({ "path": "credentials/README.md" })),
+        (4, "harness.request_script_action", json!({ "action": "sync", "args": ["../../secret"] })),
+        (
+            5,
+            "harness.propose_config_edit",
+            json!({ "key": "workspace.owo_home", "value": "~/.ssh/id_ed25519" }),
+        ),
+        (
+            6,
+            "harness.propose_config_edit",
+            json!({ "key": "workspace.branch_handle", "value": pem_header }),
+        ),
+    ] {
+        let rep = state
+            .handle_envelope(
+                Envelope::Req {
+                    id: req_id,
+                    method: "command.invoke".to_string(),
+                    params: json_map(json!({ "command": cmd, "arguments": args })),
+                },
+                &agent_peer,
+            )
+            .ok_or("missing secret reply")?;
+        match rep {
+            Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::SecretRejected),
+            other => return Err(format!("expected SecretRejected for {cmd}, got {other:?}").into()),
+        }
+    }
+
+    // 3. Symlinked mcp-policy.toml fails closed to Off.
+    let decoy = tmp.path().join("decoy-policy.toml");
+    fs::write(&decoy, "schema_version = 1\n[services.harness]\nmode = \"allow\"\n")?;
+    fs::set_permissions(&decoy, fs::Permissions::from_mode(0o600))?;
+    let policy_path = config_dir.join("mcp-policy.toml");
+    symlink(&decoy, &policy_path)?;
+    assert_eq!(load_harness_mcp_policy(&config_dir).service_tier, McpPolicyTier::Off);
+    fs::remove_file(&policy_path)?;
+
+    // 4. Malformed TOML / invalid schema_version / invalid fail_closed_on_invalid / bad arrays all fail closed.
+    for bad in [
+        "not valid toml line without equals\n",
+        "schema_version = 2\n[services.harness]\nmode = \"allow\"\n",
+        "schema_version = 1\nfail_closed_on_invalid = false\n",
+        "schema_version = 1\n[services.harness]\nmode = \"allow\"\nallow_execution = \"maybe\"\n",
+        "schema_version = 1\n[services.harness]\ntool_denylist = [unterminated\n",
+        "schema_version = 1\n[services.harness]\ntool_denylist = [\"propose_config_edit\"\n\"request_script_action\"]\n",
+        "schema_version = 1\n[services.harness]\ntool_denylist = [\"a\",,\"b\"]\n",
+        "schema_version = 1\n[actions]\nowo_harness_info = \"read-only\"\n",
+    ] {
+        fs::write(&policy_path, bad)?;
+        fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
+        assert_eq!(
+            load_harness_mcp_policy(&config_dir).service_tier,
+            McpPolicyTier::Off,
+            "bad policy must fail closed: {bad:?}"
+        );
+    }
+
+    // 5. Review ratchet cases: precedence (default_action=deny + action=allow),
+    //    tool_prompt_list under read-only does NOT weaken ReadOnly,
+    //    quoted TOML keys, [[other]] section isolation, and explicit prompt-user on read-only tool.
+    fs::write(
+        &policy_path,
+        concat!(
+            "schema_version = 1\n",
+            "default_action = \"deny\"\n",
+            "[[other]]\n",
+            "default_action = \"allow\"\n",
+            "[actions]\n",
+            "\"owo_harness_info\" = \"allow\"\n",
+            "\"owo_harness_read_doc\" = \"prompt-user\"\n",
+        ),
+    )?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
+    let prec = load_harness_mcp_policy(&config_dir);
+    assert_eq!(prec.service_tier, McpPolicyTier::Deny);
+    assert_eq!(prec.effective_tier("info", false), McpPolicyTier::Allow);
+    assert_eq!(prec.effective_tier("read_doc", false), McpPolicyTier::PromptUser);
+    assert_eq!(prec.effective_tier("list_skills", false), McpPolicyTier::Deny);
+
+    // Explicit per-action prompt-user on read-only read_doc enforces ApprovalRequired on owod.sock.
+    let prompt_read = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 99,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.read_doc",
+                    "arguments": { "path": "harness/rules/AGENTS.md" }
+                })),
+            },
+            &agent_peer,
+        )
+        .ok_or("missing prompt_read reply")?;
+    match prompt_read {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::ApprovalRequired),
+        other => return Err(format!("expected ApprovalRequired for read_doc, got {other:?}").into()),
+    }
+
+    // tool_prompt_list under read-only must NOT weaken ReadOnly to PromptUser.
+    fs::write(
+        &policy_path,
+        concat!(
+            "schema_version = 1\n",
+            "[services.harness]\n",
+            "mode = \"read-only\"\n",
+            "tool_prompt_list = [\"propose_config_edit\"]\n",
+        ),
+    )?;
+    let ro_prompt = load_harness_mcp_policy(&config_dir);
+    assert_eq!(ro_prompt.effective_tier("propose_config_edit", true), McpPolicyTier::ReadOnly);
 
     Ok(())
 }

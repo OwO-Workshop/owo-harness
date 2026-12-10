@@ -30,7 +30,7 @@ This is an open-source solo-maintained project line, not a 24/7 enterprise SOC, 
 - **OwO Macros (`owo-macros`):** Global-hotkey / Accessibility / Automation handling, `control.sock` peer auth, `owo_macros_*` MCP boundaries, and macro action execution (`~/.config/owo/macros.toml`, migrating `~/.config/owo/hardware.toml` `[macros]` and `~/.config/owo/actions.json`).
 - **OwO Room (`owo-room`):** Zero-idle-port session lifecycle, fragment-only `#<payload>` universal join links and fail-closed `owo://room/join` confirmation sheet, strict control-plane (`owo ui room`) vs. ephemeral guest HTTPS/WSS plane separation, mandatory Pillar 5 knocking-room admission, Keychain-only BYO TURN credentials, visible `OwO Speak` auto-REC broadcast, and Phase 3 terminal co-working (`owo_room_*`).
 - **OwO Maker (`owo-maker`):** Local-only `ADR-0014` CAD/ECAD/Blender/DFM subprocess execution (argv-only, path traversal/symlink guards), `control.sock` peer auth, and `owo_maker_*` MCP boundaries.
-- **OwO Print (`owo-print`):** LAN-only RFC 1918 IP validation, Keychain credential isolation, slicer subprocess guards, and Pillar 5 physical safety Micro-Approval gates (`owo_print_*`).
+- **OwO Print (`owo-print`):** LAN-only RFC 1918 IP validation, Keychain credential isolation, slicer subprocess guards, and opt-in Pillar 5 physical safety Micro-Approval gates (`owo_print_*`).
 - **OwO Harness (`owo-harness`):** Shell scripts, install/migration paths, status-line parsing of untrusted fields, and prompt-injection guardrails in bundled rules/skills.
 
 ## Out of Scope

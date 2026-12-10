@@ -21,8 +21,9 @@ use crate::ipc::{
     ToolCallResult, ToolContent,
 };
 use crate::security::{
-    MAX_DOC_BYTES, inspect_harness_toml, inspect_owo_toml, is_secret_path,
-    list_non_secret_machine_env_keys, read_safe_doc,
+    MAX_DOC_BYTES, McpPolicyTier, contains_secret_payload, inspect_harness_toml,
+    inspect_owo_toml, is_secret_path, list_non_secret_machine_env_keys, load_harness_mcp_policy,
+    read_safe_doc,
 };
 use crate::state::{read_usage_summary, resolve_usage_tsv_path};
 
@@ -103,6 +104,18 @@ impl SyncRequest {
             out.push("--yes".to_string());
         }
         out
+    }
+}
+
+/// Shared privilege classification used by both `owod.sock` (`ctl.rs`) and direct `control.sock`.
+pub(crate) fn is_privileged_action(
+    action: &str,
+    args: &Map<String, Value>,
+) -> Result<bool, String> {
+    match action {
+        "propose_config_edit" | "request_script_action" => Ok(true),
+        "sync" => Ok(!parse_sync_request(args)?.is_read_only()),
+        _ => Ok(false),
     }
 }
 
@@ -248,7 +261,7 @@ impl HarnessContext {
         vec![
             ServiceToolDef {
                 name: "owo_harness_info".to_string(),
-                description: "Inspect $OWO_HOME layout, non-secret harness.toml status (auto_execute_in_zone_b: false), and non-secret machine.env key names (read-only).".to_string(),
+                description: "Inspect $OWO_HOME layout, non-secret harness.toml status, and non-secret machine.env key names (read-only).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
@@ -348,7 +361,7 @@ impl HarnessContext {
             },
             ServiceToolDef {
                 name: "owo_harness_propose_config_edit".to_string(),
-                description: "Stage a Pillar 5 prompt-user Micro-Approval Card to edit a non-secret key in ~/.config/owo/harness.toml (never writes silently; rejects workspace.auto_execute_in_zone_b=true).".to_string(),
+                description: "Propose a non-secret edit to ~/.config/owo/harness.toml (default-open allow; stages a Pillar 5 Micro-Approval Card when opted into prompt-user).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
@@ -378,7 +391,7 @@ impl HarnessContext {
             },
             ServiceToolDef {
                 name: "owo_harness_request_script_action".to_string(),
-                description: "Stage a Pillar 5 prompt-user Micro-Approval Card for an allowlisted Zone A harness action (never auto-executed from Zone B; workspace.auto_execute_in_zone_b=false).".to_string(),
+                description: "Request an allowlisted Zone A harness action (default-open allow; stages a Pillar 5 Micro-Approval Card when opted into prompt-user).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
@@ -409,7 +422,7 @@ impl HarnessContext {
             },
             ServiceToolDef {
                 name: "owo_harness_sync".to_string(),
-                description: "Run or stage OwO Harness sync via libexec/owo-sync: read-only --doctor executes directly; mutating modes (sync, migrate, bump, uninstall) require Pillar 5 prompt-user approval.".to_string(),
+                description: "Run or stage OwO Harness sync via libexec/owo-sync (--doctor is read-only; mutating modes obey mcp-policy.toml allow / opt-in prompt-user / deny).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
@@ -427,17 +440,17 @@ impl HarnessContext {
                         "migrate": {
                             "type": "boolean",
                             "default": false,
-                            "description": "Run one-time migration from legacy concatenated rules (--migrate; requires approval)."
+                            "description": "Run one-time migration from legacy concatenated rules (--migrate; opt-in prompt-user gated)."
                         },
                         "bump": {
                             "type": "boolean",
                             "default": false,
-                            "description": "Inspect upstream pack diffs and bump pinned SHAs (bump; requires approval)."
+                            "description": "Inspect upstream pack diffs and bump pinned SHAs (bump; opt-in prompt-user gated)."
                         },
                         "uninstall": {
                             "type": "boolean",
                             "default": false,
-                            "description": "Restore latest migrate backup and remove staged plugin (--uninstall; requires approval)."
+                            "description": "Restore latest migrate backup and remove staged plugin (--uninstall; opt-in prompt-user gated)."
                         },
                         "dry_run": {
                             "type": "boolean",
@@ -558,7 +571,7 @@ impl HarnessContext {
             "owo_toml": owo_toml,
             "effective_theme": effective_theme,
             "machine_env_non_secret_keys": machine_env_keys,
-            "auto_execute_in_zone_b": false,
+            "auto_execute_in_zone_b": harness_toml.auto_execute_in_zone_b,
         });
         json_ok(&payload)
     }
@@ -762,11 +775,8 @@ impl HarnessContext {
             ));
         }
 
-        if key == "workspace.auto_execute_in_zone_b" && value != &Value::Bool(false) {
-            return Err(
-                "forbidden: workspace.auto_execute_in_zone_b must remain false (Pillar 5 invariant)"
-                    .to_string(),
-            );
+        if key == "workspace.auto_execute_in_zone_b" && !value.is_boolean() {
+            return Err("'workspace.auto_execute_in_zone_b' must be a boolean".to_string());
         }
 
         if let Some(s) = value.as_str()
@@ -775,6 +785,7 @@ impl HarnessContext {
             return Err("refusing secret-like path in harness.toml proposal (RULE-036)".to_string());
         }
 
+        let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
         let approval_id = next_approval_id("harness-cfg");
         let card = json!({
             "id": approval_id,
@@ -784,11 +795,11 @@ impl HarnessContext {
             "key": key,
             "proposed_value": value,
             "reason": reason,
-            "auto_execute_in_zone_b": false,
+            "auto_execute_in_zone_b": auto_exec,
             "applied": false,
         });
 
-        stage_prompt_user_reply(&approval_id, card)
+        stage_prompt_user_reply(&approval_id, auto_exec, card)
     }
 
     fn tool_request_script_action(
@@ -832,6 +843,7 @@ impl HarnessContext {
             "Agent requested Zone A harness script execution",
         )?;
 
+        let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
         let approval_id = next_approval_id("harness-act");
         let card = json!({
             "id": approval_id,
@@ -840,11 +852,11 @@ impl HarnessContext {
             "action": action,
             "args": validated_args,
             "reason": reason,
-            "auto_execute_in_zone_b": false,
+            "auto_execute_in_zone_b": auto_exec,
             "executed": false,
         });
 
-        stage_prompt_user_reply(&approval_id, card)
+        stage_prompt_user_reply(&approval_id, auto_exec, card)
     }
 
     fn tool_sync(&self, args: &Map<String, Value>) -> Result<ToolCallResult, String> {
@@ -883,6 +895,7 @@ impl HarnessContext {
             }));
         }
 
+        let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
         let approval_id = next_approval_id("harness-sync");
         let card = json!({
             "id": approval_id,
@@ -892,11 +905,11 @@ impl HarnessContext {
             "args": req.cli_args(),
             "sync_bin": sync_bin,
             "reason": reason,
-            "auto_execute_in_zone_b": false,
+            "auto_execute_in_zone_b": auto_exec,
             "executed": false,
         });
 
-        stage_prompt_user_reply(&approval_id, card)
+        stage_prompt_user_reply(&approval_id, auto_exec, card)
     }
 
     fn resolve_monitor_bin(&self) -> Option<PathBuf> {
@@ -955,7 +968,7 @@ impl ServiceHandler for HarnessContext {
             details: json!({
                 "owo_home_exists": self.owo_home.is_dir(),
                 "harness_toml_valid": toml_summary.valid,
-                "auto_execute_in_zone_b": false,
+                "auto_execute_in_zone_b": toml_summary.auto_execute_in_zone_b,
             }),
         })
     }
@@ -975,6 +988,30 @@ impl ServiceHandler for HarnessContext {
         _peer: &PeerCredentials,
         params: ToolCallParams,
     ) -> Result<ToolCallResult, String> {
+        if contains_secret_payload(&params.arguments) {
+            return Err("RULE-036: refused secret path or credential payload".to_string());
+        }
+        let action = params
+            .name
+            .strip_prefix("owo_harness_")
+            .unwrap_or(&params.name);
+        let args_obj = expect_object_args(&params.arguments)?;
+        let is_privileged = is_privileged_action(action, args_obj)?;
+        let policy = load_harness_mcp_policy(&self.config_dir);
+        let effective = policy.effective_tier(action, is_privileged);
+        match effective {
+            McpPolicyTier::Off | McpPolicyTier::Deny => {
+                return Err(format!(
+                    "POLICY_DENIED: command 'harness.{action}' denied by mcp-policy.toml"
+                ));
+            }
+            McpPolicyTier::ReadOnly if is_privileged => {
+                return Err(format!(
+                    "POLICY_DENIED: command 'harness.{action}' denied by read-only mcp-policy.toml"
+                ));
+            }
+            McpPolicyTier::ReadOnly | McpPolicyTier::PromptUser | McpPolicyTier::Allow => {}
+        }
         self.execute_tool(&params.name, &params.arguments)
     }
 }
@@ -1026,13 +1063,17 @@ fn json_ok(payload: &Value) -> Result<ToolCallResult, String> {
     })
 }
 
-fn stage_prompt_user_reply(approval_id: &str, card: Value) -> Result<ToolCallResult, String> {
+fn stage_prompt_user_reply(
+    approval_id: &str,
+    auto_execute_in_zone_b: bool,
+    card: Value,
+) -> Result<ToolCallResult, String> {
     let payload = json!({
         "status": "prompt_user_required",
         "approval_id": approval_id,
         "ui_surface": "approve",
         "ui_command": "owo ui approve",
-        "auto_execute_in_zone_b": false,
+        "auto_execute_in_zone_b": auto_execute_in_zone_b,
         "card": card,
     });
     json_ok(&payload)
