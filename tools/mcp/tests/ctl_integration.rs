@@ -1978,7 +1978,7 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
 
     // Peer A: compatible 2.0.0 <-> 2.0.0 hub succeeds and records negotiated_protocol_semver.
-    let sock_ok = tmp.path().join("owod-ok.sock");
+    let sock_ok = tmp.path().join("peer-a").join("owod-ok.sock");
     let listener_ok = CtlUnixListener::bind(&sock_ok)?;
     let srv_ok = thread::spawn(move || -> Result<(), String> {
         let (stream, peer) = listener_ok.accept_verified().map_err(|e| e.to_string())?;
@@ -2035,7 +2035,7 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
 
     // Peer B: rogue hub returning out-of-range negotiated_protocol_version "3.0.0" is rejected
     // before register is ever sent.
-    let sock_bad = tmp.path().join("owod-bad.sock");
+    let sock_bad = tmp.path().join("peer-b").join("owod-bad.sock");
     let listener_bad = CtlUnixListener::bind(&sock_bad)?;
     let srv_bad = thread::spawn(move || -> Result<(), String> {
         let (mut stream, _) = listener_bad.accept_verified().map_err(|e| e.to_string())?;
