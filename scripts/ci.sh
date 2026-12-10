@@ -130,6 +130,12 @@ run_check() {
     section "Python AST bare-except gate"
     check_python_bare_except
 
+    section "Override governance ratchet (ADR-0001)"
+    python3 scripts/check-override-ratchet.py
+
+    section "Override governance ratchet tests"
+    bash scripts/test-override-ratchet.sh
+
     section "Dependency pins and single lockfile gate (PROG-030, PROG-034)"
     python3 templates/repo/check-pins-and-lockfiles.py
 
