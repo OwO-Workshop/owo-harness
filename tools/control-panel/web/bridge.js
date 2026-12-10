@@ -225,9 +225,40 @@
     };
   };
 
+  const WORKFLOW_NAV = Object.freeze([
+    ['panel', 'Control panel'],
+    ['update', 'Update'],
+    ['doctor', 'Doctor'],
+    ['install', 'Reinstall'],
+  ]);
+
+  const workflowNavHtml = (activeRoute) =>
+    `<nav class="p-nav" aria-label="Workflows">${WORKFLOW_NAV.map(
+      ([r, label]) => `<a href="#${r}" ${activeRoute === r ? 'aria-current="page"' : ''}>${label}</a>`,
+    ).join('')}</nav>`;
+
+  const mountHarnessBadge = (container) => {
+    if (!container || typeof window === 'undefined') return;
+    if (window.OwOUI && typeof window.OwOUI.mountProductBadge === 'function') {
+      window.OwOUI.mountProductBadge({ slug: 'owo-harness', name: 'OwO Harness', iconBase: './icons', container });
+    }
+  };
+
+  const restoreFocus = (root, saved) => {
+    if (!saved || !root) return;
+    const el = root.querySelector(saved.sel);
+    if (el && typeof el.focus === 'function') {
+      el.focus();
+      if (saved.caret) {
+        try { el.setSelectionRange(saved.caret[0], saved.caret[1]); } catch (_err) { /* not a text field */ }
+      }
+    }
+  };
+
   const api = {
     esc, emptyState, fold, foldAll, answerValue, nextPick, retryDelay,
     detectOwoUiHost, createOwoUiTransport, createBridge,
+    WORKFLOW_NAV, workflowNavHtml, mountHarnessBadge, restoreFocus,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else window.cp = api;

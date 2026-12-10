@@ -173,6 +173,10 @@ pub fn build_ability_manifest() -> AbilityManifest {
                 output_schema,
                 risk_tier,
                 requires_approval,
+                async_job: false,
+                idempotent: def.read_only,
+                deprecated: false,
+                since_version: None,
             }
         })
         .collect();
@@ -213,6 +217,7 @@ pub fn build_ability_manifest() -> AbilityManifest {
         title: "OwO Harness".to_string(),
         description: "Inspect $OWO_HOME skills, rules, audits, artifacts, and monitor telemetry."
             .to_string(),
+        route_params: Vec::new(),
     }];
 
     AbilityManifest {
@@ -228,7 +233,8 @@ pub fn build_hello_params(instance_id: impl Into<String>) -> HelloParams {
     HelloParams {
         protocol: PROTOCOL_NAME.to_string(),
         protocol_version: PROTOCOL_VERSION,
-        min_version: 1,
+        min_protocol_version: owo_ctl::MIN_PROTOCOL_VERSION,
+        spec_version: None,
         max_frame_bytes: MAX_FRAME_BYTES as u32,
         role: PeerRole::Product,
         client: ClientIdentity {
@@ -742,6 +748,10 @@ impl HarnessCtlState {
                 service_id: report.service_id,
                 status: fleet_status,
                 version: report.version,
+                protocol_version: Some(PROTOCOL_VERSION.to_string()),
+                negotiated_protocol_version: None,
+                transport: None,
+                protocol_compat: None,
                 uptime_secs: report.uptime_secs,
                 heartbeat_age_ms: report.heartbeat_age_ms,
                 ui_hang_count: report.ui_hang_count,
@@ -754,6 +764,9 @@ impl HarnessCtlState {
         let result = HealthGetResult {
             daemon_status: report.status,
             daemon_uptime_secs: report.uptime_secs,
+            daemon_version: None,
+            daemon_protocol_version: None,
+            daemon_min_protocol_version: None,
             services,
         };
         serialize_res_ok(id, &result)

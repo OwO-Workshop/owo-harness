@@ -4,7 +4,7 @@
 window.cpViews = window.cpViews || {};
 
 window.cpViews.stepper = (root, bridge, flow) => {
-  const { esc, answerValue: pickedAnswer, nextPick } = window.cp;
+  const { esc, answerValue: pickedAnswer, nextPick, workflowNavHtml, mountHarnessBadge, restoreFocus } = window.cp;
   // Keyed by agent ids, so no prototype: an id like __proto__ is just a key.
   const map = () => Object.create(null);
   const ui = { view: null, selected: map(), drafts: map(), other: map(), warnAfter: map(), copied: null };
@@ -386,9 +386,9 @@ window.cpViews.stepper = (root, bridge, flow) => {
     const sharesQuestion = (i) => (phases[i].q || []).some((id) => (phase.q || []).includes(id));
     const waitingElsewhere = statuses.findIndex((st, i) => st === 'you' && i !== current && !sharesQuestion(i) && phases[i].id !== 'done');
     const banner = ui.view !== null && current !== frontier && !(phase.q || []).some((id) => frontierQs.includes(id))
-      ? `<div class="sb-banner"><span>${waitingElsewhere !== -1 ? `The agent is waiting on you at <strong>${esc(phases[waitingElsewhere].label)}</strong>.` : `You're looking back. The agent is on <strong>${esc(phases[frontier].label)}</strong>.`}</span>
+      ? `<div class="sb-banner" role="status" aria-live="polite"><span>${waitingElsewhere !== -1 ? `The agent is waiting on you at <strong>${esc(phases[waitingElsewhere].label)}</strong>.` : `You're looking back. The agent is on <strong>${esc(phases[frontier].label)}</strong>.`}</span>
          <button class="sb-btn sb-btn-quiet" data-act="follow">Go there</button></div>`
-      : (waitingElsewhere !== -1 && waitingElsewhere > current ? `<div class="sb-banner"><span>A question is waiting at <strong>${esc(phases[waitingElsewhere].label)}</strong>.</span><button class="sb-btn sb-btn-quiet" data-act="view" data-i="${waitingElsewhere}">Open it</button></div>` : '');
+      : (waitingElsewhere !== -1 && waitingElsewhere > current ? `<div class="sb-banner" role="status" aria-live="polite"><span>A question is waiting at <strong>${esc(phases[waitingElsewhere].label)}</strong>.</span><button class="sb-btn sb-btn-quiet" data-act="view" data-i="${waitingElsewhere}">Open it</button></div>` : '');
 
     const nextEnabled = current < phases.length - 1 && reachable(current + 1);
     const primary = screen.primary
@@ -397,25 +397,38 @@ window.cpViews.stepper = (root, bridge, flow) => {
 
     const statusText = { done: 'Done', you: 'Your turn', agent: 'Agent working', wait: 'Waiting' };
     const hello = s.hello;
+    const meta = hello ? `${esc(hello.machine)} · ${esc(hello.harness)} ${esc(hello.harnessVersion)}` : 'waiting for the agent';
 
-    // keep focus and caret across the re-render
+    // keep focus and caret across the re-render for text and interactive controls
     const active = document.activeElement;
-    const focusKey = active && root.contains(active) && active.dataset ? active.dataset.key : null;
-    const caret = focusKey ? [active.selectionStart, active.selectionEnd] : null;
+    let savedFocus = null;
+    if (active && root.contains(active)) {
+      const d = active.dataset || {};
+      if (d.key) savedFocus = { sel: `[data-key="${CSS.escape(d.key)}"]`, caret: [active.selectionStart, active.selectionEnd] };
+      else if (d.act && d.i !== undefined) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"][data-i="${CSS.escape(d.i)}"]` };
+      else if (d.act && d.k && d.v !== undefined) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"][data-k="${CSS.escape(d.k)}"][data-v="${CSS.escape(d.v)}"]` };
+      else if (d.act && d.k) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"][data-k="${CSS.escape(d.k)}"]` };
+      else if (d.act && d.q && d.v !== undefined) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"][data-q="${CSS.escape(d.q)}"][data-v="${CSS.escape(d.v)}"]` };
+      else if (d.act && d.q) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"][data-q="${CSS.escape(d.q)}"]` };
+      else if (d.act) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"]` };
+      else if (active.hasAttribute && active.hasAttribute('data-theme-select')) savedFocus = { sel: '[data-theme-select]' };
+      else if (active.tagName === 'A' && active.getAttribute) savedFocus = { sel: `a[href="${CSS.escape(active.getAttribute('href') || '')}"]` };
+    }
 
     root.innerHTML = `
     <div class="sb">
-      <header class="sb-top">
-        <div class="sb-brand"><span class="sb-logo" aria-hidden="true"></span>
-          <div><div class="sb-product">Harness ${(hello ? hello.flow : flow) === 'update' ? 'update' : 'setup'}</div>
-          <div class="sb-muted">${hello ? `${esc(hello.machine)} · ${esc(hello.harness)} ${esc(hello.harnessVersion)}` : 'waiting for the agent'}</div></div></div>
-        <div class="sb-top-end"><div class="sb-mobile-progress">${current + 1} / ${phases.length}</div>${window.themeSwitch ? window.themeSwitch() : ''}</div>
-      </header>
+      <header class="sb-top"><div class="sb-top-inner">
+        <div class="sb-top-left">
+          ${workflowNavHtml('install')}
+          <div class="sb-meta">${meta}</div>
+        </div>
+        <div class="owo-topbar-actions"><div class="sb-mobile-progress">${current + 1} / ${phases.length}</div>${window.themeSwitch ? window.themeSwitch() : ''}</div>
+      </div></header>
       <div class="sb-body">
         <nav class="sb-rail" aria-label="Install phases">
           <ol>${phases.map((p, i) => `
             <li class="sb-rail-item sb-st-${statuses[i]} ${i === current ? 'sb-current' : ''}">
-              <button data-act="view" data-i="${i}" ${reachable(i) ? '' : 'disabled'} aria-current="${i === current ? 'step' : 'false'}">
+              <button data-act="view" data-i="${i}" ${reachable(i) ? '' : 'disabled'} aria-current="${i === current ? 'step' : 'false'}" aria-label="Step ${i + 1} of ${phases.length}: ${esc(p.label)} (${esc(statusText[statuses[i]])})">
                 <span class="sb-rail-dot" aria-hidden="true">${statuses[i] === 'done' ? '✓' : i + 1}</span>
                 <span class="sb-rail-text"><span class="sb-rail-label">${esc(p.label)}</span>
                 <span class="sb-rail-sub">${esc(statuses[i] === 'done' ? p.sub(s) || 'Done' : statusText[statuses[i]])}</span></span>
@@ -440,10 +453,8 @@ window.cpViews.stepper = (root, bridge, flow) => {
       </div>
     </div>`;
 
-    if (focusKey) {
-      const el = root.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
-      if (el) { el.focus(); try { el.setSelectionRange(caret[0], caret[1]); } catch (err) { /* not a text input */ } }
-    }
+    mountHarnessBadge(root.querySelector('.owo-topbar-actions'));
+    restoreFocus(root, savedFocus);
     ui.lastRender = { phases, frontier, current, state: s };
   };
 

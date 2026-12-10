@@ -13,7 +13,7 @@
     "bundle_dir": "share/control-panel/web",
     "icon": "owo-harness"
   },
-  "default_policy_tier": "off",
+  "default_policy_tier": "allow",
   "purge_metadata": {
     "runtime_dir": "harness",
     "bundle_id": "dev.constdecimalserrno.owo-harness",

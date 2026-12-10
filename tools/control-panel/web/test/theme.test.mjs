@@ -1,23 +1,34 @@
-// Tests for theme.js: owod theme.set sync via master owo ui host bridge and offline localStorage fallback.
+// Tests for theme.js: 9-preset owod theme sync via OwOUI host bridge and offline localStorage fallback.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const {
-  presetToChoice,
-  choiceToThemeSetPayload,
+  PRESETS,
+  normalizePreset,
+  hasLiveHost,
   createThemeController,
 } = require('../theme.js');
 
 const fakeDom = () => {
   const attrs = new Map();
   const listeners = new Map();
-  const buttons = [];
+  const dataset = {};
   const docEl = {
-    setAttribute: (k, v) => attrs.set(k, v),
-    removeAttribute: (k) => attrs.delete(k),
-    getAttribute: (k) => attrs.get(k) ?? null,
+    dataset,
+    setAttribute: (k, v) => {
+      attrs.set(k, v);
+      if (k === 'data-owo-theme') dataset.owoTheme = v;
+    },
+    removeAttribute: (k) => {
+      attrs.delete(k);
+      if (k === 'data-owo-theme') delete dataset.owoTheme;
+    },
+    getAttribute: (k) => {
+      if (k === 'data-owo-theme') return dataset.owoTheme ?? null;
+      return attrs.get(k) ?? null;
+    },
     addEventListener: (type, fn) => {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
@@ -36,7 +47,8 @@ const fakeDom = () => {
     docEl,
     doc: {
       documentElement: docEl,
-      querySelectorAll: () => buttons,
+      querySelector: () => null,
+      querySelectorAll: () => [],
     },
   };
 };
@@ -50,38 +62,53 @@ const fakeStorage = (initial = {}) => {
   };
 };
 
-test('presetToChoice maps owod theme presets and follow_system cleanly', () => {
-  assert.equal(presetToChoice('owo_brass', true), 'system');
-  assert.equal(presetToChoice('slate_light', false), 'light');
-  assert.equal(presetToChoice('monochrome_light', false), 'light');
-  assert.equal(presetToChoice('owo_brass', false), 'dark');
-  assert.equal(presetToChoice('tokyo_night', false), 'dark');
-  assert.equal(presetToChoice('unknown_preset', false), 'system');
+test('PRESETS includes all 9 canonical owod theme presets', () => {
+  assert.deepEqual(PRESETS, [
+    'owo_brass',
+    'midnight',
+    'nord',
+    'gruvbox',
+    'catppuccin',
+    'tokyo_night',
+    'monochrome_dark',
+    'slate_light',
+    'monochrome_light',
+  ]);
 });
 
-test('choiceToThemeSetPayload emits canonical owod theme.set payloads', () => {
-  assert.deepEqual(choiceToThemeSetPayload('system'), { preset: 'owo_brass', follow_system: true });
-  assert.deepEqual(choiceToThemeSetPayload('light'), { preset: 'slate_light', follow_system: false });
-  assert.deepEqual(choiceToThemeSetPayload('dark'), { preset: 'owo_brass', follow_system: false });
+test('normalizePreset resolves all 9 presets, aliases, and legacy light/dark values', () => {
+  for (const preset of PRESETS) {
+    assert.equal(normalizePreset(preset), preset);
+  }
+  assert.equal(normalizePreset('owo-brass'), 'owo_brass');
+  assert.equal(normalizePreset('tokyo-night'), 'tokyo_night');
+  assert.equal(normalizePreset('mono-dark'), 'monochrome_dark');
+  assert.equal(normalizePreset('slate-light'), 'slate_light');
+  assert.equal(normalizePreset('light'), 'slate_light');
+  assert.equal(normalizePreset('dark'), 'owo_brass');
+  assert.equal(normalizePreset('unknown_preset'), 'owo_brass');
 });
 
-test('offline mode falls back to localStorage when owod host is absent', async () => {
-  const { attrs, doc } = fakeDom();
-  const storage = fakeStorage({ 'control-panel-theme': 'light' });
+test('offline mode applies all 9 data-owo-theme presets and persists to localStorage', async () => {
+  const { doc, docEl } = fakeDom();
+  const storage = fakeStorage({ 'control-panel-theme': 'nord' });
   const ctrl = createThemeController({ doc, storage, host: null });
 
-  assert.equal(ctrl.current(), 'light');
-  assert.equal(attrs.get('data-theme'), 'light');
+  assert.equal(ctrl.current(), 'nord');
+  assert.equal(docEl.dataset.owoTheme, 'nord');
+  assert.ok(ctrl.renderSwitch().includes('class="theme-switch"'));
 
-  await ctrl.pick('dark');
-  assert.equal(ctrl.current(), 'dark');
-  assert.equal(attrs.get('data-theme'), 'dark');
-  assert.equal(storage.getItem('control-panel-theme'), 'dark');
+  for (const preset of PRESETS) {
+    await ctrl.pick(preset);
+    assert.equal(ctrl.current(), preset);
+    assert.equal(docEl.dataset.owoTheme, preset);
+    assert.equal(storage.getItem('control-panel-theme'), preset);
+  }
 });
 
-test('master owo ui host syncs initial theme from owod and publishes user picks via POST /api/theme', async () => {
-  const { attrs, doc } = fakeDom();
-  const storage = fakeStorage({ 'control-panel-theme': 'light' });
+test('hasLiveHost hides .theme-switch and preserves active owod preset without mutating it', async () => {
+  const { doc, docEl } = fakeDom();
+  const storage = fakeStorage({ 'control-panel-theme': 'slate_light' });
   const calls = [];
   const host = {
     transport: () => 'owo-ui',
@@ -94,39 +121,39 @@ test('master owo ui host syncs initial theme from owod and publishes user picks 
     },
   };
 
-  const ctrl = createThemeController({ doc, storage, host });
-  await ctrl.syncFromHost();
-  assert.equal(ctrl.current(), 'dark');
-  assert.equal(attrs.get('data-theme'), 'dark');
-  assert.equal(storage.getItem('control-panel-theme'), 'dark');
+  assert.equal(hasLiveHost(host), true);
+  assert.equal(hasLiveHost(null), false);
+  assert.equal(hasLiveHost({ transport: () => 'offline', call: async () => ({}) }), false);
 
-  await ctrl.pick('light');
-  assert.equal(ctrl.current(), 'light');
-  assert.equal(attrs.get('data-theme'), 'light');
-  assert.deepEqual(calls[1], {
-    endpoint: '/api/theme',
-    body: { preset: 'slate_light', follow_system: false },
-  });
+  const ctrl = createThemeController({ doc, storage, host });
+  assert.equal(ctrl.renderSwitch(), '');
+
+  await ctrl.syncFromHost();
+  assert.equal(ctrl.current(), 'tokyo_night');
+  assert.equal(docEl.dataset.owoTheme, 'tokyo_night');
+  assert.equal(storage.getItem('control-panel-theme'), 'tokyo_night');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], { endpoint: '/api/theme', body: undefined });
 });
 
-test('inbound owod theme.set and owo:theme-change events update DOM and fallback cache', () => {
-  const { attrs, doc, docEl } = fakeDom();
+test('inbound owod theme.set and owo:theme-change events update data-owo-theme across all 9 presets', () => {
+  const { doc, docEl } = fakeDom();
   const storage = fakeStorage();
   const host = { transport: () => 'owo-ui', call: async () => ({ ok: true }) };
   const ctrl = createThemeController({ doc, storage, host });
 
-  ctrl.applyHostEvent({ preset: 'slate_light', follow_system: false });
-  assert.equal(ctrl.current(), 'light');
-  assert.equal(attrs.get('data-theme'), 'light');
-  assert.equal(storage.getItem('control-panel-theme'), 'light');
+  ctrl.applyHostEvent({ preset: 'gruvbox', follow_system: false });
+  assert.equal(ctrl.current(), 'gruvbox');
+  assert.equal(docEl.dataset.owoTheme, 'gruvbox');
+  assert.equal(storage.getItem('control-panel-theme'), 'gruvbox');
 
   docEl.dispatchEvent({
     type: 'owo:theme-change',
-    detail: { preset: 'owo_brass', follow_system: true },
+    detail: { preset: 'catppuccin', follow_system: false },
   });
-  assert.equal(ctrl.current(), 'system');
-  assert.equal(attrs.get('data-theme'), undefined);
-  assert.equal(storage.getItem('control-panel-theme'), 'system');
+  assert.equal(ctrl.current(), 'catppuccin');
+  assert.equal(docEl.dataset.owoTheme, 'catppuccin');
+  assert.equal(storage.getItem('control-panel-theme'), 'catppuccin');
 
   ctrl.stop();
 });
