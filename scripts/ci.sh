@@ -166,9 +166,10 @@ run_check() {
     section "Clean removal (uninstall.sh) tests"
     bash scripts/test-uninstall.sh
 
-    section "OWO_HOME and OwO Mux library tests"
+    section "OWO_HOME, OwO Mux, and OwO Log library tests"
     bash tools/lib/test-owo-home.sh
     bash tools/lib/test-owo-mux.sh
+    bash tools/lib/test-owo-log.sh
 
     section "Aliases bash tests"
     bash -n tools/aliases/aliases.sh
@@ -176,11 +177,12 @@ run_check() {
     bash -c 'tmp_bin="$(mktemp -d)" && trap "rm -rf -- \"$tmp_bin\"" EXIT && printf "#!/bin/sh\nexit 0\n" > "$tmp_bin/owo" && chmod +x "$tmp_bin/owo" && PATH="$tmp_bin:$PATH" source tools/aliases/aliases.sh && alias new-chat | grep -q "owo harness new_chat" && alias new-ticket | grep -q "owo harness new_ticket" && alias artifact | grep -q "owo harness artifact"'
     bash -c 'PATH="/usr/bin:/bin" source tools/aliases/aliases.sh && alias new-chat | grep -q "tools/macros/new-chat.sh" && alias new-ticket | grep -q "tools/macros/new-ticket.sh" && alias artifact | grep -q "tools/artifact/artifact.sh"'
 
-    section "OWO_HOME, OwO Mux, and aliases zsh tests"
+    section "OWO_HOME, OwO Mux, OwO Log, and aliases zsh tests"
     if command -v zsh >/dev/null 2>&1; then
-        zsh -n tools/lib/owo-home.sh tools/lib/owo-mux.sh tools/aliases/aliases.sh tools/aliases/aliases.zsh
+        zsh -n tools/lib/owo-home.sh tools/lib/owo-mux.sh tools/lib/owo-log.sh tools/aliases/aliases.sh tools/aliases/aliases.zsh
         zsh tools/lib/test-owo-home.sh
         zsh tools/lib/test-owo-mux.sh
+        zsh tools/lib/test-owo-log.sh
         zsh -c 'source tools/lib/owo-home.sh && test -n "$OWO_HOME"'
         zsh -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && alias new-chat >/dev/null && alias new-ticket >/dev/null && alias caffeine | grep -q "owo monitor" && alias monitor | grep -q "owo monitor" && ! alias system-tui >/dev/null 2>&1 && test -n "$OWO_HOME"'
         zsh -c 'source tools/aliases/aliases.zsh && alias artifact >/dev/null && alias new-chat >/dev/null && alias new-ticket >/dev/null && alias caffeine | grep -q "owo monitor" && alias monitor | grep -q "owo monitor" && ! alias system-tui >/dev/null 2>&1 && test -n "$OWO_HOME"'

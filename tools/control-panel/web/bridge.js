@@ -108,6 +108,95 @@
     }),
   });
 
+  const REDACTED = '[REDACTED]';
+  const SENSITIVE_KEY_PARTS = [
+    'token', 'secret', 'password', 'passwd', 'credential', 'authorization',
+    'api_key', 'apikey', 'access_code', 'clipboard', 'transcript', 'raw_text',
+    'characters', 'private_key', 'cookie',
+  ];
+  const SENSITIVE_VAL_PREFIXES = [
+    '-----BE' + 'GIN ', 'gh' + 'p_', 'gh' + 'o_', 'sk-' + 'ant-', 'sk-' + 'proj-',
+    'xoxb-', 'xoxp-', 'xoxa-', 'xoxr-', 'xoxs-', 'Bearer ',
+  ];
+
+  const isSensitiveKey = (key) => {
+    const lower = String(key).toLowerCase();
+    return SENSITIVE_KEY_PARTS.some((part) => lower.includes(part));
+  };
+
+  const redactLogValue = (value) => {
+    if (typeof value === 'string') {
+      return SENSITIVE_VAL_PREFIXES.some((prefix) => value.includes(prefix)) ? REDACTED : value;
+    }
+    if (Array.isArray(value)) return value.map(redactLogValue);
+    if (value && typeof value === 'object') return redactLogFields(value);
+    return value;
+  };
+
+  const redactLogFields = (fields) => {
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return {};
+    const out = {};
+    Object.keys(fields).forEach((k) => {
+      out[k] = isSensitiveKey(k) ? REDACTED : redactLogValue(fields[k]);
+    });
+    return out;
+  };
+
+  const createOwoLogger = ({
+    service = 'harness',
+    target = 'harness::web',
+    getHost = () => detectOwoUiHost(typeof window !== 'undefined' ? window : null),
+    consoleImpl = console,
+    debugEnabled = false,
+  } = {}) => {
+    let debugOn = Boolean(debugEnabled);
+    const fallback = (level, event, safeFields) => {
+      if (!consoleImpl) return;
+      const fn = typeof consoleImpl[level] === 'function' ? consoleImpl[level] : consoleImpl.log;
+      if (typeof fn === 'function') fn.call(consoleImpl, `[owo:${service}] ${event}`, safeFields);
+    };
+
+    const emit = (level, event, fields = {}, opts = {}) => {
+      const norm = String(level || 'info').toLowerCase();
+      if (norm === 'debug' && !debugOn) return false;
+      const safeFields = redactLogFields(fields);
+      const host = typeof getHost === 'function' ? getHost() : null;
+      const shouldIngest = Boolean(host) && (norm === 'warn' || norm === 'error' || (norm === 'debug' && debugOn));
+      if (shouldIngest) {
+        const payload = {
+          service,
+          level: norm,
+          target: opts.target || target,
+          event: String(event || 'ui.event'),
+          fields: safeFields,
+        };
+        if (opts.sessionId) payload.session_id = String(opts.sessionId);
+        if (opts.requestId) payload.request_id = String(opts.requestId);
+        try {
+          Promise.resolve(host.call('/api/logs/ingest', payload)).catch(() => fallback(norm, event, safeFields));
+          return true;
+        } catch (_err) {
+          fallback(norm, event, safeFields);
+          return false;
+        }
+      }
+      fallback(norm, event, safeFields);
+      return false;
+    };
+
+    return {
+      emit,
+      debug: (event, fields, opts) => emit('debug', event, fields, opts),
+      info: (event, fields, opts) => emit('info', event, fields, opts),
+      warn: (event, fields, opts) => emit('warn', event, fields, opts),
+      error: (event, fields, opts) => emit('error', event, fields, opts),
+      setDebugEnabled: (enabled) => { debugOn = Boolean(enabled); },
+      isDebugEnabled: () => debugOn,
+    };
+  };
+
+  const owoLog = createOwoLogger();
+
   // status: 'live', 'disconnected' (the host is unreachable; retrying) or 'ended' (403: the session ended).
   const createBridge = ({
     flow,
@@ -130,7 +219,9 @@
     };
 
     const deliver = (fn, event) => {
-      try { fn(event); } catch (err) { console.error('a view failed on an event', event, err); }
+      try { fn(event); } catch (err) {
+        owoLog.error('view.event_failed', { event_type: event && event.type, error: String(err && err.message || err) });
+      }
     };
 
     const emit = (event) => {
@@ -166,7 +257,7 @@
           setStatus('ended');
           return;
         }
-        console.warn('poll failed, retrying', err);
+        owoLog.warn('bridge.poll_failed', { error: String(err && err.message || err) });
         setStatus('disconnected');
         backoff = retryDelay(delay);
       }
@@ -188,7 +279,7 @@
           setStatus('ended');
           return;
         }
-        console.warn(`${label} failed, retrying`, err);
+        owoLog.warn('bridge.post_failed', { label, error: String(err && err.message || err) });
         setStatus('disconnected');
         const wait = retryDelay(delay);
         if (!stopped) setTimer(() => post(label, body, wait, hostSend), wait);
@@ -258,8 +349,12 @@
   const api = {
     esc, emptyState, fold, foldAll, answerValue, nextPick, retryDelay,
     detectOwoUiHost, createOwoUiTransport, createBridge,
+    redactLogFields, createOwoLogger, owoLog,
     WORKFLOW_NAV, workflowNavHtml, mountHarnessBadge, restoreFocus,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;
-  else window.cp = api;
+  else {
+    window.cp = api;
+    window.owoLog = owoLog;
+  }
 })();

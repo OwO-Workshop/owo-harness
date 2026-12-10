@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use owo_ctl::logging::{LogLevel, OwoLogger};
 use owo_ctl::{
     AbilityManifest, BackoffConfig, CallerOrigin, ClientIdentity, CommandInvokeParams,
     CommandInvokeResult, CommandSpec, ConfigChangedParams, CtlClient, CtlError, DirWatcher,
@@ -27,6 +28,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+use crate::logging::{apply_summary_level, emit_log};
 use crate::security::{
     HarnessTomlSummary, McpPolicyTier, OwoTomlSummary, contains_secret_payload,
     inspect_harness_toml, inspect_owo_toml, load_harness_mcp_policy,
@@ -331,10 +333,10 @@ pub fn build_register_params(direct_socket_path: Option<&Path>) -> RegisterParam
 }
 
 /// Stateful `owo-ctl/v1` session handler for inbound hub requests and notifications.
-#[derive(Debug)]
 pub struct HarnessCtlState {
     ctx: Arc<HarnessContext>,
     approvals_dir: Option<PathBuf>,
+    logger: Option<Arc<OwoLogger>>,
     current_theme: Option<ThemePreset>,
     negotiated_protocol_semver: Option<String>,
     last_config: Option<(String, u64, String)>,
@@ -342,6 +344,19 @@ pub struct HarnessCtlState {
     cached_owo_toml: OwoTomlSummary,
     draining: bool,
     hub_reconnect_after_ms: Option<u64>,
+}
+
+impl std::fmt::Debug for HarnessCtlState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HarnessCtlState")
+            .field("approvals_dir", &self.approvals_dir)
+            .field("has_logger", &self.logger.is_some())
+            .field("current_theme", &self.current_theme)
+            .field("negotiated_protocol_semver", &self.negotiated_protocol_semver)
+            .field("last_config", &self.last_config)
+            .field("draining", &self.draining)
+            .finish()
+    }
 }
 
 impl HarnessCtlState {
@@ -353,6 +368,7 @@ impl HarnessCtlState {
         Self {
             ctx,
             approvals_dir,
+            logger: None,
             current_theme: None,
             negotiated_protocol_semver: None,
             last_config: None,
@@ -361,6 +377,15 @@ impl HarnessCtlState {
             draining: false,
             hub_reconnect_after_ms: None,
         }
+    }
+
+    /// Attaches an explicit [`OwoLogger`] (e.g. for isolated tests) and applies the current
+    /// `[logging]` level immediately.
+    #[must_use]
+    pub fn with_logger(mut self, logger: Arc<OwoLogger>) -> Self {
+        apply_summary_level(&logger, &self.cached_owo_toml);
+        self.logger = Some(logger);
+        self
     }
 
     /// Returns the last theme preset received via `theme.set`, `theme.changed`, or `hello.snapshot`.
@@ -391,10 +416,32 @@ impl HarnessCtlState {
         &self.cached_owo_toml
     }
 
-    /// Re-inspects local `~/.config/owo/harness.toml` and `~/.config/owo/owo.toml` fail-closed.
+    /// Re-inspects local `~/.config/owo/harness.toml` and `~/.config/owo/owo.toml` fail-closed
+    /// and updates the active [`OwoLogger`] level live.
     pub fn reload_local_configs(&mut self) {
         self.cached_harness_toml = inspect_harness_toml(&self.ctx.config_dir);
         self.cached_owo_toml = inspect_owo_toml(&self.ctx.config_dir);
+        let next_level = self.cached_owo_toml.effective_logging_level();
+        if let Some(ref logger) = self.logger {
+            logger.set_level(next_level);
+        }
+        if let Some(global) = OwoLogger::global() {
+            global.set_level(next_level);
+        }
+        let mut fields = Map::new();
+        fields.insert("level".into(), Value::String(next_level.as_str().into()));
+        fields.insert("owo_toml_valid".into(), Value::Bool(self.cached_owo_toml.valid));
+        fields.insert(
+            "harness_toml_valid".into(),
+            Value::Bool(self.cached_harness_toml.valid),
+        );
+        emit_log(
+            self.logger.as_deref(),
+            LogLevel::Info,
+            "harness::ctl",
+            "config.reloaded",
+            fields,
+        );
     }
 
     /// Returns the last `(file, generation, blake3)` applied via `config.changed` / `config.harness.changed`.

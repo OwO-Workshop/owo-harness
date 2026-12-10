@@ -363,7 +363,10 @@ window.cpViews.panel = (root, bridge, route) => {
   let queued = false;
   // A render that throws on a malformed event is logged, and the last good screen stays up.
   const render = () => {
-    try { draw(); } catch (err) { console.error('the control panel could not render the latest event', err); }
+    try { draw(); } catch (err) {
+      if (window.owoLog) window.owoLog.error('panel.render_failed', { error: String(err && err.message || err) });
+      else console.error('the control panel could not render the latest event', err);
+    }
   };
   const schedule = () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; render(); }); } };
 
