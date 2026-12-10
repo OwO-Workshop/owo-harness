@@ -8,10 +8,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
+use std::time::Duration;
 
 use owo_ctl::logging::LogLevel;
-use owo_harness_mcp::ctl::{HubClientConfig, HubClientStatus, run_hub_client_loop};
-use owo_harness_mcp::ipc::{bind_secure_unix_socket, serve_verified_rpc_connection};
+use owo_harness_mcp::ctl::{
+    HubClientConfig, HubClientStatus, run_control_socket_loop, run_hub_client_loop,
+};
+use owo_harness_mcp::ipc::bind_secure_unix_socket;
 use owo_harness_mcp::logging::{emit_log, init_global_logger};
 use owo_harness_mcp::security::{
     default_approvals_dir, default_socket_path, resolve_config_dir, resolve_owo_home,
@@ -130,18 +133,21 @@ fn main() {
         emit_log(None, LogLevel::Info, "harness::mcp", "daemon.started", fields);
     }
 
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let mut hub_handle = None;
+
     if env::var_os("OWO_DISABLE_HUB").as_deref() != Some(std::ffi::OsStr::new("1")) {
         let hub_ctx = Arc::clone(&ctx);
+        let hub_shutdown = Arc::clone(&shutdown);
         let hub_cfg = HubClientConfig {
             direct_socket_path: Some(socket_path.clone()),
             approvals_dir: default_approvals_dir(),
             ..HubClientConfig::default()
         };
-        if let Err(e) = thread::Builder::new()
+        match thread::Builder::new()
             .name("owo-harness-ctl".to_string())
             .spawn(move || {
-                let status =
-                    run_hub_client_loop(hub_ctx, hub_cfg, Arc::new(AtomicBool::new(false)));
+                let status = run_hub_client_loop(hub_ctx, hub_cfg, hub_shutdown);
                 if status == HubClientStatus::SecurityHalted {
                     emit_log(
                         None,
@@ -156,42 +162,23 @@ fn main() {
                 }
             })
         {
-            eprintln!("owo-harness-mcp: failed to spawn owod.sock client: {e}");
+            Ok(handle) => hub_handle = Some(handle),
+            Err(e) => eprintln!("owo-harness-mcp: failed to spawn owod.sock client: {e}"),
         }
     }
 
-    loop {
-        match listener.accept_verified() {
-            Ok((stream, peer)) => {
-                let handler = Arc::clone(&ctx);
-                if let Err(e) = thread::Builder::new()
-                    .name("owo-harness-rpc".to_string())
-                    .spawn(move || {
-                        if let Err(err) =
-                            serve_verified_rpc_connection(stream, peer, handler.as_ref())
-                        {
-                            let mut fields = Map::new();
-                            fields.insert("error".into(), Value::String(err.to_string()));
-                            emit_log(
-                                None,
-                                LogLevel::Warn,
-                                "harness::mcp",
-                                "rpc.connection_error",
-                                fields,
-                            );
-                            eprintln!("owo-harness-mcp: rpc connection error: {err}");
-                        }
-                    })
-                {
-                    eprintln!("owo-harness-mcp: failed to spawn rpc worker: {e}");
-                }
-            }
-            Err(e) => {
-                let mut fields = Map::new();
-                fields.insert("error".into(), Value::String(e.to_string()));
-                emit_log(None, LogLevel::Warn, "harness::mcp", "rpc.accept_error", fields);
-                eprintln!("owo-harness-mcp: accept error: {e}");
-            }
-        }
+    run_control_socket_loop(&listener, ctx, shutdown, Duration::from_millis(100));
+
+    if let Some(handle) = hub_handle
+        && handle.join().is_err()
+    {
+        emit_log(
+            None,
+            LogLevel::Warn,
+            "harness::ctl",
+            "hub.thread_panicked",
+            Map::new(),
+        );
     }
+    emit_log(None, LogLevel::Info, "harness::mcp", "daemon.stopped", Map::new());
 }
