@@ -3,7 +3,8 @@
 // Every value from an event is agent text, so it goes through esc before it touches innerHTML.
 window.cpViews = window.cpViews || {};
 
-window.cpViews.stepper = (root, bridge, flow) => {
+window.cpViews.stepper = (root, bridge, flow, opts = {}) => {
+  const inlineMode = Boolean(opts && opts.inline);
   const { esc, answerValue: pickedAnswer, nextPick, workflowNavHtml, mountHarnessBadge, restoreFocus } = window.cp;
   // Keyed by agent ids, so no prototype: an id like __proto__ is just a key.
   const map = () => Object.create(null);
@@ -415,15 +416,18 @@ window.cpViews.stepper = (root, bridge, flow) => {
       else if (active.tagName === 'A' && active.getAttribute) savedFocus = { sel: `a[href="${CSS.escape(active.getAttribute('href') || '')}"]` };
     }
 
-    root.innerHTML = `
-    <div class="sb">
-      <header class="sb-top"><div class="sb-top-inner">
+    const chrome = inlineMode ? '' : `
+      <header class="owo-topbar sb-top"><div class="sb-top-inner">
         <div class="sb-top-left">
-          ${workflowNavHtml('install')}
           <div class="sb-meta">${meta}</div>
         </div>
         <div class="owo-topbar-actions"><div class="sb-mobile-progress">${current + 1} / ${phases.length}</div>${window.themeSwitch ? window.themeSwitch() : ''}</div>
       </div></header>
+      ${workflowNavHtml(flow || 'install')}`;
+
+    root.innerHTML = `
+    <div class="sb ${inlineMode ? 'sb-inline' : ''}">
+      ${chrome}
       <div class="sb-body">
         <nav class="sb-rail" aria-label="Install phases">
           <ol>${phases.map((p, i) => `
@@ -453,7 +457,7 @@ window.cpViews.stepper = (root, bridge, flow) => {
       </div>
     </div>`;
 
-    mountHarnessBadge(root.querySelector('.owo-topbar-actions'));
+    if (!inlineMode) mountHarnessBadge(root.querySelector('.owo-topbar-actions'));
     restoreFocus(root, savedFocus);
     ui.lastRender = { phases, frontier, current, state: s };
   };
@@ -575,10 +579,12 @@ window.cpViews.stepper = (root, bridge, flow) => {
 
   // A warn log right after a change reply means the agent didn't understand it: show it on the card.
   let lastAnswerId = null;
-  bridge.subscribe((event) => {
+  const unsub = bridge.subscribe((event) => {
     if (event.type === 'answer') lastAnswerId = event.id;
     if (event.type === 'log' && event.level === 'warn' && lastAnswerId) ui.warnAfter[lastAnswerId] = event.text;
     if (event.type === 'question') lastAnswerId = null;
     render();
   });
+  render();
+  return unsub;
 };

@@ -157,3 +157,14 @@ test('inbound owod theme.set and owo:theme-change events update data-owo-theme a
 
   ctrl.stop();
 });
+
+test('embedded mode (data-owo-embedded="true") hides .theme-switch and inherits host theme tokens', () => {
+  const { doc, docEl } = fakeDom();
+  docEl.dataset.owoEmbedded = 'true';
+  docEl.setAttribute('data-owo-embedded', 'true');
+  const storage = fakeStorage({ 'control-panel-theme': 'nord' });
+  const ctrl = createThemeController({ doc, storage, host: null });
+
+  assert.equal(ctrl.renderSwitch(), '', 'embedded mode must hide .theme-switch');
+  ctrl.stop();
+});

@@ -29,7 +29,7 @@ const LEGACY_OWO_DIR_NAME: &str = "context";
 const DEFAULT_STATE_FROM_OWO_HOME: &str = "cache/control-panel";
 
 /// The page routes `--route` may pick; the first is the default.
-const ROUTES: [&str; 4] = ["panel", "doctor", "update", "install"];
+const ROUTES: [&str; 5] = ["principles", "panel", "doctor", "update", "install"];
 
 /// How often `ask` and `inbox` look for their file. Fast enough to feel instant, slow enough to cost nothing.
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -44,7 +44,7 @@ const MUX_OPEN_POLL: Duration = Duration::from_millis(15);
 const MAX_SUN_PATH_BYTES: usize = 103;
 
 const USAGE: &str = "usage: control-panel [--state DIR] <command>
-  serve [--port N] [--web DIR] [--route panel|doctor|update|install] [--no-browser]
+  serve [--port N] [--web DIR] [--route principles|panel|doctor|update|install] [--no-browser]
   say '<event json>'
   ask <id> '<question json>' [--timeout SECONDS]
   inbox [--timeout SECONDS]

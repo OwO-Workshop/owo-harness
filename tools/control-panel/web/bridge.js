@@ -325,16 +325,22 @@
   };
 
   const WORKFLOW_NAV = Object.freeze([
-    ['panel', 'Control panel'],
-    ['update', 'Update'],
-    ['doctor', 'Doctor'],
-    ['install', 'Reinstall'],
+    ['principles', 'Core Principles & Workflow'],
+    ['doctor', 'Doctor & Setup'],
   ]);
 
-  const workflowNavHtml = (activeRoute) =>
-    `<nav class="p-nav" aria-label="Workflows">${WORKFLOW_NAV.map(
-      ([r, label]) => `<a href="#${r}" ${activeRoute === r ? 'aria-current="page"' : ''}>${label}</a>`,
+  const tabForRoute = (route) => {
+    const r = String(route || '').trim().toLowerCase();
+    if (r === 'doctor' || r === 'update' || r === 'install') return 'doctor';
+    return 'principles';
+  };
+
+  const workflowNavHtml = (activeRoute) => {
+    const activeTab = tabForRoute(activeRoute);
+    return `<nav class="owo-subnav p-nav" aria-label="OwO Harness views">${WORKFLOW_NAV.map(
+      ([r, label]) => `<a class="p-tab" href="#${r}" ${activeTab === r ? 'aria-current="page"' : ''}>${label}</a>`,
     ).join('')}</nav>`;
+  };
 
   const mountHarnessBadge = (container) => {
     if (!container || typeof window === 'undefined') return;
@@ -358,7 +364,7 @@
     esc, emptyState, fold, foldAll, answerValue, nextPick, retryDelay,
     detectOwoUiHost, createOwoUiTransport, createBridge,
     redactLogFields, createOwoLogger, owoLog,
-    WORKFLOW_NAV, workflowNavHtml, mountHarnessBadge, restoreFocus,
+    WORKFLOW_NAV, tabForRoute, workflowNavHtml, mountHarnessBadge, restoreFocus,
   };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else {
