@@ -51,17 +51,18 @@ pub(crate) struct NetworkSnapshot {
 }
 
 /// Collects a one-shot machine and agent telemetry snapshot formatted as JSON.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn collect_snapshot_json(
     usage_tsv_path: Option<&Path>,
-    session_logs_glob: Option<&str>,
+    harness: &crate::config::HarnessConfig,
+    machine: &crate::config::MachineConfig,
     home: &Path,
     projects_dir: &Path,
-    project_markers: &[String],
-    ai_keywords: &[String],
-    keep_awake_enabled: bool,
-    skip_keep_awake_in_mux: bool,
 ) -> String {
+    let session_logs_glob = machine.session_logs_glob.as_deref();
+    let project_markers = &harness.monitor.project_markers;
+    let ai_keywords = &machine.ai_process_keywords;
+    let keep_awake_enabled = harness.monitor.keep_awake;
+    let skip_keep_awake_in_mux = harness.monitor.skip_keep_awake_in_mux;
     let mut sys = System::new();
     sys.refresh_cpu_all();
     sys.refresh_memory();

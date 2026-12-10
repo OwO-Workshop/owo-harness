@@ -191,26 +191,11 @@ fn main() -> std::io::Result<()> {
     let projects_override = env::var("OWO_PROJECTS_DIR").ok();
     let projects_dir = resolve_projects_dir(
         projects_override.as_deref(),
-        harness
-            .workspace
-            .projects_dir
-            .as_deref()
-            .or(machine.project_root.as_deref()),
+        harness.workspace.projects_dir.as_deref().or(machine.project_root.as_deref()),
         &home,
     );
-
     if snapshot_mode {
-        let json = collect_snapshot_json(
-            usage_tsv_path.as_deref(),
-            machine.session_logs_glob.as_deref(),
-            &home,
-            &projects_dir,
-            &harness.monitor.project_markers,
-            &machine.ai_process_keywords,
-            harness.monitor.keep_awake,
-            harness.monitor.skip_keep_awake_in_mux,
-        );
-        println!("{json}");
+        println!("{}", collect_snapshot_json(usage_tsv_path.as_deref(), &harness, &machine, &home, &projects_dir));
         return Ok(());
     }
 
