@@ -89,17 +89,22 @@ test('owoLog falls back to console when standalone or when host ingest rejects',
   assert.deepEqual(rejectedLogs[0].fields, { code: 500 });
 });
 
-test('redactLogFields enforces ADR-0002 redaction for sensitive keys and secret prefixes', () => {
+test('redactLogFields enforces ADR-0002 redaction for sensitive keys, prefixes, and cyclic objects', () => {
   const fakeTok = 'gh' + 'p_1234567890abcdef';
+  const cyclic = { label: 'loop', auth_hdr: 'bearer lower_tok' };
+  cyclic.self = cyclic;
   const redacted = redactLogFields({
     safe_key: 'ok',
     token: 'plain-token',
     authorization: 'Bearer xyz',
     nested: { api_key: 'abc', note: fakeTok },
+    cyclic,
   });
   assert.equal(redacted.safe_key, 'ok');
   assert.equal(redacted.token, '[REDACTED]');
   assert.equal(redacted.authorization, '[REDACTED]');
   assert.equal(redacted.nested.api_key, '[REDACTED]');
   assert.equal(redacted.nested.note, '[REDACTED]');
+  assert.equal(redacted.cyclic.auth_hdr, '[REDACTED]');
+  assert.equal(redacted.cyclic.self, '[TRUNCATED]');
 });

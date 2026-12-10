@@ -28,7 +28,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::logging::{apply_summary_level, emit_log};
+use crate::logging::emit_log;
 use crate::security::{
     HarnessTomlSummary, McpPolicyTier, OwoTomlSummary, contains_secret_payload,
     inspect_harness_toml, inspect_owo_toml, load_harness_mcp_policy,
@@ -383,7 +383,7 @@ impl HarnessCtlState {
     /// `[logging]` level immediately.
     #[must_use]
     pub fn with_logger(mut self, logger: Arc<OwoLogger>) -> Self {
-        apply_summary_level(&logger, &self.cached_owo_toml);
+        logger.set_level(self.cached_owo_toml.effective_logging_level());
         self.logger = Some(logger);
         self
     }

@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use owo_ctl::logging::{
@@ -14,18 +15,22 @@ use owo_ctl::logging::{
 };
 use serde_json::{Map, Value};
 
-/// Canonical OwO service ID shared by `owo-harness` tools (`~/Library/Logs/OwO/harness.jsonl`).
-pub(crate) const HARNESS_SERVICE_ID: &str = "harness";
-
-/// Maximum accepted byte size for `~/.config/owo/owo.toml` (64 KiB, `policies/security.md`).
+const HARNESS_SERVICE_ID: &str = "harness";
 const MAX_OWO_TOML_BYTES: u64 = 64 * 1024;
 
-/// Parsed `[logging]` settings for `harness` from `~/.config/owo/owo.toml`.
+static SINK_WARNED: AtomicBool = AtomicBool::new(false);
+
+fn warn_sink_once(msg: &str, err: &std::io::Error) {
+    if !SINK_WARNED.swap(true, Ordering::Relaxed) {
+        eprintln!("owo-monitor: {msg}: {err}");
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct OwoLoggingSettings {
-    pub(crate) level: LogLevel,
-    pub(crate) max_file_mb: u64,
-    pub(crate) max_rotated_files: usize,
+struct OwoLoggingSettings {
+    level: LogLevel,
+    max_file_mb: u64,
+    max_rotated_files: usize,
 }
 
 impl Default for OwoLoggingSettings {
@@ -38,17 +43,16 @@ impl Default for OwoLoggingSettings {
     }
 }
 
-/// Resolves `~/.config/owo` (or `OWO_CONFIG_DIR` override).
-pub(crate) fn resolve_config_dir(home: &Path) -> PathBuf {
+fn resolve_config_dir(home: &Path) -> PathBuf {
     if let Some(explicit) = env::var_os("OWO_CONFIG_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(explicit);
     }
     home.join(".config").join("owo")
 }
 
-/// Reads `~/.config/owo/owo.toml` fail-closed (`O_NOFOLLOW`, regular file, `0600`, `<= 64 KiB`)
-/// and extracts `[logging]` / `[logging.services].harness`.
-pub(crate) fn load_owo_logging_settings(config_dir: &Path) -> OwoLoggingSettings {
+/// Reads `~/.config/owo/owo.toml` fail-closed (non-symlink via `symlink_metadata` + `(dev, ino)`
+/// match, regular file, `0600`, bounded `<= 64 KiB`) and extracts `[logging]`.
+fn load_owo_logging_settings(config_dir: &Path) -> OwoLoggingSettings {
     let path = config_dir.join("owo.toml");
     let Some(raw) = read_private_config(&path) else {
         return OwoLoggingSettings::default();
@@ -64,7 +68,7 @@ fn read_private_config(path: &Path) -> Option<String> {
     if (lmeta.permissions().mode() & 0o077) != 0 {
         return None;
     }
-    let mut file = File::open(path).ok()?;
+    let file = File::open(path).ok()?;
     let fmeta = file.metadata().ok()?;
     if !fmeta.is_file()
         || fmeta.dev() != lmeta.dev()
@@ -75,7 +79,12 @@ fn read_private_config(path: &Path) -> Option<String> {
         return None;
     }
     let mut buf = String::new();
-    file.read_to_string(&mut buf).ok()?;
+    file.take(MAX_OWO_TOML_BYTES + 1)
+        .read_to_string(&mut buf)
+        .ok()?;
+    if (buf.len() as u64) > MAX_OWO_TOML_BYTES {
+        return None;
+    }
     Some(buf)
 }
 
@@ -164,10 +173,10 @@ fn extract_logging_settings(raw: &str) -> OwoLoggingSettings {
     }
 }
 
-/// Live `[logging]` reloader that checks `owo.toml` mtime on TUI refresh ticks without restarting.
+/// Live `[logging]` reloader checking `owo.toml` `(mtime, ino)` without following symlinks.
 pub(crate) struct LiveLoggingReloader {
     config_dir: PathBuf,
-    last_mtime: Option<SystemTime>,
+    last_stamp: Option<(SystemTime, u64)>,
     last_level: LogLevel,
 }
 
@@ -181,35 +190,33 @@ impl LiveLoggingReloader {
             .with_max_rotated_files(settings.max_rotated_files);
         cfg.level = settings.level;
         if let Err(err) = OwoLogger::init_global(cfg) {
-            eprintln!("owo-monitor: structured logging init failed: {err}");
-        } else if let Some(logger) = OwoLogger::global() {
-            logger.set_level(settings.level);
+            warn_sink_once("structured logging init failed", &err);
         }
-        let last_mtime = config_mtime(&config_dir);
+        let last_stamp = config_stamp(&config_dir);
         Self {
             config_dir,
-            last_mtime,
+            last_stamp,
             last_level: settings.level,
         }
     }
 
     #[cfg(test)]
     fn for_test(config_dir: PathBuf, initial: LogLevel) -> Self {
-        let last_mtime = config_mtime(&config_dir);
+        let last_stamp = config_stamp(&config_dir);
         Self {
             config_dir,
-            last_mtime,
+            last_stamp,
             last_level: initial,
         }
     }
 
-    /// Re-reads `owo.toml` when its mtime changed and updates `logger` live via `set_level`.
+    /// Re-reads `owo.toml` when `(mtime, ino)` changed and updates `logger` live via `set_level`.
     pub(crate) fn check_reload(&mut self, logger: Option<&OwoLogger>) {
-        let current_mtime = config_mtime(&self.config_dir);
-        if current_mtime == self.last_mtime {
+        let current_stamp = config_stamp(&self.config_dir);
+        if current_stamp == self.last_stamp {
             return;
         }
-        self.last_mtime = current_mtime;
+        self.last_stamp = current_stamp;
         let next = load_owo_logging_settings(&self.config_dir).level;
         if let Some(target_logger) = logger {
             target_logger.set_level(next);
@@ -225,9 +232,12 @@ impl LiveLoggingReloader {
     }
 }
 
-fn config_mtime(config_dir: &Path) -> Option<SystemTime> {
-    let path = config_dir.join("owo.toml");
-    File::open(path).ok()?.metadata().ok()?.modified().ok()
+fn config_stamp(config_dir: &Path) -> Option<(SystemTime, u64)> {
+    let meta = fs::symlink_metadata(config_dir.join("owo.toml")).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    Some((meta.modified().ok()?, meta.ino()))
 }
 
 /// Emits a structured JSONL record under target `harness::monitor` (fail-safe `RULE-025`).
@@ -245,7 +255,7 @@ pub(crate) fn emit_monitor_log(
         },
     };
     if let Err(err) = active.log(level, "harness::monitor", event, fields) {
-        eprintln!("owo-monitor: structured log write failed: {err}");
+        warn_sink_once("structured log write failed", &err);
     }
 }
 
@@ -294,7 +304,6 @@ mod tests {
         assert_eq!(parsed.level, LogLevel::Trace);
         assert_eq!(parsed.max_file_mb, 20);
 
-        // World-readable owo.toml must fail closed to defaults
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
         assert_eq!(load_owo_logging_settings(&dir), OwoLoggingSettings::default());
 
@@ -326,7 +335,6 @@ mod tests {
         })?;
         let mut reloader = LiveLoggingReloader::for_test(cfg_dir.clone(), LogLevel::Error);
 
-        // Force mtime change by rewriting after sleeping 10ms (or replacing file)
         std::thread::sleep(std::time::Duration::from_millis(15));
         write_private(
             &cfg_dir.join("owo.toml"),

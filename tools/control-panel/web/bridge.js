@@ -116,28 +116,38 @@
   ];
   const SENSITIVE_VAL_PREFIXES = [
     '-----BE' + 'GIN ', 'gh' + 'p_', 'gh' + 'o_', 'sk-' + 'ant-', 'sk-' + 'proj-',
-    'xoxb-', 'xoxp-', 'xoxa-', 'xoxr-', 'xoxs-', 'Bearer ',
+    'xoxb-', 'xoxp-', 'xoxa-', 'xoxr-', 'xoxs-',
   ];
+  const MAX_REDACT_DEPTH = 8;
 
   const isSensitiveKey = (key) => {
     const lower = String(key).toLowerCase();
     return SENSITIVE_KEY_PARTS.some((part) => lower.includes(part));
   };
 
-  const redactLogValue = (value) => {
+  const isSensitiveString = (value) =>
+    SENSITIVE_VAL_PREFIXES.some((prefix) => value.includes(prefix)) || /\bbearer\s/i.test(value);
+
+  const redactLogValue = (value, seen = new WeakSet(), depth = 0) => {
     if (typeof value === 'string') {
-      return SENSITIVE_VAL_PREFIXES.some((prefix) => value.includes(prefix)) ? REDACTED : value;
+      return isSensitiveString(value) ? REDACTED : value;
     }
-    if (Array.isArray(value)) return value.map(redactLogValue);
-    if (value && typeof value === 'object') return redactLogFields(value);
-    return value;
+    if (!value || typeof value !== 'object') return value;
+    if (depth >= MAX_REDACT_DEPTH || seen.has(value)) return '[TRUNCATED]';
+    if (Array.isArray(value)) {
+      seen.add(value);
+      return value.map((item) => redactLogValue(item, seen, depth + 1));
+    }
+    return redactLogFields(value, seen, depth + 1);
   };
 
-  const redactLogFields = (fields) => {
+  const redactLogFields = (fields, seen = new WeakSet(), depth = 0) => {
     if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return {};
+    if (depth >= MAX_REDACT_DEPTH || seen.has(fields)) return {};
+    seen.add(fields);
     const out = {};
     Object.keys(fields).forEach((k) => {
-      out[k] = isSensitiveKey(k) ? REDACTED : redactLogValue(fields[k]);
+      out[k] = isSensitiveKey(k) ? REDACTED : redactLogValue(fields[k], seen, depth + 1);
     });
     return out;
   };
@@ -158,10 +168,10 @@
 
     const emit = (level, event, fields = {}, opts = {}) => {
       const norm = String(level || 'info').toLowerCase();
-      if (norm === 'debug' && !debugOn) return false;
+      if ((norm === 'debug' || norm === 'trace') && !debugOn) return false;
       const safeFields = redactLogFields(fields);
       const host = typeof getHost === 'function' ? getHost() : null;
-      const shouldIngest = Boolean(host) && (norm === 'warn' || norm === 'error' || (norm === 'debug' && debugOn));
+      const shouldIngest = Boolean(host) && (norm === 'warn' || norm === 'error' || ((norm === 'debug' || norm === 'trace') && debugOn));
       if (shouldIngest) {
         const payload = {
           service,
@@ -187,11 +197,9 @@
     return {
       emit,
       debug: (event, fields, opts) => emit('debug', event, fields, opts),
-      info: (event, fields, opts) => emit('info', event, fields, opts),
       warn: (event, fields, opts) => emit('warn', event, fields, opts),
       error: (event, fields, opts) => emit('error', event, fields, opts),
       setDebugEnabled: (enabled) => { debugOn = Boolean(enabled); },
-      isDebugEnabled: () => debugOn,
     };
   };
 

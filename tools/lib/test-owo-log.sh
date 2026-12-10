@@ -136,6 +136,41 @@ else
     pass_count=$((pass_count + 1))
 fi
 
+# 7. Rejects uppercase service IDs under UTF-8 locale and insecure 0644 existing log file
+if LC_ALL=en_US.UTF-8 HOME="$test_home" OWO_LOG="info" OWO_LOG_SERVICE="Harness" OWO_LOG_DIR="$log_dir" \
+    owo_log_info "harness::shell" "bad.service" 2>/dev/null; then
+    echo "FAIL: uppercase service ID must be rejected under UTF-8 locale" >&2
+    fail_count=$((fail_count + 1))
+else
+    pass_count=$((pass_count + 1))
+fi
+
+bad_file_dir="$tmp_root/bad_file_logs"
+mkdir -p "$bad_file_dir"
+chmod 700 "$bad_file_dir"
+touch "$bad_file_dir/harness.jsonl"
+chmod 644 "$bad_file_dir/harness.jsonl"
+if HOME="$test_home" OWO_LOG="info" OWO_LOG_DIR="$bad_file_dir" \
+    owo_log_info "harness::shell" "bad.filemode" 2>/dev/null; then
+    echo "FAIL: group/world-readable existing log file must be refused" >&2
+    fail_count=$((fail_count + 1))
+else
+    pass_count=$((pass_count + 1))
+fi
+
+# 8. Control characters (e.g. ANSI ESC 0x1b, BS 0x08) are escaped as valid RFC 8259 JSON
+ctrl_dir="$tmp_root/ctrl_logs"
+esc_val="$(printf 'a\033[31mb\010c')"
+HOME="$test_home" OWO_LOG="info" OWO_LOG_DIR="$ctrl_dir" \
+    owo_log_info "harness::shell" "ctrl.test" msg="$esc_val"
+python3 - "$ctrl_dir/harness.jsonl" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    rec = json.loads(fh.readline())
+assert rec["fields"]["msg"] == "a\x1b[31mb\x08c", repr(rec["fields"]["msg"])
+PY
+pass_count=$((pass_count + 1))
+
 if [ "$fail_count" -ne 0 ]; then
     echo "test-owo-log.sh: $fail_count failed, $pass_count passed" >&2
     exit 1

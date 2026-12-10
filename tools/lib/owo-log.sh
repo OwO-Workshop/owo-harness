@@ -32,14 +32,16 @@ _owo_log_normalize_level() {
 }
 
 _owo_log_valid_service() {
-    case "$1" in
-        ''|*[!a-z0-9_-]*) return 1 ;;
-    esac
-    case "$1" in
-        [a-z0-9]*) ;;
-        *) return 1 ;;
-    esac
-    [ "${#1}" -le 32 ]
+    [ -n "$1" ] || return 1
+    [ "${#1}" -le 32 ] || return 1
+    (
+        LC_ALL=C
+        case "$1" in
+            *[!a-z0-9_-]*) exit 1 ;;
+            [a-z0-9]*) exit 0 ;;
+            *) exit 1 ;;
+        esac
+    )
 }
 
 _owo_log_env_level() {
@@ -94,10 +96,10 @@ _owo_log_env_level() {
 
 _owo_log_file_mode() {
     local target="$1"
-    if stat -f '%Lp' "$target" >/dev/null 2>&1; then
-        stat -f '%Lp' "$target"
+    if stat -f '%Lp' -- "$target" >/dev/null 2>&1; then
+        stat -f '%Lp' -- "$target"
     else
-        stat -c '%a' "$target"
+        stat -c '%a' -- "$target"
     fi
 }
 
@@ -217,16 +219,28 @@ _owo_log_is_sensitive_value() {
 }
 
 _owo_log_json_escape() {
-    printf '%s' "$1" | awk '
-        BEGIN { ORS = "" }
+    printf '%s' "$1" | LC_ALL=C awk '
+        BEGIN {
+            ORS = ""
+            for (i = 0; i < 32; i++) {
+                ctrl[sprintf("%c", i)] = sprintf("\\u%04x", i)
+            }
+            ctrl["\b"] = "\\b"
+            ctrl["\f"] = "\\f"
+            ctrl["\r"] = "\\r"
+            ctrl["\t"] = "\\t"
+        }
         NR > 1 { printf "\\n" }
         {
             s = $0
             gsub(/\\/, "\\\\", s)
             gsub(/"/, "\\\"", s)
-            gsub(/\t/, "\\t", s)
-            gsub(/\r/, "\\r", s)
-            printf "%s", s
+            n = length(s)
+            for (i = 1; i <= n; i++) {
+                c = substr(s, i, 1)
+                if (c in ctrl) printf "%s", ctrl[c]
+                else printf "%s", c
+            }
         }
     '
 }
@@ -240,12 +254,16 @@ _owo_log_ensure_sink() {
         return 1
     fi
     if [ ! -e "$log_dir" ]; then
-        (umask 077 && mkdir -p "$log_dir") || return 1
-        chmod 700 "$log_dir" || return 1
+        (umask 077 && mkdir -p -- "$log_dir") || return 1
+        chmod -- 700 "$log_dir" || return 1
     elif [ ! -d "$log_dir" ]; then
         echo "owo-log: log path is not a directory: $log_dir" >&2
         return 1
     else
+        if [ ! -O "$log_dir" ]; then
+            echo "owo-log: log directory not owned by current user: $log_dir" >&2
+            return 1
+        fi
         local dir_mode
         dir_mode="$(_owo_log_file_mode "$log_dir" 2>/dev/null)" || return 1
         if [ "$(( 8#$dir_mode & 8#022 ))" -ne 0 ]; then
@@ -258,9 +276,21 @@ _owo_log_ensure_sink() {
         echo "owo-log: refusing symlink log file: $log_file" >&2
         return 1
     fi
-    if [ -e "$log_file" ] && [ ! -f "$log_file" ]; then
-        echo "owo-log: log target is not a regular file: $log_file" >&2
-        return 1
+    if [ -e "$log_file" ]; then
+        if [ ! -f "$log_file" ]; then
+            echo "owo-log: log target is not a regular file: $log_file" >&2
+            return 1
+        fi
+        if [ ! -O "$log_file" ]; then
+            echo "owo-log: log file not owned by current user: $log_file" >&2
+            return 1
+        fi
+        local file_mode
+        file_mode="$(_owo_log_file_mode "$log_file" 2>/dev/null)" || return 1
+        if [ "$(( 8#$file_mode & 8#077 ))" -ne 0 ]; then
+            echo "owo-log: refusing group/world-accessible log file ($file_mode): $log_file" >&2
+            return 1
+        fi
     fi
     return 0
 }
@@ -342,7 +372,7 @@ owo_log() {
     (
         umask 077
         printf '%s\n' "$line" >> "$log_file"
-        chmod 600 "$log_file"
+        chmod -- 600 "$log_file"
     )
 }
 
