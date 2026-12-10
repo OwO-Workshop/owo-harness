@@ -4,27 +4,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Harness Control Panel</title>
+  <meta name="color-scheme" content="dark">
+  <title>OwO Harness — Control Panel</title>
+  <link rel="icon" type="image/svg+xml" href="./icons/owo-harness.svg">
+  <link rel="stylesheet" href="./tokens/tokens.css">
+  <link rel="stylesheet" href="./themes/themes.css">
+  <link rel="stylesheet" href="./ui-kit/owo-ui.css">
   <link id="view-css" rel="stylesheet" href="panel.css">
-  <style>
-    /* The connection notice over either view. Its colours come from the view's tokens. */
-    .cp-notice { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 50; width: min(520px, calc(100vw - 32px)); }
-    .cp-notice-card { display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; border-radius: 12px;
-      background: var(--surface); color: var(--ink); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0,0,0,.18); }
-    .cp-notice-card span { color: var(--muted); }
-    .cp-notice.is-down .cp-notice-card { background: var(--warn-soft); border-color: var(--warn); }
-    .cp-notice.is-down b { color: var(--warn); }
-    .cp-notice.is-ended { inset: 0; transform: none; width: auto; display: grid; place-items: center; padding: 16px;
-      background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(3px); }
-    .cp-notice.is-ended .cp-notice-card { max-width: 440px; padding: 24px; font-size: 16px; text-align: center; border-color: var(--bad); }
-    .cp-notice.is-ended b { color: var(--bad); font-size: 18px; }
-    .cp-notice[hidden] { display: none; }
-  </style>
-  <script src="theme.js"></script>
-  <script src="bridge.js"></script>
-  <script src="panel.js"></script>
-  <script src="stepper.js"></script>
-  <script src="app.js"></script>
+  <script src="./ui-kit/owo-ui.js" defer></script>
+  <script src="theme.js" defer></script>
+  <script src="bridge.js" defer></script>
+  <script src="panel.js" defer></script>
+  <script src="stepper.js" defer></script>
+  <script src="app.js" defer></script>
 </head>
 <body>
   <div id="root"></div>

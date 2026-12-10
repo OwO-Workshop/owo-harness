@@ -76,12 +76,37 @@ window.cpViews.panel = (root, bridge, route) => {
   const header = (s) => {
     const h = s.hello;
     const nav = [['panel', 'Control panel'], ['update', 'Update'], ['doctor', 'Doctor'], ['install', 'Reinstall']];
-    return `<header class="p-head">
-      <div class="p-brand"><span class="p-logo" aria-hidden="true"></span><div><div class="p-product">Harness</div>
-        <div class="p-muted">${h ? `${esc(h.machine)} · ${esc(h.harness)} ${esc(h.harnessVersion)}` : 'waiting for the agent'}</div></div></div>
-      <nav class="p-nav" aria-label="Workflows">${nav.map(([r, label]) => `<a href="#${r}" ${route === r ? 'aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
-      ${window.themeSwitch ? window.themeSwitch() : ''}
-    </header>`;
+    const meta = h ? `${esc(h.machine)} · ${esc(h.harness)} ${esc(h.harnessVersion)}` : 'waiting for the agent';
+    return `<header class="p-head"><div class="p-head-inner">
+      <div class="p-head-left">
+        <nav class="p-nav" aria-label="Workflows">${nav.map(([r, label]) => `<a href="#${r}" ${route === r ? 'aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
+        <div class="p-meta">${meta}</div>
+      </div>
+      <div class="owo-topbar-actions">${window.themeSwitch ? window.themeSwitch() : ''}</div>
+    </div></header>`;
+  };
+
+  const mountProductBadge = (container) => {
+    if (!container) return;
+    if (window.OwOUI && typeof window.OwOUI.mountProductBadge === 'function') {
+      window.OwOUI.mountProductBadge({ slug: 'owo-harness', name: 'OwO Harness', iconBase: './icons', container });
+      return;
+    }
+    if (typeof document.createElement !== 'function') return;
+    const badge = document.createElement('div');
+    badge.className = 'owo-product-badge';
+    const icon = document.createElement('img');
+    icon.className = 'owo-product-badge-icon';
+    icon.setAttribute('src', './icons/owo-harness.svg');
+    icon.setAttribute('alt', '');
+    icon.setAttribute('width', '24');
+    icon.setAttribute('height', '24');
+    const title = document.createElement('span');
+    title.className = 'owo-product-badge-title';
+    title.textContent = 'OwO Harness';
+    badge.appendChild(icon);
+    badge.appendChild(title);
+    container.appendChild(badge);
   };
 
   const progress = (s) => {
@@ -89,7 +114,7 @@ window.cpViews.panel = (root, bridge, route) => {
     if (!steps.length) return '';
     const finished = steps.filter((st) => ['done', 'skipped', 'failed'].includes(st.status)).length;
     const pct = s.done ? 100 : Math.round((finished / steps.length) * 100);
-    return `<div class="p-progress"><div class="p-progress-fill ${s.done ? 'is-done' : ''}" style="width:${Math.max(pct, 2)}%"></div></div>`;
+    return `<div class="p-progress" role="progressbar" aria-label="Workflow progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="p-progress-fill ${s.done ? 'is-done' : ''}" style="width:${Math.max(pct, 2)}%"></div></div>`;
   };
 
   const banner = (s) => {
@@ -121,7 +146,7 @@ window.cpViews.panel = (root, bridge, route) => {
       text = `${open ? `${open} thing${open === 1 ? '' : 's'} left for you. ` : ''}Open any panel to see it, tell the agent what to change, and press Run.`;
       if (open) action = '<button class="p-btn" data-open="left">Left for you</button>';
     }
-    return `<div class="p-banner is-${tone}"><div class="p-banner-main"><b>${esc(title)}</b><span>${esc(text)}</span></div>${action}</div>`;
+    return `<div class="p-banner is-${tone}" role="status" aria-live="polite"><div class="p-banner-main"><b>${esc(title)}</b><span>${esc(text)}</span></div>${action}</div>`;
   };
 
   const tile = (s, area) => {
@@ -243,7 +268,7 @@ window.cpViews.panel = (root, bridge, route) => {
           ${changes.length ? `<h4>Changes on disk</h4>${changesHtml(changes)}` : ''}</section>
         ${qs.map(questionHtml).join('')}
         <section class="p-sec p-instruct">
-          <label for="ins-${esc(area)}"><h4>Instructions for the agent</h4></label>
+          <h4 class="p-sec-heading"><label for="ins-${esc(area)}">Instructions for the agent</label></h4>
           <textarea id="ins-${esc(area)}" class="p-input p-textarea" data-key="ins:${esc(area)}" rows="3" placeholder="${esc(PLACEHOLDER[area] || 'Tell the agent what to change, check or explain here')}">${esc(ui.drafts[`ins:${area}`] || '')}</textarea>
           <div class="p-row"><small class="p-muted">${area === 'left' ? 'The agent reads this with the list above.' : `Sent with this panel${keepCount ? ` and ${keepCount} kept item${keepCount === 1 ? '' : 's'}` : ''}.`}</small>
             <button class="p-btn p-btn-primary" data-run="${esc(area)}" ${going ? 'disabled' : ''}>${going ? 'Running…' : 'Run'}</button></div>
@@ -259,34 +284,70 @@ window.cpViews.panel = (root, bridge, route) => {
       </div>`;
   };
 
+  const isOverlayDrawer = () =>
+    typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1359px)').matches;
+
+  const captureFocus = () => {
+    const active = document.activeElement;
+    if (!active || !root.contains(active)) return null;
+    const d = active.dataset || {};
+    if (d.key) return { sel: `[data-key="${CSS.escape(d.key)}"]`, caret: [active.selectionStart, active.selectionEnd] };
+    if (d.keep) return { sel: `[data-keep="${CSS.escape(d.keep)}"]` };
+    if (d.keepall) return { sel: `[data-keepall="${CSS.escape(d.keepall)}"]` };
+    if (d.left) return { sel: `[data-left="${CSS.escape(d.left)}"]` };
+    if (d.open) return { sel: `.p-tile[data-open="${CSS.escape(d.open)}"]` };
+    if (d.run) return { sel: `[data-run="${CSS.escape(d.run)}"]` };
+    if (d.fix) return { sel: `[data-fix="${CSS.escape(d.fix)}"]` };
+    if (d.itempick) return { sel: `[data-itempick="${CSS.escape(d.itempick)}"][data-v="${CSS.escape(d.v || '')}"]` };
+    if (d.itemother) return { sel: `[data-itemother="${CSS.escape(d.itemother)}"]` };
+    if (d.ctx) return { sel: `[data-ctx="${CSS.escape(d.ctx)}"]` };
+    if (active.hasAttribute && active.hasAttribute('data-close')) return { sel: '[data-close]' };
+    if (active.hasAttribute && active.hasAttribute('data-theme-select')) return { sel: '[data-theme-select]' };
+    if (active.name && active.value !== undefined) return { sel: `[name="${CSS.escape(active.name)}"][value="${CSS.escape(active.value)}"]` };
+    if (active.tagName === 'A' && active.getAttribute) return { sel: `a[href="${CSS.escape(active.getAttribute('href') || '')}"]` };
+    return null;
+  };
+
   // ---- render ----
   const draw = () => {
     const s = bridge.state();
     if (ui.asking && s.questions.some((q) => q.id === ui.asking.id)) ui.open = ui.asking.area;
     ui.asking = null;
-    const active = document.activeElement;
-    const focusKey = active && root.contains(active) && active.dataset ? active.dataset.key : null;
-    const caret = focusKey ? [active.selectionStart, active.selectionEnd] : null;
+    const savedFocus = captureFocus();
     const oldBody = root.querySelector('.p-drawer-body');
     const scrollTop = oldBody ? oldBody.scrollTop : 0;
-    const columns = areasOf(s);
+    const columns = areasOf(s)
+      .map((c) => ({ ...c, activeAreas: c.areas.filter((a) => s.panels[a] || s.questions.some((q) => q.area === a)) }))
+      .filter((c) => c.activeAreas.length > 0);
+    const drawerRole = ui.open && isOverlayDrawer() ? 'role="dialog" aria-modal="true"' : 'role="region"';
     root.innerHTML = `<div class="p-app ${ui.open ? 'has-drawer' : ''}">
       ${progress(s)}${header(s)}
       <div class="p-page">${banner(s)}
         <main class="p-map">${columns.map((c) => `<section class="p-col"><h2 class="p-col-title">${esc(c.title)}</h2>
-          ${c.areas.filter((a) => s.panels[a] || s.questions.some((q) => q.area === a)).map((a) => tile(s, a)).join('')}</section>`).join('')}</main>
+          ${c.activeAreas.map((a) => tile(s, a)).join('')}</section>`).join('')}</main>
       </div>
-      <aside class="p-drawer" aria-hidden="${!ui.open}" aria-label="Panel details">${ui.open ? drawerHtml(s, ui.open) : ''}</aside>
+      <aside class="p-drawer" ${drawerRole} aria-hidden="${!ui.open}" aria-label="Panel details">${ui.open ? drawerHtml(s, ui.open) : ''}</aside>
       <div class="p-scrim" data-close></div>
     </div>`;
-    document.documentElement.classList.toggle('p-sheet-open', Boolean(ui.open));
+    mountProductBadge(root.querySelector('.owo-topbar-actions'));
+    document.documentElement.classList.toggle('p-sheet-open', Boolean(ui.open) && isOverlayDrawer());
     const body = root.querySelector('.p-drawer-body');
     if (body) body.scrollTop = scrollTop;
     const run = root.querySelector('.p-run');
     if (ui.scrollToRun && run) { run.scrollIntoView({ block: 'start' }); ui.scrollToRun = false; }
-    if (focusKey) {
-      const el = root.querySelector(`[data-key="${CSS.escape(focusKey)}"]`);
-      if (el) { el.focus(); try { el.setSelectionRange(caret[0], caret[1]); } catch (err) { /* not a text field */ } }
+    if (ui.pendingFocus) {
+      const target = root.querySelector(ui.pendingFocus);
+      ui.pendingFocus = null;
+      if (target && typeof target.focus === 'function') { target.focus(); return; }
+    }
+    if (savedFocus) {
+      const el = root.querySelector(savedFocus.sel);
+      if (el && typeof el.focus === 'function') {
+        el.focus();
+        if (savedFocus.caret) {
+          try { el.setSelectionRange(savedFocus.caret[0], savedFocus.caret[1]); } catch (_err) { /* not a text field */ }
+        }
+      }
     }
   };
 
@@ -307,7 +368,19 @@ window.cpViews.panel = (root, bridge, route) => {
   });
 
   // ---- actions ----
-  const openArea = (area) => { ui.open = ui.open === area ? null : area; render(); };
+  const closeDrawer = () => {
+    const prev = ui.open;
+    if (!prev) return;
+    ui.open = null;
+    ui.pendingFocus = `.p-tile[data-open="${CSS.escape(prev)}"]`;
+    render();
+  };
+  const openArea = (area) => {
+    if (ui.open === area) { closeDrawer(); return; }
+    ui.open = area;
+    ui.pendingFocus = '[data-close]';
+    render();
+  };
 
   root.addEventListener('input', (e) => { if (e.target.dataset.key) ui.drafts[e.target.dataset.key] = e.target.value; });
 
@@ -380,7 +453,7 @@ window.cpViews.panel = (root, bridge, route) => {
       box.scrollIntoView({ block: 'center' });
       return;
     }
-    if (t.hasAttribute('data-close')) { ui.open = null; render(); return; }
+    if (t.hasAttribute('data-close')) { closeDrawer(); return; }
     if (t.dataset.open) openArea(t.dataset.open);
   });
 
@@ -404,8 +477,11 @@ window.cpViews.panel = (root, bridge, route) => {
   });
 
   root.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && ui.open) { ui.open = null; render(); }
-    if (e.key === 'Enter' && e.target.matches('.p-tile')) openArea(e.target.dataset.open);
+    if (e.key === 'Escape' && ui.open) { closeDrawer(); }
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.p-tile')) {
+      if (e.key === ' ') e.preventDefault();
+      openArea(e.target.dataset.open);
+    }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.matches('.p-textarea')) root.querySelector('[data-run]').click();
     if (e.key === 'Enter' && /^itemother:/.test(e.target.dataset.key || '')) root.querySelector(`[data-itemsend="${CSS.escape(e.target.dataset.key.slice(10))}"]`).click();
   });

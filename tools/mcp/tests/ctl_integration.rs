@@ -146,7 +146,13 @@ fn hello_and_register_conform_to_hello_schema_and_ability_manifest() -> Result<(
 
     // Verify serialized JSON matches helloParams required fields with no extra fields.
     let hello_val = serde_json::to_value(&hello)?;
-    for req_field in ["protocol", "protocol_version", "min_version", "role", "client"] {
+    for req_field in [
+        "protocol",
+        "protocol_version",
+        "min_protocol_version",
+        "role",
+        "client",
+    ] {
         assert!(
             hello_val.get(req_field).is_some(),
             "helloParams missing required field '{req_field}'"
