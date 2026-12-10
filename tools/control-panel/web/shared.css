@@ -1,48 +1,15 @@
 /* Shared tokens, connection notice, workflow nav, and topbar actions for both panel.css and stepper.css. */
-:root {
-  --bg: var(--owo-bg-window, #101113);
-  --surface: var(--owo-bg-panel, #17191d);
-  --sunk: var(--owo-bg-surface, #121417);
-  --surface-hover: var(--owo-bg-surface-hover, #262a32);
-  --ink: var(--owo-text-primary, #eceae4);
-  --ink-secondary: var(--owo-text-secondary, #b8b6b0);
-  --muted: var(--owo-text-muted, #8c8f96);
-  --line: var(--owo-border-subtle, #262930);
-  --accent: var(--owo-accent-primary, #c8a86b);
-  --accent-hover: var(--owo-accent-primary-hover, #dec084);
-  --accent-ink: var(--owo-accent-ink, #101113);
-  --accent-link: var(--owo-border-accent, #8db4ff);
-  --accent-text: var(--owo-accent-text, var(--owo-border-accent, #8db4ff));
-  --accent-soft: rgb(var(--owo-border-accent-rgb, 141 180 255) / 0.10);
-  --ok: var(--owo-status-running, #56d364);
-  --ok-soft: rgb(var(--owo-status-running-rgb, 86 211 100) / 0.10);
-  --warn: var(--owo-status-attention, #e3b341);
-  --warn-soft: rgb(var(--owo-status-attention-rgb, 227 179 65) / 0.10);
-  --bad: var(--owo-status-error, #ff6a5c);
-  --bad-soft: rgb(var(--owo-status-error-rgb, 255 106 92) / 0.10);
-  --unv: color-mix(in srgb, var(--owo-status-stopped, #7c5cff) 65%, var(--owo-text-primary, #eceae4));
-  --unv-soft: rgb(var(--owo-status-stopped-rgb, 124 92 255) / 0.12);
-  --danger: var(--owo-status-error, #ff6a5c);
-  --danger-ink: var(--owo-accent-ink, #101113);
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
-  --lift: var(--owo-shadow-elevated, 0 8px 24px rgba(0, 0, 0, 0.35));
-  --scrim: rgba(4, 5, 10, 0.55);
-  --mono: var(--owo-font-mono, 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace);
-  --display: var(--owo-font-display, 'Space Grotesk', ui-sans-serif, system-ui, sans-serif);
-  --sans: var(--owo-font-sans, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
-}
-
 body {
   margin: 0;
-  background: var(--bg);
-  color: var(--ink);
-  font-family: var(--sans);
+  background: var(--owo-bg-window, #101113);
+  color: var(--owo-text-primary, #eceae4);
+  font-family: var(--owo-font-sans, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif);
   font-size: var(--owo-font-body, 13px);
   line-height: 1.5;
 }
 
 code {
-  font-family: var(--mono);
+  font-family: var(--owo-font-mono, 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace);
   font-variant-numeric: tabular-nums;
   font-size: 12px;
 }
@@ -62,14 +29,14 @@ code {
   gap: 2px;
   padding: var(--owo-space-3, 12px) var(--owo-space-4, 16px);
   border-radius: var(--owo-radius-lg, 8px);
-  background: var(--surface);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  box-shadow: var(--lift);
+  background: var(--owo-bg-panel, #17191d);
+  color: var(--owo-text-primary, #eceae4);
+  border: 1px solid var(--owo-border-subtle, #262930);
+  box-shadow: var(--owo-shadow-elevated, 0 8px 24px rgba(0, 0, 0, 0.35));
 }
-.cp-notice-card span { color: var(--muted); }
-.cp-notice.is-down .cp-notice-card { background: var(--warn-soft); border-color: var(--warn); }
-.cp-notice.is-down b { color: var(--warn); }
+.cp-notice-card span { color: var(--owo-text-muted, #8c8f96); }
+.cp-notice.is-down .cp-notice-card { background: rgb(var(--owo-status-attention-rgb, 227 179 65) / 0.10); border-color: var(--owo-status-attention, #e3b341); }
+.cp-notice.is-down b { color: var(--owo-status-attention, #e3b341); }
 .cp-notice.is-ended {
   inset: 0;
   transform: none;
@@ -77,7 +44,7 @@ code {
   display: grid;
   place-items: center;
   padding: var(--owo-space-4, 16px);
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  background: color-mix(in srgb, var(--owo-bg-window, #101113) 88%, transparent);
   backdrop-filter: blur(3px);
 }
 .cp-notice.is-ended .cp-notice-card {
@@ -85,9 +52,9 @@ code {
   padding: var(--owo-space-6, 24px);
   font-size: 15px;
   text-align: center;
-  border-color: var(--bad);
+  border-color: var(--owo-status-error, #ff6a5c);
 }
-.cp-notice.is-ended b { color: var(--bad); font-size: 17px; }
+.cp-notice.is-ended b { color: var(--owo-status-error, #ff6a5c); font-size: 17px; }
 .cp-notice[hidden] { display: none; }
 
 /* Shared workflow nav & topbar actions */
@@ -95,17 +62,17 @@ code {
 .p-nav a {
   padding: 6px var(--owo-space-3, 12px);
   border-radius: var(--owo-radius-md, 6px);
-  color: var(--ink-secondary);
+  color: var(--owo-text-secondary, #b8b6b0);
   text-decoration: none;
   font-weight: 600;
   font-size: 13px;
   white-space: nowrap;
 }
-.p-nav a:hover { background: var(--surface-hover); color: var(--ink); }
-.p-nav a:focus-visible { outline: 2px solid var(--accent-link); outline-offset: 1px; }
+.p-nav a:hover { background: var(--owo-bg-surface-hover, #262a32); color: var(--owo-text-primary, #eceae4); }
+.p-nav a:focus-visible { outline: 2px solid var(--owo-border-accent, #8db4ff); outline-offset: 1px; }
 .p-nav a[aria-current="page"] {
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  background: rgb(var(--owo-border-accent-rgb, 141 180 255) / 0.10);
+  color: var(--owo-accent-text, var(--owo-border-accent, #8db4ff));
   box-shadow: inset 0 0 0 1px rgb(var(--owo-border-accent-rgb, 141 180 255) / 0.35);
 }
 .theme-switch { display: inline-flex; align-items: center; }
