@@ -29,17 +29,18 @@ test('index.html enforces strict CSP (zero inline <style>/<script>) and loads ca
   assert.ok(uiJsIdx !== -1, 'owo-ui.js must be loaded');
 });
 
-test('panel.css and stepper.css use canonical --owo-* tokens, fix layout regressions, and drop bespoke hexes', () => {
+test('shared.css, panel.css, and stepper.css use canonical --owo-* tokens, fix layout regressions, and drop bespoke hexes', () => {
+  const sharedCss = readWeb('shared.css');
   const panelCss = readWeb('panel.css');
   const stepperCss = readWeb('stepper.css');
 
-  for (const [name, css] of [['panel.css', panelCss], ['stepper.css', stepperCss]]) {
+  for (const [name, css] of [['shared.css', sharedCss], ['panel.css', panelCss], ['stepper.css', stepperCss]]) {
     assert.doesNotMatch(css, /font-weight:\s*650/, `${name} must not use font-weight: 650`);
     assert.doesNotMatch(css, /#f4f3ef|#121211|#2c55c9|#8fabff/i, `${name} must not hardcode legacy hex palette`);
     assert.doesNotMatch(css, /stroke='white'/, `${name} must not hardcode white SVG checkbox stroke`);
-    assert.match(css, /--owo-border-accent/, `${name} must use --owo-border-accent`);
-    assert.match(css, /\.cp-notice/, `${name} must style .cp-notice externally`);
   }
+  assert.match(sharedCss, /--owo-border-accent/, 'shared.css must use --owo-border-accent');
+  assert.match(sharedCss, /\.cp-notice/, 'shared.css must style .cp-notice externally');
 
   assert.match(panelCss, /repeat\(auto-fit,\s*minmax\(260px,\s*1fr\)\)/, 'panel.css must use responsive auto-fit grid');
   assert.match(panelCss, /html\.p-sheet-open\s*\{[^}]*overflow:\s*hidden/, 'panel.css must define html.p-sheet-open scroll lock');
@@ -54,6 +55,11 @@ test('panel.css and stepper.css use canonical --owo-* tokens, fix layout regress
 test('panel.js and stepper.js omit gradient logos, share workflow nav, fix HTML/ARIA, and support Space activation', () => {
   const panelJs = readWeb('panel.js');
   const stepperJs = readWeb('stepper.js');
+  const bridgeJs = readWeb('bridge.js');
+
+  for (const [name, src] of [['panel.js', panelJs], ['stepper.js', stepperJs], ['bridge.js', bridgeJs]]) {
+    assert.doesNotMatch(src, /\bstyle\s*=\s*["']/, `${name} must not emit inline style="..." attributes (strict CSP style-src 'self')`);
+  }
 
   assert.doesNotMatch(panelJs, /class="p-logo"/, 'panel.js must remove .p-logo gradient box');
   assert.doesNotMatch(stepperJs, /class="sb-logo"/, 'stepper.js must remove .sb-logo gradient box');
@@ -67,12 +73,13 @@ test('panel.js and stepper.js omit gradient logos, share workflow nav, fix HTML/
   assert.match(panelJs, /aria-modal=/, 'panel.js overlay drawer must support aria-modal');
   assert.match(panelJs, /e\.key\s*===\s*['"] ['"]/, 'panel.js must handle Space key on tiles');
 
-  assert.match(stepperJs, /Control panel/, 'stepper.js must include shared workflow nav');
-  assert.match(stepperJs, /Reinstall/, 'stepper.js must include Reinstall nav link');
+  assert.match(bridgeJs, /Control panel/, 'bridge.js must define shared workflow nav');
+  assert.match(bridgeJs, /Reinstall/, 'bridge.js must include Reinstall nav link');
+  assert.match(panelJs, /workflowNavHtml/, 'panel.js must render shared workflow nav');
+  assert.match(stepperJs, /workflowNavHtml/, 'stepper.js must render shared workflow nav');
   assert.match(stepperJs, /role="status"/, 'stepper.js banner must have role="status"');
   assert.match(stepperJs, /aria-label=/, 'stepper.js rail buttons must have descriptive aria-label');
-  assert.match(panelJs, /OwO Harness/, 'panel.js must display OwO Harness brand');
-  assert.match(stepperJs, /OwO Harness/, 'stepper.js must display OwO Harness brand');
+  assert.match(bridgeJs, /OwO Harness/, 'bridge.js must mount OwO Harness product badge');
 });
 
 test('panel.js omits empty columns, activates tile on Space/Enter, and mounts top-right product badge', () => {

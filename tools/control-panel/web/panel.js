@@ -5,7 +5,7 @@
 window.cpViews = window.cpViews || {};
 
 window.cpViews.panel = (root, bridge, route) => {
-  const { esc, answerValue, nextPick } = window.cp;
+  const { esc, answerValue, nextPick, workflowNavHtml, mountHarnessBadge, restoreFocus } = window.cp;
   const list = (value) => (Array.isArray(value) ? value : []);
   const COLUMNS = [
     { title: 'Your files', areas: ['context', 'machine', 'repos'] },
@@ -75,46 +75,27 @@ window.cpViews.panel = (root, bridge, route) => {
 
   const header = (s) => {
     const h = s.hello;
-    const nav = [['panel', 'Control panel'], ['update', 'Update'], ['doctor', 'Doctor'], ['install', 'Reinstall']];
     const meta = h ? `${esc(h.machine)} · ${esc(h.harness)} ${esc(h.harnessVersion)}` : 'waiting for the agent';
     return `<header class="p-head"><div class="p-head-inner">
       <div class="p-head-left">
-        <nav class="p-nav" aria-label="Workflows">${nav.map(([r, label]) => `<a href="#${r}" ${route === r ? 'aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
+        ${workflowNavHtml(route)}
         <div class="p-meta">${meta}</div>
       </div>
       <div class="owo-topbar-actions">${window.themeSwitch ? window.themeSwitch() : ''}</div>
     </div></header>`;
   };
 
-  const mountProductBadge = (container) => {
-    if (!container) return;
-    if (window.OwOUI && typeof window.OwOUI.mountProductBadge === 'function') {
-      window.OwOUI.mountProductBadge({ slug: 'owo-harness', name: 'OwO Harness', iconBase: './icons', container });
-      return;
-    }
-    if (typeof document.createElement !== 'function') return;
-    const badge = document.createElement('div');
-    badge.className = 'owo-product-badge';
-    const icon = document.createElement('img');
-    icon.className = 'owo-product-badge-icon';
-    icon.setAttribute('src', './icons/owo-harness.svg');
-    icon.setAttribute('alt', '');
-    icon.setAttribute('width', '24');
-    icon.setAttribute('height', '24');
-    const title = document.createElement('span');
-    title.className = 'owo-product-badge-title';
-    title.textContent = 'OwO Harness';
-    badge.appendChild(icon);
-    badge.appendChild(title);
-    container.appendChild(badge);
+  const progressPct = (s) => {
+    const steps = s.steps.filter((st) => !/^run-/.test(st.id));
+    if (!steps.length) return null;
+    const finished = steps.filter((st) => ['done', 'skipped', 'failed'].includes(st.status)).length;
+    return s.done ? 100 : Math.round((finished / steps.length) * 100);
   };
 
   const progress = (s) => {
-    const steps = s.steps.filter((st) => !/^run-/.test(st.id));
-    if (!steps.length) return '';
-    const finished = steps.filter((st) => ['done', 'skipped', 'failed'].includes(st.status)).length;
-    const pct = s.done ? 100 : Math.round((finished / steps.length) * 100);
-    return `<div class="p-progress" role="progressbar" aria-label="Workflow progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="p-progress-fill ${s.done ? 'is-done' : ''}" style="width:${Math.max(pct, 2)}%"></div></div>`;
+    const pct = progressPct(s);
+    if (pct === null) return '';
+    return `<div class="p-progress" role="progressbar" aria-label="Workflow progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="p-progress-fill ${s.done ? 'is-done' : ''}"></div></div>`;
   };
 
   const banner = (s) => {
@@ -284,8 +265,38 @@ window.cpViews.panel = (root, bridge, route) => {
       </div>`;
   };
 
-  const isOverlayDrawer = () =>
-    typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1359px)').matches;
+  const overlayMq = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1359px)') : null;
+  const isOverlayDrawer = () => Boolean(overlayMq && overlayMq.matches);
+
+  const syncOverlayState = () => {
+    const modal = Boolean(ui.open) && isOverlayDrawer();
+    document.documentElement.classList.toggle('p-sheet-open', modal);
+    const drawer = root.querySelector('.p-drawer');
+    if (drawer && typeof drawer.setAttribute === 'function') {
+      if (modal) {
+        drawer.setAttribute('role', 'dialog');
+        drawer.setAttribute('aria-modal', 'true');
+      } else {
+        drawer.setAttribute('role', 'region');
+        if (typeof drawer.removeAttribute === 'function') drawer.removeAttribute('aria-modal');
+      }
+    }
+    const head = root.querySelector('.p-head');
+    const page = root.querySelector('.p-page');
+    if (head) head.inert = modal;
+    if (page) page.inert = modal;
+  };
+
+  if (overlayMq && typeof overlayMq.addEventListener === 'function') {
+    const onBreakpoint = () => {
+      if (typeof document.body === 'object' && document.body && typeof document.body.contains === 'function' && !document.body.contains(root)) {
+        overlayMq.removeEventListener('change', onBreakpoint);
+        return;
+      }
+      syncOverlayState();
+    };
+    overlayMq.addEventListener('change', onBreakpoint);
+  }
 
   const captureFocus = () => {
     const active = document.activeElement;
@@ -295,7 +306,10 @@ window.cpViews.panel = (root, bridge, route) => {
     if (d.keep) return { sel: `[data-keep="${CSS.escape(d.keep)}"]` };
     if (d.keepall) return { sel: `[data-keepall="${CSS.escape(d.keepall)}"]` };
     if (d.left) return { sel: `[data-left="${CSS.escape(d.left)}"]` };
-    if (d.open) return { sel: `.p-tile[data-open="${CSS.escape(d.open)}"]` };
+    if (d.open) {
+      const isTile = typeof active.matches === 'function' && active.matches('.p-tile');
+      return { sel: isTile ? `.p-tile[data-open="${CSS.escape(d.open)}"]` : `.p-banner [data-open="${CSS.escape(d.open)}"]` };
+    }
     if (d.run) return { sel: `[data-run="${CSS.escape(d.run)}"]` };
     if (d.fix) return { sel: `[data-fix="${CSS.escape(d.fix)}"]` };
     if (d.itempick) return { sel: `[data-itempick="${CSS.escape(d.itempick)}"][data-v="${CSS.escape(d.v || '')}"]` };
@@ -329,8 +343,11 @@ window.cpViews.panel = (root, bridge, route) => {
       <aside class="p-drawer" ${drawerRole} aria-hidden="${!ui.open}" aria-label="Panel details">${ui.open ? drawerHtml(s, ui.open) : ''}</aside>
       <div class="p-scrim" data-close></div>
     </div>`;
-    mountProductBadge(root.querySelector('.owo-topbar-actions'));
-    document.documentElement.classList.toggle('p-sheet-open', Boolean(ui.open) && isOverlayDrawer());
+    const pct = progressPct(s);
+    const fill = root.querySelector('.p-progress-fill');
+    if (pct !== null && fill && fill.style) fill.style.width = `${Math.max(pct, 2)}%`;
+    mountHarnessBadge(root.querySelector('.owo-topbar-actions'));
+    syncOverlayState();
     const body = root.querySelector('.p-drawer-body');
     if (body) body.scrollTop = scrollTop;
     const run = root.querySelector('.p-run');
@@ -340,15 +357,7 @@ window.cpViews.panel = (root, bridge, route) => {
       ui.pendingFocus = null;
       if (target && typeof target.focus === 'function') { target.focus(); return; }
     }
-    if (savedFocus) {
-      const el = root.querySelector(savedFocus.sel);
-      if (el && typeof el.focus === 'function') {
-        el.focus();
-        if (savedFocus.caret) {
-          try { el.setSelectionRange(savedFocus.caret[0], savedFocus.caret[1]); } catch (_err) { /* not a text field */ }
-        }
-      }
-    }
+    restoreFocus(root, savedFocus);
   };
 
   let queued = false;

@@ -4,7 +4,7 @@
 window.cpViews = window.cpViews || {};
 
 window.cpViews.stepper = (root, bridge, flow) => {
-  const { esc, answerValue: pickedAnswer, nextPick } = window.cp;
+  const { esc, answerValue: pickedAnswer, nextPick, workflowNavHtml, mountHarnessBadge, restoreFocus } = window.cp;
   // Keyed by agent ids, so no prototype: an id like __proto__ is just a key.
   const map = () => Object.create(null);
   const ui = { view: null, selected: map(), drafts: map(), other: map(), warnAfter: map(), copied: null };
@@ -397,7 +397,6 @@ window.cpViews.stepper = (root, bridge, flow) => {
 
     const statusText = { done: 'Done', you: 'Your turn', agent: 'Agent working', wait: 'Waiting' };
     const hello = s.hello;
-    const nav = [['panel', 'Control panel'], ['update', 'Update'], ['doctor', 'Doctor'], ['install', 'Reinstall']];
     const meta = hello ? `${esc(hello.machine)} · ${esc(hello.harness)} ${esc(hello.harnessVersion)}` : 'waiting for the agent';
 
     // keep focus and caret across the re-render for text and interactive controls
@@ -406,7 +405,9 @@ window.cpViews.stepper = (root, bridge, flow) => {
     if (active && root.contains(active)) {
       const d = active.dataset || {};
       if (d.key) savedFocus = { sel: `[data-key="${CSS.escape(d.key)}"]`, caret: [active.selectionStart, active.selectionEnd] };
-      else if (d.act === 'view' && d.i !== undefined) savedFocus = { sel: `[data-act="view"][data-i="${CSS.escape(d.i)}"]` };
+      else if (d.act && d.i !== undefined) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"][data-i="${CSS.escape(d.i)}"]` };
+      else if (d.act && d.k && d.v !== undefined) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"][data-k="${CSS.escape(d.k)}"][data-v="${CSS.escape(d.v)}"]` };
+      else if (d.act && d.k) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"][data-k="${CSS.escape(d.k)}"]` };
       else if (d.act && d.q && d.v !== undefined) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"][data-q="${CSS.escape(d.q)}"][data-v="${CSS.escape(d.v)}"]` };
       else if (d.act && d.q) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"][data-q="${CSS.escape(d.q)}"]` };
       else if (d.act) savedFocus = { sel: `[data-act="${CSS.escape(d.act)}"]` };
@@ -418,7 +419,7 @@ window.cpViews.stepper = (root, bridge, flow) => {
     <div class="sb">
       <header class="sb-top"><div class="sb-top-inner">
         <div class="sb-top-left">
-          <nav class="p-nav" aria-label="Workflows">${nav.map(([r, label]) => `<a href="#${r}" ${r === 'install' ? 'aria-current="page"' : ''}>${label}</a>`).join('')}</nav>
+          ${workflowNavHtml('install')}
           <div class="sb-meta">${meta}</div>
         </div>
         <div class="owo-topbar-actions"><div class="sb-mobile-progress">${current + 1} / ${phases.length}</div>${window.themeSwitch ? window.themeSwitch() : ''}</div>
@@ -452,37 +453,8 @@ window.cpViews.stepper = (root, bridge, flow) => {
       </div>
     </div>`;
 
-    const badgeContainer = root.querySelector('.owo-topbar-actions');
-    if (badgeContainer) {
-      if (window.OwOUI && typeof window.OwOUI.mountProductBadge === 'function') {
-        window.OwOUI.mountProductBadge({ slug: 'owo-harness', name: 'OwO Harness', iconBase: './icons', container: badgeContainer });
-      } else if (typeof document.createElement === 'function') {
-        const badge = document.createElement('div');
-        badge.className = 'owo-product-badge';
-        const icon = document.createElement('img');
-        icon.className = 'owo-product-badge-icon';
-        icon.setAttribute('src', './icons/owo-harness.svg');
-        icon.setAttribute('alt', '');
-        icon.setAttribute('width', '24');
-        icon.setAttribute('height', '24');
-        const title = document.createElement('span');
-        title.className = 'owo-product-badge-title';
-        title.textContent = 'OwO Harness';
-        badge.appendChild(icon);
-        badge.appendChild(title);
-        badgeContainer.appendChild(badge);
-      }
-    }
-
-    if (savedFocus) {
-      const el = root.querySelector(savedFocus.sel);
-      if (el && typeof el.focus === 'function') {
-        el.focus();
-        if (savedFocus.caret) {
-          try { el.setSelectionRange(savedFocus.caret[0], savedFocus.caret[1]); } catch (_err) { /* not a text input */ }
-        }
-      }
-    }
+    mountHarnessBadge(root.querySelector('.owo-topbar-actions'));
+    restoreFocus(root, savedFocus);
     ui.lastRender = { phases, frontier, current, state: s };
   };
 
