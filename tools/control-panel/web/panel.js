@@ -23,10 +23,28 @@ window.cpViews.panel = (root, bridge, route) => {
     left: 'e.g. Walk me through binding the macro keys',
   };
 
-  // Things only this view tracks: the open drawer, drafts, picks, keep boxes, ticks on Left for you.
+  const DOCTOR_CHECKS = [
+    { id: 'owo-home', num: '01', title: '$OWO_HOME & Permissions', detail: 'Mode 0700 home directory, non-symlink, and 0600 machine.env.', areas: ['machine', 'context'], primaryArea: 'machine', fix: 'chmod 700 "$OWO_HOME" && chmod 600 "$OWO_HOME/machine.env"' },
+    { id: 'checkout', num: '02', title: 'Harness Checkout', detail: 'Pull-only $OWO_HOME/harness/ clone is clean and up to date.', areas: ['repos'], primaryArea: 'repos', fix: 'owo harness sync' },
+    { id: 'rules', num: '03', title: 'Rules & Guides', detail: 'rules/AGENTS.md and guides/ linked across installed coding agents.', areas: ['rules'], primaryArea: 'rules', fix: 'owo harness sync --rules' },
+    { id: 'skills', num: '04', title: 'Skills & Packs', detail: 'Canonical agentskills.io skills linked with zero stray symlinks.', areas: ['skills', 'packs'], primaryArea: 'skills', fix: 'owo harness sync --skills' },
+    { id: 'hooks', num: '05', title: 'Guard Hooks', detail: 'secret-guard.sh (RULE-036) and git-guard.sh active and executable.', areas: ['hooks'], primaryArea: 'hooks', fix: 'chmod +x scripts/secret-guard.sh scripts/git-guard.sh' },
+    { id: 'tools', num: '06', title: 'CLI & Local Tools', detail: 'owo, control-panel, owo-monitor, artifact, and ticket binaries healthy.', areas: ['tools'], primaryArea: 'tools', fix: 'bash scripts/ci.sh --check' },
+    { id: 'secrets', num: '07', title: 'Secrets Boundary', detail: 'credentials/ and secret-access/ stay outside git and pass leak checks.', areas: ['credentials', 'left'], primaryArea: 'left', fix: 'owo harness doctor --secrets' },
+    { id: 'bridge', num: '08', title: 'OwO Mux & MCP Bridge', detail: 'owo-ctl/v1 AF_UNIX socket (0600) and owo_harness_* MCP parity.', areas: ['mux', 'mcp'], primaryArea: 'tools', fix: 'owo control status' },
+  ];
+  const SETUP_PHASES = [
+    { num: '1', label: 'Check machine', sub: 'Inspect OS, $OWO_HOME, and agent CLIs' },
+    { num: '2', label: 'Your setup', sub: 'Confirm paths, harnesses, and defaults' },
+    { num: '3', label: 'Review plan', sub: 'Inspect exact links and file changes' },
+    { num: '4', label: 'Install', sub: 'Apply links, guards, and local tools' },
+    { num: '5', label: 'Verify & finish', sub: 'Run 8-point Doctor and confirm green' },
+  ];
+
+  // Things only this view tracks: the open drawer, drafts, picks, keep boxes, ticks on Left for you, and setup expansion.
   // Keyed by agent ids, so no prototype: an id like __proto__ is just a key.
   const map = () => Object.create(null);
-  const ui = { open: null, drafts: map(), picks: map(), keep: map(), leftDone: map(), context: map(), itemOther: map(), itemValue: map(), scrollToRun: false, asking: null };
+  const ui = { open: null, setupOpen: route === 'install', unsubSetup: null, drafts: map(), picks: map(), keep: map(), leftDone: map(), context: map(), itemOther: map(), itemValue: map(), scrollToRun: false, asking: null };
 
   // ---- reading the state ----
   const areasOf = (s) => {
@@ -75,14 +93,99 @@ window.cpViews.panel = (root, bridge, route) => {
 
   const header = (s) => {
     const h = s.hello;
-    const meta = h ? `${esc(h.machine)} · ${esc(h.harness)} ${esc(h.harnessVersion)}` : 'waiting for the agent';
-    return `<header class="p-head"><div class="p-head-inner">
+    const meta = h ? `${esc(h.machine)} · ${esc(h.harness)} ${esc(h.harnessVersion)}` : 'Doctor & Setup · local harness health';
+    return `<header class="owo-topbar p-head"><div class="p-head-inner">
       <div class="p-head-left">
-        ${workflowNavHtml(route)}
         <div class="p-meta">${meta}</div>
       </div>
       <div class="owo-topbar-actions">${window.themeSwitch ? window.themeSwitch() : ''}</div>
-    </div></header>`;
+    </div></header>
+    ${workflowNavHtml(route)}`;
+  };
+
+  const doctorCheckState = (s, check) => {
+    const matched = check.areas.filter((a) => s.panels[a] || s.questions.some((q) => q.area === a));
+    if (!matched.length) {
+      return { status: 'unverified', label: 'unverified', detail: check.detail, fix: check.fix, area: check.primaryArea };
+    }
+    const areaFindings = matched.flatMap((a) => findings(s, a));
+    const statuses = matched.map((a) => statusOf(s, a));
+    let status = 'pass';
+    if (statuses.includes('failed') || areaFindings.length) status = 'fail';
+    else if (statuses.includes('needs') || statuses.includes('todo') || statuses.includes('running')) status = 'warn';
+    else if (!statuses.includes('ok')) status = 'unverified';
+    const liveSummary = matched.map((a) => panelOf(s, a).summary).filter(Boolean).join(' · ');
+    const fixText = areaFindings.length ? `${areaFindings[0].label} — ${areaFindings[0].detail}` : check.fix;
+    return {
+      status,
+      label: status,
+      detail: liveSummary || check.detail,
+      fix: fixText,
+      area: matched[0],
+    };
+  };
+
+  const doctorChecklistHtml = (s) => {
+    const rows = DOCTOR_CHECKS.map((check) => ({ check, state: doctorCheckState(s, check) }));
+    const counts = { pass: 0, warn: 0, fail: 0, unverified: 0 };
+    rows.forEach(({ state }) => { counts[state.status] = (counts[state.status] || 0) + 1; });
+    const summaryText = `${counts.pass}/8 passing · ${counts.warn} warn · ${counts.fail} fail${counts.unverified ? ` · ${counts.unverified} unverified` : ''}`;
+    return `<section class="doc-checklist" aria-label="8-point Doctor checklist">
+      <header class="doc-section-head">
+        <div>
+          <h1 class="doc-title">8-Point Doctor Checklist</h1>
+          <p class="doc-subtitle">${esc(summaryText)}</p>
+        </div>
+        <div class="doc-head-actions">
+          <button type="button" class="p-btn p-btn-primary" data-rerun-doctor>Run 8-Point Doctor</button>
+        </div>
+      </header>
+      <ol class="doc-list">
+        ${rows.map(({ check, state }) => `<li class="doc-item is-${esc(state.status)}">
+          <span class="doc-num" aria-hidden="true">${esc(check.num)}</span>
+          <div class="doc-item-body">
+            <div class="doc-item-top">
+              <strong class="doc-item-title">${esc(check.title)}</strong>
+              <span class="doc-badge doc-badge-${esc(state.status)}">${esc(state.label)}</span>
+            </div>
+            <p class="doc-item-detail">${esc(state.detail)}</p>
+            <div class="doc-item-fix"><span class="doc-fix-label">Fix:</span> <code>${esc(state.fix)}</code></div>
+          </div>
+          <div class="doc-item-actions">
+            <button type="button" class="p-btn p-btn-quiet" data-open="${esc(state.area)}">${state.status === 'fail' ? 'Fix' : 'Details'}</button>
+          </div>
+        </li>`).join('')}
+      </ol>
+    </section>`;
+  };
+
+  const setupSectionHtml = (s) => {
+    const activeSteps = s.steps.length;
+    const doneSteps = s.steps.filter((st) => ['done', 'skipped'].includes(st.status)).length;
+    const statusLine = activeSteps
+      ? `${doneSteps}/${activeSteps} setup steps completed`
+      : 'Walk through machine checks, harness links, and verification in 5 guided steps.';
+    return `<section class="doc-setup-section" aria-label="Setup stepper">
+      <header class="doc-section-head">
+        <div>
+          <h2 class="doc-title">Setup Stepper</h2>
+          <p class="doc-subtitle">${esc(statusLine)}</p>
+        </div>
+        <div class="doc-head-actions">
+          <button type="button" class="p-btn" data-toggle-setup aria-expanded="${ui.setupOpen ? 'true' : 'false'}">${ui.setupOpen ? 'Collapse Stepper' : 'Open Setup Stepper'}</button>
+        </div>
+      </header>
+      <ol class="doc-setup-rail">
+        ${SETUP_PHASES.map((phase) => `<li class="doc-setup-step">
+          <span class="doc-setup-dot" aria-hidden="true">${esc(phase.num)}</span>
+          <div>
+            <strong>${esc(phase.label)}</strong>
+            <span>${esc(phase.sub)}</span>
+          </div>
+        </li>`).join('')}
+      </ol>
+      ${ui.setupOpen ? '<div class="doc-setup-mount" data-setup-mount></div>' : ''}
+    </section>`;
   };
 
   const progressPct = (s) => {
@@ -334,11 +437,14 @@ window.cpViews.panel = (root, bridge, route) => {
       .map((c) => ({ ...c, activeAreas: c.areas.filter((a) => s.panels[a] || s.questions.some((q) => q.area === a)) }))
       .filter((c) => c.activeAreas.length > 0);
     const drawerRole = ui.open && isOverlayDrawer() ? 'role="dialog" aria-modal="true"' : 'role="region"';
+    if (ui.unsubSetup) { ui.unsubSetup(); ui.unsubSetup = null; }
     root.innerHTML = `<div class="p-app ${ui.open ? 'has-drawer' : ''}">
       ${progress(s)}${header(s)}
       <div class="p-page">${banner(s)}
-        <main class="p-map">${columns.map((c) => `<section class="p-col"><h2 class="p-col-title">${esc(c.title)}</h2>
-          ${c.activeAreas.map((a) => tile(s, a)).join('')}</section>`).join('')}</main>
+        ${doctorChecklistHtml(s)}
+        ${columns.length ? `<section class="p-map" aria-label="Live harness panels">${columns.map((c) => `<section class="p-col"><h2 class="p-col-title">${esc(c.title)}</h2>
+          ${c.activeAreas.map((a) => tile(s, a)).join('')}</section>`).join('')}</section>` : ''}
+        ${setupSectionHtml(s)}
       </div>
       <aside class="p-drawer" ${drawerRole} aria-hidden="${!ui.open}" aria-label="Panel details">${ui.open ? drawerHtml(s, ui.open) : ''}</aside>
       <div class="p-scrim" data-close></div>
@@ -347,6 +453,10 @@ window.cpViews.panel = (root, bridge, route) => {
     const fill = root.querySelector('.p-progress-fill');
     if (pct !== null && fill && fill.style) fill.style.width = `${Math.max(pct, 2)}%`;
     mountHarnessBadge(root.querySelector('.owo-topbar-actions'));
+    if (ui.setupOpen && window.cpViews && typeof window.cpViews.stepper === 'function') {
+      const mountEl = root.querySelector('[data-setup-mount]');
+      if (mountEl) ui.unsubSetup = window.cpViews.stepper(mountEl, bridge, 'install', { inline: true }) || null;
+    }
     syncOverlayState();
     const body = root.querySelector('.p-drawer-body');
     if (body) body.scrollTop = scrollTop;
@@ -415,8 +525,17 @@ window.cpViews.panel = (root, bridge, route) => {
   });
 
   root.addEventListener('click', (e) => {
-    const t = e.target.closest('[data-run],[data-fix],[data-close],[data-open],[data-ctx],[data-itempick],[data-itemother],[data-itemsend]');
+    const t = e.target.closest('[data-run],[data-fix],[data-close],[data-open],[data-ctx],[data-itempick],[data-itemother],[data-itemsend],[data-toggle-setup],[data-rerun-doctor]');
     if (!t) return;
+    if (t.hasAttribute('data-toggle-setup')) {
+      ui.setupOpen = !ui.setupOpen;
+      render();
+      return;
+    }
+    if (t.hasAttribute('data-rerun-doctor')) {
+      bridge.instruct('doctor', 'Run 8-point Doctor check across $OWO_HOME, rules, skills, guard hooks, CLI tools, secrets boundary, and OwO Mux bridge.', []);
+      return;
+    }
     if (t.dataset.ctx) {
       ui.context[t.dataset.ctx] = true;
       render();

@@ -1,5 +1,7 @@
-// Tier 1 unit tests for UI standardization (#139): strict CSP, canonical tokens/kit, HTML/ARIA validity,
-// top-right product badge, shared workflow nav, Space/Enter tile activation, and focus restoration.
+// Tier 1 unit tests for UI Overhaul Wave 3 (#158) & UI standardization (#139):
+// strict CSP, canonical tokens/kit, [data-owo-embedded="true"] chrome contract,
+// 32px 2-tab strip (Core Principles & Workflow · Doctor & Setup), 3 inline SVG diagrams,
+// 8-point Doctor checklist + Setup stepper integration, ARIA validity, and focus restoration.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,9 +10,11 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const webDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const specDir = path.resolve(webDir, '..', '..', '..', '.owo-spec');
 const readWeb = (name) => fs.readFileSync(path.join(webDir, name), 'utf8');
+const readSpec = (rel) => fs.readFileSync(path.join(specDir, rel), 'utf8');
 
-test('index.html enforces strict CSP (zero inline <style>/<script>) and loads canonical owo-spec kit', () => {
+test('index.html enforces strict CSP (zero inline <style>/<script>) and loads canonical owo-spec kit + principles.js', () => {
   const html = readWeb('index.html');
   assert.doesNotMatch(html, /<style[\s>]/i, 'index.html must not contain inline <style> tags');
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i, 'index.html must not contain inline <script> tags');
@@ -21,12 +25,23 @@ test('index.html enforces strict CSP (zero inline <style>/<script>) and loads ca
   const uiCssIdx = html.indexOf('./ui-kit/owo-ui.css');
   const viewCssIdx = html.indexOf('panel.css');
   const uiJsIdx = html.indexOf('./ui-kit/owo-ui.js');
+  const principlesIdx = html.indexOf('principles.js');
 
   assert.ok(tokensIdx !== -1, 'tokens.css must be loaded');
   assert.ok(themesIdx > tokensIdx, 'themes.css must load after tokens.css');
   assert.ok(uiCssIdx > themesIdx, 'owo-ui.css must load after themes.css');
   assert.ok(viewCssIdx > uiCssIdx, 'panel.css must load after owo-ui.css');
   assert.ok(uiJsIdx !== -1, 'owo-ui.js must be loaded');
+  assert.ok(principlesIdx !== -1, 'principles.js must be loaded');
+});
+
+test('.owo-spec ui-kit provides [data-owo-embedded="true"] chrome suppression and syncEmbeddedMode', () => {
+  const uiCss = readSpec('ui-kit/owo-ui.css');
+  const uiJs = readSpec('ui-kit/owo-ui.js');
+  assert.match(uiCss, /html\[data-owo-embedded="true"\]\s+\.owo-topbar\s*\{[^}]*display:\s*none/);
+  assert.match(uiCss, /--owo-subnav-height:\s*32px/);
+  assert.match(uiJs, /function isEmbedded\(/);
+  assert.match(uiJs, /function syncEmbeddedMode\(/);
 });
 
 test('shared.css, panel.css, and stepper.css use canonical --owo-* tokens, fix layout regressions, and drop bespoke hexes', () => {
@@ -42,6 +57,7 @@ test('shared.css, panel.css, and stepper.css use canonical --owo-* tokens, fix l
   assert.match(sharedCss, /--owo-border-accent/, 'shared.css must use --owo-border-accent');
   assert.match(sharedCss, /\.cp-notice/, 'shared.css must style .cp-notice externally');
 
+  assert.match(panelCss, /--owo-subnav-height/, 'panel.css must size the 32px inline tab strip with --owo-subnav-height');
   assert.match(panelCss, /repeat\(auto-fit,\s*minmax\(260px,\s*1fr\)\)/, 'panel.css must use responsive auto-fit grid');
   assert.match(panelCss, /html\.p-sheet-open\s*\{[^}]*overflow:\s*hidden/, 'panel.css must define html.p-sheet-open scroll lock');
   assert.doesNotMatch(panelCss, /\.p-items\s+li\.is-done\s*>\s*div\s*\{[^}]*opacity:/, 'done items must not dim container via opacity');
@@ -52,14 +68,16 @@ test('shared.css, panel.css, and stepper.css use canonical --owo-* tokens, fix l
   assert.doesNotMatch(stepperCss, /\.sb-left-done\s*\{[^}]*opacity:/, 'sb-left-done must not dim via opacity');
 });
 
-test('panel.js and stepper.js omit gradient logos, share workflow nav, fix HTML/ARIA, and support Space activation', () => {
-  const panelJs = readWeb('panel.js');
-  const stepperJs = readWeb('stepper.js');
-  const bridgeJs = readWeb('bridge.js');
-
-  for (const [name, src] of [['panel.js', panelJs], ['stepper.js', stepperJs], ['bridge.js', bridgeJs]]) {
+test('all web JS files obey strict CSP (zero inline style="...") and use the locked 2-tab strip', () => {
+  const files = ['bridge.js', 'app.js', 'principles.js', 'panel.js', 'stepper.js'];
+  for (const name of files) {
+    const src = readWeb(name);
     assert.doesNotMatch(src, /\bstyle\s*=\s*["']/, `${name} must not emit inline style="..." attributes (strict CSP style-src 'self')`);
   }
+
+  const bridgeJs = readWeb('bridge.js');
+  const panelJs = readWeb('panel.js');
+  const stepperJs = readWeb('stepper.js');
 
   assert.doesNotMatch(panelJs, /class="p-logo"/, 'panel.js must remove .p-logo gradient box');
   assert.doesNotMatch(stepperJs, /class="sb-logo"/, 'stepper.js must remove .sb-logo gradient box');
@@ -73,23 +91,98 @@ test('panel.js and stepper.js omit gradient logos, share workflow nav, fix HTML/
   assert.match(panelJs, /aria-modal=/, 'panel.js overlay drawer must support aria-modal');
   assert.match(panelJs, /e\.key\s*===\s*['"] ['"]/, 'panel.js must handle Space key on tiles');
 
-  assert.match(bridgeJs, /Control panel/, 'bridge.js must define shared workflow nav');
-  assert.match(bridgeJs, /Reinstall/, 'bridge.js must include Reinstall nav link');
-  assert.match(panelJs, /workflowNavHtml/, 'panel.js must render shared workflow nav');
-  assert.match(stepperJs, /workflowNavHtml/, 'stepper.js must render shared workflow nav');
-  assert.match(stepperJs, /role="status"/, 'stepper.js banner must have role="status"');
-  assert.match(stepperJs, /aria-label=/, 'stepper.js rail buttons must have descriptive aria-label');
+  assert.match(bridgeJs, /Core Principles & Workflow/, 'bridge.js must define Core Principles & Workflow tab');
+  assert.match(bridgeJs, /Doctor & Setup/, 'bridge.js must define Doctor & Setup tab');
+  assert.doesNotMatch(bridgeJs, /'Reinstall'/, 'bridge.js must replace legacy 4-link Reinstall nav');
+  assert.match(bridgeJs, /owo-subnav/, 'bridge.js must render .owo-subnav 32px tab strip');
   assert.match(bridgeJs, /OwO Harness/, 'bridge.js must mount OwO Harness product badge');
+  assert.match(panelJs, /workflowNavHtml/, 'panel.js must render shared 2-tab nav');
+  assert.match(stepperJs, /workflowNavHtml/, 'stepper.js must render shared 2-tab nav');
 });
 
-test('panel.js omits empty columns, activates tile on Space/Enter, and mounts top-right product badge', () => {
+test('bridge.js WORKFLOW_NAV has exactly 2 locked tabs and backwards-compatible tabForRoute mapping', () => {
+  const sandbox = { console, window: {} };
+  sandbox.window = sandbox;
+  vm.runInNewContext(readWeb('bridge.js'), sandbox);
+  const { WORKFLOW_NAV, tabForRoute, workflowNavHtml } = sandbox.window.cp;
+
+  assert.equal(WORKFLOW_NAV.length, 2, 'WORKFLOW_NAV must have exactly 2 tabs');
+  assert.deepEqual([...WORKFLOW_NAV[0]], ['principles', 'Core Principles & Workflow']);
+  assert.deepEqual([...WORKFLOW_NAV[1]], ['doctor', 'Doctor & Setup']);
+
+  assert.equal(tabForRoute('principles'), 'principles');
+  assert.equal(tabForRoute('panel'), 'principles');
+  assert.equal(tabForRoute(''), 'principles');
+  assert.equal(tabForRoute('doctor'), 'doctor');
+  assert.equal(tabForRoute('update'), 'doctor');
+  assert.equal(tabForRoute('install'), 'doctor');
+
+  const navHtml = workflowNavHtml('panel');
+  assert.match(navHtml, /class="owo-subnav p-nav"/);
+  assert.match(navHtml, /href="#principles"[^>]*aria-current="page"/);
+  assert.match(navHtml, /href="#doctor"/);
+});
+
+test('principles.js renders Core Principles & Workflow tab with all 3 strict-CSP inline SVG diagrams', () => {
+  const bridgeSrc = readWeb('bridge.js');
+  const principlesSrc = readWeb('principles.js');
+
+  let lastHtml = '';
+  const badgeMountCalls = [];
+  const fakeBadgeTarget = { appendChild: () => {} };
+  const fakeRoot = {
+    set innerHTML(val) { lastHtml = val; },
+    get innerHTML() { return lastHtml; },
+    querySelector: (sel) => (sel === '.owo-topbar-actions' ? fakeBadgeTarget : null),
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+  const sandbox = {
+    console,
+    window: {},
+    document: { documentElement: { classList: { toggle: () => {} } } },
+  };
+  sandbox.window = sandbox;
+  sandbox.window.OwOUI = {
+    mountProductBadge: (cfg) => {
+      badgeMountCalls.push(cfg);
+      return { element: {}, setState: () => {} };
+    },
+  };
+
+  vm.runInNewContext(bridgeSrc, sandbox);
+  vm.runInNewContext(principlesSrc, sandbox);
+
+  const state = sandbox.window.cp.foldAll([
+    { type: 'hello', flow: 'panel', machine: 'mac-mini', harness: 'claude', harnessVersion: '1.0' },
+  ]);
+  const bridge = { state: () => state, subscribe: () => () => {} };
+
+  sandbox.window.cpViews.principles(fakeRoot, bridge, 'principles');
+
+  assert.match(lastHtml, /class="owo-topbar p-head"/, 'topbar must carry .owo-topbar for embedded hiding');
+  assert.match(lastHtml, /class="owo-subnav p-nav"/, '32px inline subnav must render');
+  assert.match(lastHtml, /data-diagram="workflow"/, 'must render Plan -> Ticket -> Parallel Waves diagram');
+  assert.match(lastHtml, /data-diagram="test-tiers"/, 'must render 4 Test Tiers diagram');
+  assert.match(lastHtml, /data-diagram="architecture"/, 'must render Native-First / Walled-Garden diagram');
+  assert.match(lastHtml, /Plan\s*→\s*Ticket\s*→\s*Parallel Waves/);
+  assert.match(lastHtml, /4 Test Tiers/);
+  assert.match(lastHtml, /Native-First \/ Walled-Garden/);
+  const svgMatches = lastHtml.match(/<svg\b[^>]*role="img"[^>]*>/g) || [];
+  assert.ok(svgMatches.length >= 3, `expected at least 3 accessible inline <svg> diagrams, got ${svgMatches.length}`);
+  assert.doesNotMatch(lastHtml, /\bstyle\s*=\s*["']/, 'rendered HTML/SVG must contain zero inline style="..." attributes');
+  assert.equal(badgeMountCalls.length, 1);
+  assert.equal(badgeMountCalls[0].slug, 'owo-harness');
+});
+
+test('panel.js renders Doctor & Setup with 8-point checklist, integrated Setup stepper, and preserves drawer keyboard/focus contract', () => {
   const bridgeSrc = readWeb('bridge.js');
   const panelSrc = readWeb('panel.js');
 
   const listeners = {};
-  let badgeMountCalls = [];
+  const badgeMountCalls = [];
   let lastHtml = '';
-  let focusCalls = [];
+  const focusCalls = [];
   const fakeBadgeTarget = { appendChild: () => {} };
   const fakeTileEl = {
     matches: (sel) => sel === '.p-tile',
@@ -135,8 +228,9 @@ test('panel.js omits empty columns, activates tile on Space/Enter, and mounts to
   vm.runInNewContext(panelSrc, sandbox);
 
   const state = sandbox.window.cp.foldAll([
-    { type: 'hello', flow: 'panel', machine: 'mac-mini', harness: 'claude', harnessVersion: '1.0' },
-    { type: 'panel', area: 'rules', title: 'Rules', summary: 'All set', items: [] },
+    { type: 'hello', flow: 'doctor', machine: 'mac-mini', harness: 'claude', harnessVersion: '1.0' },
+    { type: 'panel', area: 'rules', title: 'Rules', status: 'ok', summary: 'All set', items: [] },
+    { type: 'panel', area: 'hooks', title: 'Guard Hooks', status: 'failed', summary: '1 issue', items: [{ id: 'sg', label: 'secret-guard.sh', detail: 'Not executable', finding: true }] },
   ]);
   const bridge = {
     state: () => state,
@@ -145,9 +239,17 @@ test('panel.js omits empty columns, activates tile on Space/Enter, and mounts to
     answer: () => {},
   };
 
-  sandbox.window.cpViews.panel(fakeRoot, bridge, 'panel');
+  sandbox.window.cpViews.panel(fakeRoot, bridge, 'doctor');
 
-  // Empty columns ("Your files", "Around it") must be omitted; only "Agent home" (contains rules) renders
+  // 8-point Doctor checklist must render all 8 checks
+  const checkItems = lastHtml.match(/<li class="doc-item\s/g) || [];
+  assert.equal(checkItems.length, 8, `expected exactly 8 Doctor checklist items, got ${checkItems.length}`);
+  assert.match(lastHtml, /doc-setup-section/, 'Doctor & Setup tab must integrate the Setup stepper section');
+  assert.match(lastHtml, /class="owo-topbar p-head"/, 'topbar must carry .owo-topbar for embedded hiding');
+  assert.match(lastHtml, /class="owo-subnav p-nav"/, '32px inline subnav must render');
+  assert.doesNotMatch(lastHtml, /\bstyle\s*=\s*["']/, 'rendered Doctor & Setup HTML must contain zero inline style="..." attributes');
+
+  // Empty columns ("Your files", "Around it") must be omitted; only "Agent home" (contains rules/hooks) renders
   assert.doesNotMatch(lastHtml, /Your files/);
   assert.doesNotMatch(lastHtml, /Around it/);
   assert.match(lastHtml, /Agent home/);

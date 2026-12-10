@@ -51,7 +51,7 @@
     const onThemeChange = (ev) => { if (!applying && ev && ev.detail) applyHostEvent(ev.detail); };
     if (el && typeof el.addEventListener === 'function') el.addEventListener('owo:theme-change', onThemeChange);
     apply();
-    const renderSwitch = () => hasLiveHost(host) ? '' :
+    const renderSwitch = () => (hasLiveHost(host) || Boolean(el && ((el.dataset && el.dataset.owoEmbedded === 'true') || (typeof el.getAttribute === 'function' && el.getAttribute('data-owo-embedded') === 'true')))) ? '' :
       `<div class="theme-switch"><select class="owo-select owo-select--inline" data-theme-select aria-label="Theme">${PRESETS.map((id) => `<option value="${id}"${id === current ? ' selected' : ''}>${PRESET_LABELS[id]}</option>`).join('')}</select></div>`;
     const stop = () => { if (el && typeof el.removeEventListener === 'function') el.removeEventListener('owo:theme-change', onThemeChange); };
     return { current: () => current, pick, syncFromHost, applyHostEvent, renderSwitch, stop };
