@@ -52,13 +52,12 @@ const HARNESS_CAPABILITIES: &[&str] = &[
     "lifecycle",
 ];
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LifecycleCloseWindowsParams {
-    #[serde(default)]
     surface: Option<String>,
-    #[serde(default)]
-    all: Option<bool>,
+    #[serde(rename = "all")]
+    _all: Option<bool>,
 }
 
 impl LifecycleCloseWindowsParams {
@@ -74,17 +73,10 @@ impl LifecycleCloseWindowsParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-struct LifecycleCloseWindowsResult {
-    closed_count: u32,
-}
-
-#[derive(Debug, Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LifecycleQuitParams {
-    #[serde(default)]
     reason: Option<String>,
-    #[serde(default)]
     deadline_ms: Option<u64>,
 }
 
@@ -99,12 +91,6 @@ impl LifecycleQuitParams {
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-struct LifecycleQuitResult {
-    accepted: bool,
-    exiting: bool,
 }
 
 /// Default interval between periodic `health.report` notifications to `owod`.
@@ -983,17 +969,18 @@ impl HarnessCtlState {
     }
 
     fn handle_lifecycle_close_windows(&self, id: u64, params: Map<String, Value>) -> Envelope {
-        let req = match parse_params(
+        if let Err(env) = parse_params(
             id,
             "lifecycle.close_windows",
             params,
             LifecycleCloseWindowsParams::validate,
         ) {
-            Ok(p) => p,
-            Err(env) => return env,
-        };
-        let _ = req.all;
-        serialize_res_ok(id, &LifecycleCloseWindowsResult { closed_count: 0 })
+            return env;
+        }
+        Envelope::ResOk {
+            id,
+            result: json_object(json!({ "closed_count": 0 })),
+        }
     }
 
     fn handle_lifecycle_quit(&mut self, id: u64, params: Map<String, Value>) -> Envelope {
@@ -1016,13 +1003,10 @@ impl HarnessCtlState {
             "lifecycle.quit",
             fields,
         );
-        serialize_res_ok(
+        Envelope::ResOk {
             id,
-            &LifecycleQuitResult {
-                accepted: true,
-                exiting: true,
-            },
-        )
+            result: json_object(json!({ "accepted": true, "exiting": true })),
+        }
     }
 }
 
@@ -1313,12 +1297,9 @@ pub fn run_hub_client_loop(
                     return HubClientStatus::UnsupportedVersion;
                 }
                 Ok(env) => {
-                    let write_res = if let Some(reply) = state.handle_envelope(env, &peer) {
-                        owo_ctl::write_frame(&mut stream, &reply, max_frame_bytes)
-                    } else {
-                        Ok(())
-                    };
-                    if let Err(err) = write_res {
+                    if let Some(reply) = state.handle_envelope(env, &peer)
+                        && let Err(err) = owo_ctl::write_frame(&mut stream, &reply, max_frame_bytes)
+                    {
                         if is_security_error(&err) {
                             return HubClientStatus::SecurityHalted;
                         }
@@ -1328,8 +1309,7 @@ pub fn run_hub_client_loop(
                         break;
                     }
                     if state.quit_requested() {
-                        // ACK-before-exit: flush the reply onto owod.sock before flipping shutdown.
-                        let _ = stream.flush();
+                        // ACK-before-exit: write_frame already flushed the reply onto owod.sock.
                         shutdown.store(true, Ordering::Release);
                         break;
                     }
@@ -1375,7 +1355,14 @@ pub fn run_control_socket_loop(
     shutdown: Arc<AtomicBool>,
     poll_timeout: Duration,
 ) {
-    let _ = listener.set_nonblocking(true);
+    if let Err(err) = listener.set_nonblocking(true) {
+        let mut fields = Map::new();
+        fields.insert("error".into(), Value::String(err.to_string()));
+        emit_log(None, LogLevel::Error, "harness::mcp", "rpc.accept_error", fields);
+        eprintln!("owo-harness-mcp: failed to set control.sock nonblocking: {err}");
+        return;
+    }
+    let error_backoff = poll_timeout.min(Duration::from_millis(50));
     while !shutdown.load(Ordering::Acquire) {
         let ready = match wait_ready(listener.as_raw_fd(), PollInterest::Readable, poll_timeout) {
             Ok(r) => r,
@@ -1383,6 +1370,7 @@ pub fn run_control_socket_loop(
                 let mut fields = Map::new();
                 fields.insert("error".into(), Value::String(err.to_string()));
                 emit_log(None, LogLevel::Warn, "harness::mcp", "rpc.poll_error", fields);
+                std::thread::sleep(error_backoff);
                 continue;
             }
         };
@@ -1395,7 +1383,12 @@ pub fn run_control_socket_loop(
         match listener.accept_verified() {
             Ok((stream, peer)) => {
                 // macOS/BSD inherits O_NONBLOCK from the listener fd; restore blocking I/O for RPC.
-                let _ = stream.set_nonblocking(false);
+                if let Err(err) = stream.set_nonblocking(false) {
+                    let mut fields = Map::new();
+                    fields.insert("error".into(), Value::String(err.to_string()));
+                    emit_log(None, LogLevel::Warn, "harness::mcp", "rpc.connection_error", fields);
+                    continue;
+                }
                 let handler = Arc::clone(&ctx);
                 if let Err(e) = std::thread::Builder::new()
                     .name("owo-harness-rpc".to_string())
@@ -1419,7 +1412,9 @@ pub fn run_control_socket_loop(
                     eprintln!("owo-harness-mcp: failed to spawn rpc worker: {e}");
                 }
             }
-            Err(CtlError::Io { ref source, .. }) if source.kind() == ErrorKind::WouldBlock => {
+            Err(CtlError::Io { ref source, .. })
+                if matches!(source.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+            {
                 continue;
             }
             Err(e) => {
@@ -1427,6 +1422,7 @@ pub fn run_control_socket_loop(
                 fields.insert("error".into(), Value::String(e.to_string()));
                 emit_log(None, LogLevel::Warn, "harness::mcp", "rpc.accept_error", fields);
                 eprintln!("owo-harness-mcp: accept error: {e}");
+                std::thread::sleep(error_backoff);
             }
         }
     }

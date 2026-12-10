@@ -167,10 +167,18 @@ fn main() {
         }
     }
 
-    run_control_socket_loop(&listener, Arc::clone(&ctx), shutdown, Duration::from_millis(100));
+    run_control_socket_loop(&listener, ctx, shutdown, Duration::from_millis(100));
 
-    if let Some(handle) = hub_handle {
-        let _ = handle.join();
+    if let Some(handle) = hub_handle
+        && handle.join().is_err()
+    {
+        emit_log(
+            None,
+            LogLevel::Warn,
+            "harness::ctl",
+            "hub.thread_panicked",
+            Map::new(),
+        );
     }
     emit_log(None, LogLevel::Info, "harness::mcp", "daemon.stopped", Map::new());
 }
