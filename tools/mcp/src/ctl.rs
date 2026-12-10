@@ -134,17 +134,6 @@ pub fn is_security_error(err: &CtlError) -> bool {
     }
 }
 
-/// Returns `true` if `err` represents an `owo-ctl` SemVer protocol mismatch (either client-side
-/// range validation or remote `ErrorCode::UnsupportedVersion`).
-#[must_use]
-pub fn is_unsupported_version_error(err: &CtlError) -> bool {
-    match err {
-        CtlError::UnsupportedVersion(_) => true,
-        CtlError::Remote(obj) => obj.code == ErrorCode::UnsupportedVersion,
-        _ => false,
-    }
-}
-
 /// Formats a client-vs-hub SemVer mismatch diagnostic when `err` is an `UnsupportedVersion` error.
 #[must_use]
 pub fn format_unsupported_version_diagnostic(err: &CtlError) -> Option<String> {
@@ -1071,6 +1060,7 @@ pub fn run_hub_client_loop(
     let poll_timeout = config.io_timeout.min(Duration::from_millis(250));
 
     while !shutdown.load(Ordering::Relaxed) {
+        state.negotiated_protocol_semver = None;
         let (mut client, hello_res) =
             match connect_and_register_session(&sock_path, &config, &instance_id, &mut reconnect) {
                 Ok(pair) => pair,
@@ -1154,6 +1144,10 @@ pub fn run_hub_client_loop(
                     if is_security_error(&err) {
                         return HubClientStatus::SecurityHalted;
                     }
+                    if let Some(diag) = format_unsupported_version_diagnostic(&err) {
+                        eprintln!("owo-harness-mcp: {diag}");
+                        return HubClientStatus::UnsupportedVersion;
+                    }
                     break;
                 }
             };
@@ -1166,6 +1160,16 @@ pub fn run_hub_client_loop(
                     if is_security_error(&CtlError::Remote(error.clone())) =>
                 {
                     return HubClientStatus::SecurityHalted;
+                }
+                Ok(Envelope::ResErr { ref error, .. })
+                    if error.code == ErrorCode::UnsupportedVersion =>
+                {
+                    if let Some(diag) =
+                        format_unsupported_version_diagnostic(&CtlError::Remote(error.clone()))
+                    {
+                        eprintln!("owo-harness-mcp: {diag}");
+                    }
+                    return HubClientStatus::UnsupportedVersion;
                 }
                 Ok(env) => {
                     if let Some(reply) = state.handle_envelope(env, &peer)
@@ -1186,6 +1190,10 @@ pub fn run_hub_client_loop(
                     if is_security_error(&err) {
                         return HubClientStatus::SecurityHalted;
                     }
+                    if let Some(diag) = format_unsupported_version_diagnostic(&err) {
+                        eprintln!("owo-harness-mcp: {diag}");
+                        return HubClientStatus::UnsupportedVersion;
+                    }
                     break;
                 }
             }
@@ -1199,7 +1207,6 @@ pub fn run_hub_client_loop(
             };
         }
         if !drained_by_hub {
-            state.negotiated_protocol_semver = None;
             let _ = reconnect.on_failure();
             reconnect.wait_or_dir_event(watcher.as_mut());
         }

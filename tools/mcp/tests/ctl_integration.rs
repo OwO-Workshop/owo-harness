@@ -27,8 +27,8 @@ use owo_ctl::{
 use owo_harness_mcp::ctl::{
     HarnessCtlState, HubClientConfig, HubClientStatus, build_ability_manifest, build_hello_params,
     build_register_params, format_unsupported_version_diagnostic, is_security_error,
-    is_unsupported_version_error, perform_hello_and_register, run_hub_client_loop,
-    send_health_report, should_fallback_to_standalone, validate_negotiated_hello,
+    perform_hello_and_register, run_hub_client_loop, send_health_report,
+    should_fallback_to_standalone, validate_negotiated_hello,
 };
 use owo_harness_mcp::ipc::{
     PingResult, RpcRequest, RpcResponse, SERVICE_RPC_SEMVER, ServiceDescribeResult,
@@ -1761,15 +1761,19 @@ fn semver_hello_params_snapshot_and_unsupported_version_classification() -> Resu
         ErrorCode::UnsupportedVersion,
         "hub requires 3.0.0",
     ));
-    assert!(is_unsupported_version_error(&local_err));
-    assert!(is_unsupported_version_error(&remote_err));
+    assert_eq!(local_err.error_code(), ErrorCode::UnsupportedVersion);
+    assert_eq!(remote_err.error_code(), ErrorCode::UnsupportedVersion);
     assert!(!is_security_error(&local_err));
     assert!(!is_security_error(&remote_err));
     assert!(!should_fallback_to_standalone(&local_err));
     assert!(!should_fallback_to_standalone(&remote_err));
-    assert!(!is_unsupported_version_error(&CtlError::Remote(
-        ErrorObject::new(ErrorCode::Unavailable, "busy"),
-    )));
+    assert!(
+        format_unsupported_version_diagnostic(&CtlError::Remote(ErrorObject::new(
+            ErrorCode::Unavailable,
+            "busy",
+        )))
+        .is_none()
+    );
 
     let local_diag = format_unsupported_version_diagnostic(&local_err)
         .ok_or("expected diagnostic for local UnsupportedVersion")?;
