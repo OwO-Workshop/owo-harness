@@ -206,6 +206,9 @@ run_check() {
     section "Statusline tests"
     bash tools/statusline/test.sh
 
+    section "Install wizard tests"
+    bash tools/install-wizard/test.sh
+
     section "Homebrew companions packaging tests"
     bash tools/homebrew/test.sh
 

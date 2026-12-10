@@ -113,115 +113,65 @@ _artifact_harness_toml_is_safe() {
     return 0
 }
 
+# Locates a Python 3.11+ interpreter with stdlib tomllib even under minimal PATH (/usr/bin:/bin on macOS).
+_artifact_find_tomllib_python() {
+    local candidate
+    for candidate in python3 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+        if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import tomllib' 2>/dev/null; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Parses [workspace].owo_home and [artifact] keys from ~/.config/owo/harness.toml when schema_version = 1.
-# Emits allowlisted KEY=VALUE lines; never evaluated as shell code.
+# Uses Python stdlib tomllib; emits allowlisted KEY=VALUE lines and never evaluates shell code.
 _artifact_parse_harness_toml() {
-    local cfg_file="$1"
-    awk '
-    function trim(s) {
-        sub(/^[ \t\r\n]+/, "", s)
-        sub(/[ \t\r\n]+$/, "", s)
-        return s
-    }
-    function strip_comment(s,    i, c, in_d, in_s, esc) {
-        in_d = 0; in_s = 0; esc = 0
-        for (i = 1; i <= length(s); i++) {
-            c = substr(s, i, 1)
-            if (in_d) {
-                if (esc) { esc = 0 }
-                else if (c == "\\") { esc = 1 }
-                else if (c == "\"") { in_d = 0 }
-            } else if (in_s) {
-                if (c == "\x27") { in_s = 0 }
-            } else {
-                if (c == "\"") { in_d = 1 }
-                else if (c == "\x27") { in_s = 1 }
-                else if (c == "#") { return trim(substr(s, 1, i - 1)) }
-            }
-        }
-        return trim(s)
-    }
-    function unquote(s,    inner, i, c, nxt, out) {
-        s = trim(s)
-        if (length(s) >= 2 && substr(s, 1, 1) == "\x27" && substr(s, length(s), 1) == "\x27") {
-            inner = substr(s, 2, length(s) - 2)
-            if (index(inner, "\x27") > 0) return ""
-            return "\x01" inner
-        }
-        if (length(s) >= 2 && substr(s, 1, 1) == "\"" && substr(s, length(s), 1) == "\"") {
-            inner = substr(s, 2, length(s) - 2)
-            out = ""
-            for (i = 1; i <= length(inner); i++) {
-                c = substr(inner, i, 1)
-                if (c == "\\") {
-                    if (i == length(inner)) return ""
-                    i++
-                    nxt = substr(inner, i, 1)
-                    if (nxt == "\"" || nxt == "\\") out = out nxt
-                    else if (nxt == "t") out = out "\t"
-                    else return ""
-                } else if (c == "\"") {
-                    return ""
-                } else {
-                    out = out c
-                }
-            }
-            return "\x01" out
-        }
-        return ""
-    }
-    BEGIN { section = ""; schema_ver = ""; schema_bad = 0 }
-    {
-        line = strip_comment($0)
-        if (line == "") next
-        if (substr(line, 1, 2) == "[[" && substr(line, length(line) - 1, 2) == "]]") {
-            section = "[["
-            next
-        }
-        if (substr(line, 1, 1) == "[" && substr(line, length(line), 1) == "]") {
-            section = trim(substr(line, 2, length(line) - 2))
-            next
-        }
-        eq = index(line, "=")
-        if (eq == 0) next
-        key = trim(substr(line, 1, eq - 1))
-        val = trim(substr(line, eq + 1))
-        sec = section
-        field = key
-        if (sec == "") {
-            dot = index(key, ".")
-            if (dot > 0) {
-                sec = trim(substr(key, 1, dot - 1))
-                field = trim(substr(key, dot + 1))
-            }
-        }
-        if (sec == "" && field == "schema_version") {
-            if (val == "1") schema_ver = "1"
-            else schema_bad = 1
-        } else if (sec == "workspace" && field == "owo_home") {
-            q = unquote(val)
-            if (q != "") vals["OWO_HOME"] = substr(q, 2)
-        } else if (sec == "workspace" && field == "auto_execute_in_zone_b") {
-            if (val != "false") schema_bad = 1
-        } else if (sec == "artifact" && field == "opener") {
-            q = unquote(val)
-            if (q != "") vals["OPENER"] = substr(q, 2)
-        } else if (sec == "artifact" && field == "history_dir") {
-            q = unquote(val)
-            if (q != "") vals["HISTORY_DIR"] = substr(q, 2)
-        } else if (sec == "artifact" && field == "dedup_window_secs") {
-            vals["DEDUP"] = val
-        } else if (sec == "artifact" && field == "strict_csp") {
-            vals["STRICT_CSP"] = val
-        }
-    }
-    END {
-        if (schema_ver != "1" || schema_bad == 1) exit 0
-        for (k in vals) {
-            printf "%s=%s\n", k, vals[k]
-        }
-    }
-    ' "$cfg_file"
+    local cfg_file="$1" py_bin
+    py_bin="$(_artifact_find_tomllib_python)" || return 0
+    "$py_bin" - "$cfg_file" <<'PY'
+import sys
+import tomllib
+
+path = sys.argv[1]
+try:
+    with open(path, "rb") as fh:
+        data = tomllib.load(fh)
+except (OSError, tomllib.TOMLDecodeError):
+    raise SystemExit(0)
+
+sv = data.get("schema_version")
+if isinstance(sv, bool) or sv != 1:
+    raise SystemExit(0)
+
+ws = data.get("workspace")
+if isinstance(ws, dict):
+    auto_exec = ws.get("auto_execute_in_zone_b")
+    if auto_exec is not None and auto_exec is not False:
+        raise SystemExit(0)
+
+def emit(key, val):
+    if "\n" in val or "\r" in val or "\0" in val:
+        return
+    sys.stdout.write(f"{key}={val}\n")
+
+if isinstance(ws, dict) and isinstance(ws.get("owo_home"), str):
+    emit("OWO_HOME", ws["owo_home"])
+
+art = data.get("artifact")
+if isinstance(art, dict):
+    if isinstance(art.get("opener"), str):
+        emit("OPENER", art["opener"])
+    if isinstance(art.get("history_dir"), str):
+        emit("HISTORY_DIR", art["history_dir"])
+    dedup = art.get("dedup_window_secs")
+    if isinstance(dedup, int) and not isinstance(dedup, bool):
+        emit("DEDUP", str(dedup))
+    csp = art.get("strict_csp")
+    if isinstance(csp, bool):
+        emit("STRICT_CSP", "true" if csp else "false")
+PY
 }
 
 # Loads declarative config with precedence: explicit runtime env > owo config export-env > harness.toml > defaults.
