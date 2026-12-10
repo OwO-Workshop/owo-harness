@@ -188,13 +188,14 @@ fn main() -> std::io::Result<()> {
         &home,
     );
 
+    let projects_override = env::var("OWO_PROJECTS_DIR").ok();
+    let projects_dir = resolve_projects_dir(
+        projects_override.as_deref(),
+        harness.workspace.projects_dir.as_deref().or(machine.project_root.as_deref()),
+        &home,
+    );
     if snapshot_mode {
-        let json = collect_snapshot_json(
-            usage_tsv_path.as_deref(),
-            machine.session_logs_glob.as_deref(),
-            &home,
-        );
-        println!("{json}");
+        println!("{}", collect_snapshot_json(usage_tsv_path.as_deref(), &harness, &machine, &home, &projects_dir));
         return Ok(());
     }
 
@@ -203,16 +204,6 @@ fn main() -> std::io::Result<()> {
         harness.monitor.skip_keep_awake_in_mux,
     );
 
-    let projects_override = env::var("OWO_PROJECTS_DIR").ok();
-    let projects_dir = resolve_projects_dir(
-        projects_override.as_deref(),
-        harness
-            .workspace
-            .projects_dir
-            .as_deref()
-            .or(machine.project_root.as_deref()),
-        &home,
-    );
     let projects_display = display_root_label(&projects_dir, &home);
     let no_color = env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty())
         || harness.monitor.no_color;
@@ -340,7 +331,7 @@ fn init_keep_awake(keep_awake: bool, skip_in_mux: bool) -> KeepAwakeHandle {
 
 /// Returns `true` when `owo-monitor` should skip acquiring its own keep-awake assertion because it is
 /// running locally inside OwO Mux with `monitor.skip_keep_awake_in_mux` enabled and Mux keep-alive active.
-fn should_skip_keep_awake<F>(
+pub(crate) fn should_skip_keep_awake<F>(
     term_program: Option<&str>,
     skip_in_mux: bool,
     is_ssh: bool,
@@ -354,7 +345,7 @@ where
 
 
 /// Queries `owo-mux ctl keep-alive status` and returns `true` only when keep-alive is active.
-fn probe_mux_keep_alive_active() -> bool {
+pub(crate) fn probe_mux_keep_alive_active() -> bool {
     let Ok(output) = Command::new("owo-mux")
         .args(["ctl", "keep-alive", "status"])
         .stdin(Stdio::null())
@@ -432,7 +423,7 @@ fn net_loop(shared: &Mutex<NetRates>) {
 }
 
 /// Samples cumulative per-PID `(bytes_in, bytes_out)` natively on macOS; returns empty elsewhere.
-fn sample_net_bytes() -> HashMap<u32, (u64, u64)> {
+pub(crate) fn sample_net_bytes() -> HashMap<u32, (u64, u64)> {
     #[cfg(target_os = "macos")]
     {
         macos::native_net_sample()
@@ -444,7 +435,7 @@ fn sample_net_bytes() -> HashMap<u32, (u64, u64)> {
 }
 
 /// Computes per-PID `(bytes_in/s, bytes_out/s)` deltas between two cumulative counter snapshots.
-fn compute_net_rates(
+pub(crate) fn compute_net_rates(
     prev: &HashMap<u32, (u64, u64)>,
     curr: &HashMap<u32, (u64, u64)>,
     dt_secs: f64,
@@ -521,7 +512,7 @@ fn du_loop(shared: &Mutex<DirUsage>, root: &Path, markers: &[String], interval_s
 
 /// Walks `dir` up to [`MAX_PROJECT_WALK_DEPTH`] levels deep, stopping at the first project marker.
 /// Skips dot-folders and symlinks so a symlink cannot loop or escape outside the root.
-fn find_projects(dir: &Path, depth: usize, markers: &[String], out: &mut Vec<PathBuf>) {
+pub(crate) fn find_projects(dir: &Path, depth: usize, markers: &[String], out: &mut Vec<PathBuf>) {
     if depth > MAX_PROJECT_WALK_DEPTH {
         return;
     }
@@ -560,7 +551,7 @@ fn du_sizes(projects: &[PathBuf], root: &str) -> DirUsage {
 }
 
 /// Parses `du -sk` rows (`12345<TAB>/home/user/projects/alpha`) into labels relative to `root`.
-fn parse_du(s: &str, root: &str) -> DirUsage {
+pub(crate) fn parse_du(s: &str, root: &str) -> DirUsage {
     let prefix = format!("{}/", root.trim_end_matches('/'));
     s.lines()
         .filter_map(|line| {
@@ -573,7 +564,7 @@ fn parse_du(s: &str, root: &str) -> DirUsage {
 }
 
 /// Returns true when a running process matches any built-in ML runtime or `AI_PROCESS_KEYWORDS`.
-fn is_ai(proc_info: &sysinfo::Process, extra_keywords: &[String]) -> bool {
+pub(crate) fn is_ai(proc_info: &sysinfo::Process, extra_keywords: &[String]) -> bool {
     let name_lower = proc_info.name().to_string_lossy().to_lowercase();
     let exe_lower = proc_info
         .exe()
@@ -616,7 +607,7 @@ fn is_ai_match(
 }
 
 /// Truncates a process name to 24 Unicode scalar values for table columns.
-fn name_of(proc_info: &sysinfo::Process) -> String {
+pub(crate) fn name_of(proc_info: &sysinfo::Process) -> String {
     proc_info.name().to_string_lossy().chars().take(24).collect()
 }
 

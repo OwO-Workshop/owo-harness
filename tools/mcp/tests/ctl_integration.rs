@@ -81,6 +81,7 @@ fn setup_harness_fixture(
 
     fs::create_dir_all(owo_home.join("harness/rules"))?;
     fs::create_dir_all(owo_home.join("harness/skills/ticket-runbook"))?;
+    fs::create_dir_all(owo_home.join("harness/libexec"))?;
     fs::create_dir_all(owo_home.join("audits"))?;
     fs::create_dir_all(owo_home.join("artifacts"))?;
     fs::create_dir_all(owo_home.join("cache"))?;
@@ -91,6 +92,9 @@ fn setup_harness_fixture(
     fs::set_permissions(&approvals_dir, fs::Permissions::from_mode(0o700))?;
 
     fs::write(owo_home.join("harness/rules/AGENTS.md"), "# Master\nRULE-036\n")?;
+    let fake_sync = owo_home.join("harness/libexec/owo-sync");
+    fs::write(&fake_sync, "#!/bin/sh\necho \"fake-sync $*\"\nexit 0\n")?;
+    fs::set_permissions(&fake_sync, fs::Permissions::from_mode(0o700))?;
     fs::write(owo_home.join("credentials/README.md"), "SECRET\n")?;
 
     let toml_path = config_dir.join("harness.toml");
@@ -497,10 +501,16 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
     match approved_reply {
         Envelope::ResOk { result, .. } => {
             assert_eq!(
-                result
-                    .get("output")
-                    .and_then(|o| o.get("auto_execute_in_zone_b")),
-                Some(&Value::Bool(false))
+                result.get("output").and_then(|o| o.get("status")),
+                Some(&Value::String("executed".to_string()))
+            );
+            assert_eq!(
+                result.get("output").and_then(|o| o.get("executed")),
+                Some(&Value::Bool(true))
+            );
+            assert_eq!(
+                result.get("output").and_then(|o| o.get("ok")),
+                Some(&Value::Bool(true))
             );
         }
         other => return Err(format!("expected ResOk with approval_token, got {other:?}").into()),
@@ -1201,7 +1211,7 @@ fn harness_sync_doctor_runs_directly_and_mutating_modes_require_approval()
         }
     }
 
-    // 4. With valid single-use approval_token, mutating sync stages a Micro-Approval Card (never auto-executes).
+    // 4. With valid single-use approval_token, mutating sync executes libexec/owo-sync.
     let apr_id = "apr_1170000000000001";
     let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
     let apr_path = approvals_dir.join(format!("{apr_id}.json"));
@@ -1230,16 +1240,16 @@ fn harness_sync_doctor_runs_directly_and_mutating_modes_require_approval()
     );
     match approved {
         Some(Envelope::ResOk { result, .. }) => {
-            assert_eq!(result["output"]["status"], json!("prompt_user_required"));
-            assert_eq!(result["output"]["auto_execute_in_zone_b"], json!(false));
-            assert_eq!(result["output"]["card"]["executed"], json!(false));
-            assert_eq!(result["output"]["card"]["mode"], json!("sync"));
+            assert_eq!(result["output"]["status"], json!("executed"));
+            assert_eq!(result["output"]["executed"], json!(true));
+            assert_eq!(result["output"]["ok"], json!(true));
+            assert_eq!(result["output"]["mode"], json!("sync"));
             assert_eq!(
-                result["output"]["card"]["args"],
+                result["output"]["args"],
                 json!(["--offline", "--dry-run"])
             );
         }
-        other => return Err(format!("expected ResOk with staged card, got {other:?}").into()),
+        other => return Err(format!("expected ResOk with executed sync, got {other:?}").into()),
     }
 
     // 5. Conflicting modes are rejected with InvalidParams.

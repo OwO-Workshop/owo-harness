@@ -23,7 +23,7 @@ use crate::ipc::{
 use crate::security::{
     MAX_DOC_BYTES, McpPolicyTier, contains_secret_payload, inspect_harness_toml,
     inspect_owo_toml, is_secret_path, list_non_secret_machine_env_keys, load_harness_mcp_policy,
-    read_safe_doc,
+    read_safe_doc, update_harness_toml_atomic,
 };
 use crate::state::{read_usage_summary, resolve_usage_tsv_path};
 
@@ -65,6 +65,7 @@ pub(crate) struct SyncRequest {
     pub(crate) auto_markdown: bool,
     pub(crate) accept_personal: bool,
     pub(crate) yes: bool,
+    pub(crate) repo: Option<String>,
 }
 
 impl SyncRequest {
@@ -82,6 +83,10 @@ impl SyncRequest {
             SyncMode::Sync => {}
             SyncMode::Doctor => {
                 out.push("--doctor".to_string());
+                if let Some(ref repo) = self.repo {
+                    out.push("--repo".to_string());
+                    out.push(repo.clone());
+                }
                 return out;
             }
             SyncMode::Migrate => out.push("--migrate".to_string()),
@@ -103,6 +108,10 @@ impl SyncRequest {
         if self.yes {
             out.push("--yes".to_string());
         }
+        if let Some(ref repo) = self.repo {
+            out.push("--repo".to_string());
+            out.push(repo.clone());
+        }
         out
     }
 }
@@ -113,8 +122,27 @@ pub(crate) fn is_privileged_action(
     args: &Map<String, Value>,
 ) -> Result<bool, String> {
     match action {
-        "propose_config_edit" | "request_script_action" => Ok(true),
+        "propose_config_edit"
+        | "request_script_action"
+        | "ticket"
+        | "proof"
+        | "new_ticket"
+        | "new_chat" => Ok(true),
         "sync" => Ok(!parse_sync_request(args)?.is_read_only()),
+        "artifact" => {
+            let sub = args
+                .get("subcommand")
+                .and_then(Value::as_str)
+                .unwrap_or("list");
+            Ok(sub != "list")
+        }
+        "keep_awake" => {
+            let act = args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("status");
+            Ok(act != "status")
+        }
         _ => Ok(false),
     }
 }
@@ -133,6 +161,7 @@ pub(crate) fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncReques
             "auto_markdown",
             "accept_personal",
             "yes",
+            "repo",
             "reason",
         ],
     )?;
@@ -179,6 +208,16 @@ pub(crate) fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncReques
     let auto_markdown = parse_bool("auto_markdown")?;
     let accept_personal = parse_bool("accept_personal")?;
     let yes = parse_bool("yes")?;
+    let repo = match args.get("repo") {
+        None => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "'repo' must be a string".to_string())?;
+            validate_safe_path_arg("repo", s)?;
+            Some(s.to_string())
+        }
+    };
 
     Ok(SyncRequest {
         mode: chosen_mode.unwrap_or(SyncMode::Sync),
@@ -187,6 +226,7 @@ pub(crate) fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncReques
         auto_markdown,
         accept_personal,
         yes,
+        repo,
     })
 }
 
@@ -214,6 +254,7 @@ const ALLOWED_CONFIG_KEYS: &[&str] = &[
     "monitor.skip_keep_awake_in_mux",
     "monitor.no_color",
     "monitor.usage_tsv_path",
+    "monitor.project_markers",
     "artifact.opener",
     "artifact.history_dir",
     "artifact.dedup_window_secs",
@@ -374,8 +415,10 @@ impl HarnessContext {
                             "description": "Dotted harness.toml key (e.g. 'monitor.refresh_interval_ms')."
                         },
                         "value": {
-                            "type": ["string", "integer", "number", "boolean"],
-                            "description": "Proposed non-secret scalar value for the key."
+                            "type": ["string", "integer", "number", "boolean", "array"],
+                            "items": { "type": "string", "maxLength": 64 },
+                            "maxItems": 16,
+                            "description": "Proposed non-secret scalar value (or string array for monitor.project_markers)."
                         },
                         "reason": {
                             "type": "string",
@@ -472,6 +515,12 @@ impl HarnessContext {
                             "default": false,
                             "description": "Assume yes on bump prompts (--yes)."
                         },
+                        "repo": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512,
+                            "description": "Optional harness repository path override (--repo <path>)."
+                        },
                         "reason": {
                             "type": "string",
                             "maxLength": 256,
@@ -483,11 +532,309 @@ impl HarnessContext {
                 read_only: false,
                 destructive: true,
             },
+            ServiceToolDef {
+                name: "owo_harness_keep_awake".to_string(),
+                description: "Query or toggle OwO Monitor keep-awake configuration (status is read-only; enable/disable/toggle updates harness.toml).".to_string(),
+                input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["status", "enable", "disable", "toggle"],
+                            "default": "status",
+                            "description": "Keep-awake action: status (read-only), enable, disable, or toggle."
+                        },
+                        "reason": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "Optional rationale for mutating keep-awake actions."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+                read_only: false,
+                destructive: false,
+            },
+            ServiceToolDef {
+                name: "owo_harness_ticket".to_string(),
+                description: "Run mechanical ticket-runbook operations via tools/ticket/ticket.sh (claim, step, tick, block, needs-human, ensure-labels).".to_string(),
+                input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
+                    "type": "object",
+                    "properties": {
+                        "subcommand": {
+                            "type": "string",
+                            "enum": ["claim", "step", "tick", "block", "needs-human", "ensure-labels"],
+                            "description": "ticket.sh subcommand to execute."
+                        },
+                        "issue": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "GitHub issue number (required for all subcommands except ensure-labels)."
+                        },
+                        "step": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 13,
+                            "description": "Runbook step number 1..13 (required for step and tick)."
+                        },
+                        "blocker": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Blocking issue number (required for block)."
+                        },
+                        "message": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512,
+                            "description": "Plain-English human ask (required for needs-human)."
+                        },
+                        "na": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "description": "Optional single-line N/A reason for tick (--na)."
+                        },
+                        "log": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512,
+                            "description": "Optional log entry for tick (--log)."
+                        },
+                        "next": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 13,
+                            "description": "Optional next runbook step 1..13 for tick (--next)."
+                        },
+                        "repo": {
+                            "type": "string",
+                            "minLength": 3,
+                            "maxLength": 128,
+                            "description": "Optional GitHub repository slug owner/repo (--repo)."
+                        },
+                        "reason": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "Optional rationale for Micro-Approval Card when prompt-user is active."
+                        }
+                    },
+                    "required": ["subcommand"],
+                    "additionalProperties": false
+                }),
+                read_only: false,
+                destructive: true,
+            },
+            ServiceToolDef {
+                name: "owo_harness_proof".to_string(),
+                description: "Generate a strict-CSP HTML Proof Artifact via tools/proof/proof.py (--title, --run, --expect-fail, --attach).".to_string(),
+                input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
+                    "type": "object",
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "description": "Proof artifact title (--title)."
+                        },
+                        "summary": {
+                            "type": "string",
+                            "maxLength": 2048,
+                            "description": "Optional summary text (--summary)."
+                        },
+                        "run": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 3, "maxLength": 512 },
+                            "maxItems": 16,
+                            "default": [],
+                            "description": "Commands expected to exit 0 as LABEL=CMD (--run)."
+                        },
+                        "expect_fail": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 3, "maxLength": 512 },
+                            "maxItems": 16,
+                            "default": [],
+                            "description": "Commands expected to exit non-zero as LABEL=CMD (--expect-fail)."
+                        },
+                        "attach": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 3, "maxLength": 512 },
+                            "maxItems": 16,
+                            "default": [],
+                            "description": "Files to embed as LABEL=PATH (--attach)."
+                        },
+                        "out": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512,
+                            "description": "Optional output HTML path (--out)."
+                        },
+                        "no_open": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Write HTML only without invoking artifact.sh (--no-open)."
+                        },
+                        "reason": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "Optional rationale for Micro-Approval Card when prompt-user is active."
+                        }
+                    },
+                    "required": ["title"],
+                    "additionalProperties": false
+                }),
+                read_only: false,
+                destructive: true,
+            },
+            ServiceToolDef {
+                name: "owo_harness_artifact".to_string(),
+                description: "Manage local and remote artifacts via tools/artifact/artifact.sh (list, open, latest, number, pull).".to_string(),
+                input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
+                    "type": "object",
+                    "properties": {
+                        "subcommand": {
+                            "type": "string",
+                            "enum": ["list", "open", "latest", "number", "pull"],
+                            "default": "list",
+                            "description": "artifact.sh action: list (read-only), open, latest, number, or pull."
+                        },
+                        "title": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "description": "Artifact title (required for open)."
+                        },
+                        "target": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512,
+                            "description": "Artifact URL or HTML file path (required for open)."
+                        },
+                        "number": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "1-based artifact index from list (required for number)."
+                        },
+                        "host": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "description": "SSH host name to pull latest artifact from (required for pull)."
+                        },
+                        "reason": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "Optional rationale for Micro-Approval Card when prompt-user is active."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+                read_only: false,
+                destructive: true,
+            },
+            ServiceToolDef {
+                name: "owo_harness_new_ticket".to_string(),
+                description: "Create or open a ticket workspace headlessly via tools/macros/new-ticket.sh.".to_string(),
+                input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
+                    "type": "object",
+                    "properties": {
+                        "request": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 512,
+                            "description": "Ticket description or existing ticket folder name."
+                        },
+                        "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64,
+                            "description": "Optional explicit ticket folder name."
+                        },
+                        "repos": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+                            "maxItems": 16,
+                            "default": [],
+                            "description": "Optional list of reference repo names to clone into context/."
+                        },
+                        "no_launch": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "Create workspace and return its path without exec-ing the interactive agent."
+                        },
+                        "reason": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "Optional rationale for Micro-Approval Card when prompt-user is active."
+                        }
+                    },
+                    "required": ["request"],
+                    "additionalProperties": false
+                }),
+                read_only: false,
+                destructive: true,
+            },
+            ServiceToolDef {
+                name: "owo_harness_new_chat".to_string(),
+                description: "Create a chat workspace headlessly via tools/macros/new-chat.sh.".to_string(),
+                input_schema: json!({
+                    "$schema": DRAFT_2020_12_SCHEMA,
+                    "type": "object",
+                    "properties": {
+                        "description": {
+                            "type": "string",
+                            "maxLength": 512,
+                            "default": "",
+                            "description": "Optional chat topic description."
+                        },
+                        "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64,
+                            "description": "Optional explicit chat folder name."
+                        },
+                        "no_launch": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "Create workspace and return its path without exec-ing the interactive agent."
+                        },
+                        "reason": {
+                            "type": "string",
+                            "maxLength": 256,
+                            "description": "Optional rationale for Micro-Approval Card when prompt-user is active."
+                        }
+                    },
+                    "additionalProperties": false
+                }),
+                read_only: false,
+                destructive: true,
+            },
         ]
     }
 
-    /// Dispatches a tool call by either full wire name (`owo_harness_<action>`) or short `<action>`.
+    /// Dispatches a tool call by either full wire name (`owo_harness_<action>`) or short `<action>`,
+    /// deriving execution authorization from the local `mcp-policy.toml`.
     pub fn execute_tool(&self, name: &str, arguments: &Value) -> Result<ToolCallResult, String> {
+        let action = name.strip_prefix("owo_harness_").unwrap_or(name);
+        let args_obj = expect_object_args(arguments)?;
+        let is_privileged = is_privileged_action(action, args_obj)?;
+        let policy = load_harness_mcp_policy(&self.config_dir);
+        let authorized = policy.effective_tier(action, is_privileged) == McpPolicyTier::Allow;
+        self.execute_tool_with_auth(name, arguments, authorized)
+    }
+
+    /// Dispatches a tool call with explicit execution authorization (`true` when permitted by
+    /// `McpPolicyTier::Allow` or a verified Pillar 5 `approval_token`; `false` stages a card).
+    pub fn execute_tool_with_auth(
+        &self,
+        name: &str,
+        arguments: &Value,
+        authorized: bool,
+    ) -> Result<ToolCallResult, String> {
         let action = name.strip_prefix("owo_harness_").unwrap_or(name);
         let args_obj = expect_object_args(arguments)?;
 
@@ -538,13 +885,66 @@ impl HarnessContext {
             }
             "propose_config_edit" => {
                 reject_extra_keys(args_obj, &["key", "value", "reason"])?;
-                self.tool_propose_config_edit(args_obj)
+                self.tool_propose_config_edit(args_obj, authorized)
             }
             "request_script_action" => {
                 reject_extra_keys(args_obj, &["action", "args", "reason"])?;
-                self.tool_request_script_action(args_obj)
+                self.tool_request_script_action(args_obj, authorized)
             }
-            "sync" => self.tool_sync(args_obj),
+            "sync" => self.tool_sync(args_obj, authorized),
+            "keep_awake" => {
+                reject_extra_keys(args_obj, &["action", "reason"])?;
+                self.tool_keep_awake(args_obj, authorized)
+            }
+            "ticket" => {
+                reject_extra_keys(
+                    args_obj,
+                    &[
+                        "subcommand",
+                        "issue",
+                        "step",
+                        "blocker",
+                        "message",
+                        "na",
+                        "log",
+                        "next",
+                        "repo",
+                        "reason",
+                    ],
+                )?;
+                self.tool_ticket(args_obj, authorized)
+            }
+            "proof" => {
+                reject_extra_keys(
+                    args_obj,
+                    &[
+                        "title",
+                        "summary",
+                        "run",
+                        "expect_fail",
+                        "attach",
+                        "out",
+                        "no_open",
+                        "reason",
+                    ],
+                )?;
+                self.tool_proof(args_obj, authorized)
+            }
+            "artifact" => {
+                reject_extra_keys(
+                    args_obj,
+                    &["subcommand", "title", "target", "number", "host", "reason"],
+                )?;
+                self.tool_artifact(args_obj, authorized)
+            }
+            "new_ticket" => {
+                reject_extra_keys(args_obj, &["request", "name", "repos", "no_launch", "reason"])?;
+                self.tool_new_ticket(args_obj, authorized)
+            }
+            "new_chat" => {
+                reject_extra_keys(args_obj, &["description", "name", "no_launch", "reason"])?;
+                self.tool_new_chat(args_obj, authorized)
+            }
             other => Err(format!("unknown owo_harness tool '{other}'")),
         }
     }
@@ -753,7 +1153,11 @@ impl HarnessContext {
         json_ok(&self.collect_monitor_snapshot())
     }
 
-    fn tool_propose_config_edit(&self, args: &Map<String, Value>) -> Result<ToolCallResult, String> {
+    fn tool_propose_config_edit(
+        &self,
+        args: &Map<String, Value>,
+        authorized: bool,
+    ) -> Result<ToolCallResult, String> {
         let key = args
             .get("key")
             .and_then(Value::as_str)
@@ -761,9 +1165,6 @@ impl HarnessContext {
         let value = args
             .get("value")
             .ok_or_else(|| "missing required argument 'value'".to_string())?;
-        if !matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_)) {
-            return Err("'value' must be a non-null JSON scalar (boolean, number, or string)".to_string());
-        }
         let reason = validate_optional_reason(
             args,
             "Agent proposed harness.toml configuration update",
@@ -775,14 +1176,18 @@ impl HarnessContext {
             ));
         }
 
-        if key == "workspace.auto_execute_in_zone_b" && !value.is_boolean() {
-            return Err("'workspace.auto_execute_in_zone_b' must be a boolean".to_string());
-        }
+        validate_config_edit_value(key, value)?;
 
-        if let Some(s) = value.as_str()
-            && is_secret_path(Path::new(s))
-        {
-            return Err("refusing secret-like path in harness.toml proposal (RULE-036)".to_string());
+        if authorized {
+            let target_file = update_harness_toml_atomic(&self.config_dir, key, value)?;
+            return json_ok(&json!({
+                "status": "applied",
+                "applied": true,
+                "target_file": target_file,
+                "key": key,
+                "value": value,
+                "reason": reason,
+            }));
         }
 
         let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
@@ -805,6 +1210,7 @@ impl HarnessContext {
     fn tool_request_script_action(
         &self,
         args: &Map<String, Value>,
+        authorized: bool,
     ) -> Result<ToolCallResult, String> {
         let action = args
             .get("action")
@@ -843,6 +1249,23 @@ impl HarnessContext {
             "Agent requested Zone A harness script execution",
         )?;
 
+        if authorized {
+            let (program, argv) = self.resolve_script_action_command(action, &validated_args)?;
+            let run = self.run_bounded_command(&program, &argv)?;
+            return json_ok(&json!({
+                "status": "executed",
+                "executed": true,
+                "action": action,
+                "args": validated_args,
+                "program": program,
+                "ok": run.ok,
+                "exit_code": run.exit_code,
+                "stdout": run.stdout,
+                "stderr": run.stderr,
+                "reason": reason,
+            }));
+        }
+
         let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
         let approval_id = next_approval_id("harness-act");
         let card = json!({
@@ -859,7 +1282,11 @@ impl HarnessContext {
         stage_prompt_user_reply(&approval_id, auto_exec, card)
     }
 
-    fn tool_sync(&self, args: &Map<String, Value>) -> Result<ToolCallResult, String> {
+    fn tool_sync(
+        &self,
+        args: &Map<String, Value>,
+        authorized: bool,
+    ) -> Result<ToolCallResult, String> {
         let req = parse_sync_request(args)?;
         let reason = validate_optional_reason(
             args,
@@ -867,31 +1294,22 @@ impl HarnessContext {
         )?;
         let sync_bin = self.resolve_sync_bin();
 
-        if req.is_read_only() {
+        if req.is_read_only() || authorized {
             let Some(bin) = sync_bin else {
                 return Err("libexec/owo-sync not found".to_string());
             };
-            let output = Command::new(&bin)
-                .args(req.cli_args())
-                .env("OWO_HOME", &self.owo_home)
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|e| format!("failed to execute '{}': {e}", bin.display()))?;
-            let stdout = String::from_utf8_lossy(
-                &output.stdout[..output.stdout.len().min(MAX_DOC_BYTES)],
-            )
-            .into_owned();
-            let stderr = String::from_utf8_lossy(
-                &output.stderr[..output.stderr.len().min(MAX_DOC_BYTES)],
-            )
-            .into_owned();
+            let cli_args = req.cli_args();
+            let run = self.run_bounded_command(&bin, &cli_args)?;
             return json_ok(&json!({
-                "mode": "doctor",
-                "ok": output.status.success(),
-                "exit_code": output.status.code(),
+                "status": "executed",
+                "executed": true,
+                "mode": req.mode.as_str(),
+                "args": cli_args,
+                "ok": run.ok,
+                "exit_code": run.exit_code,
                 "sync_bin": bin,
-                "stdout": stdout,
-                "stderr": stderr,
+                "stdout": run.stdout,
+                "stderr": run.stderr,
             }));
         }
 
@@ -910,6 +1328,695 @@ impl HarnessContext {
         });
 
         stage_prompt_user_reply(&approval_id, auto_exec, card)
+    }
+
+    fn tool_keep_awake(
+        &self,
+        args: &Map<String, Value>,
+        authorized: bool,
+    ) -> Result<ToolCallResult, String> {
+        let action = match args.get("action") {
+            None => "status",
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| "'action' must be a string".to_string())?,
+        };
+        if !matches!(action, "status" | "enable" | "disable" | "toggle") {
+            return Err(format!(
+                "invalid keep_awake action '{action}' (expected status, enable, disable, or toggle)"
+            ));
+        }
+        let reason = validate_optional_reason(args, "Agent updated monitor.keep_awake")?;
+        let summary = inspect_harness_toml(&self.config_dir);
+        let current_enabled = summary.keep_awake.unwrap_or(true);
+        let skip_in_mux = summary.skip_keep_awake_in_mux.unwrap_or(true);
+
+        if action == "status" {
+            let state = effective_keep_awake_label(current_enabled, skip_in_mux);
+            return json_ok(&json!({
+                "action": "status",
+                "keep_awake": state,
+                "configured_enabled": current_enabled,
+                "skip_keep_awake_in_mux": skip_in_mux,
+            }));
+        }
+
+        let next_enabled = match action {
+            "enable" => true,
+            "disable" => false,
+            "toggle" => !current_enabled,
+            _ => current_enabled,
+        };
+
+        if authorized {
+            let target_file = update_harness_toml_atomic(
+                &self.config_dir,
+                "monitor.keep_awake",
+                &Value::Bool(next_enabled),
+            )?;
+            let state = effective_keep_awake_label(next_enabled, skip_in_mux);
+            return json_ok(&json!({
+                "status": "applied",
+                "applied": true,
+                "action": action,
+                "keep_awake": state,
+                "configured_enabled": next_enabled,
+                "skip_keep_awake_in_mux": skip_in_mux,
+                "target_file": target_file,
+                "reason": reason,
+            }));
+        }
+
+        let auto_exec = summary.auto_execute_in_zone_b;
+        let approval_id = next_approval_id("harness-awake");
+        let card = json!({
+            "id": approval_id,
+            "service": SERVICE_NAME,
+            "kind": "keep_awake_toggle",
+            "action": action,
+            "proposed_enabled": next_enabled,
+            "reason": reason,
+            "auto_execute_in_zone_b": auto_exec,
+            "applied": false,
+        });
+        stage_prompt_user_reply(&approval_id, auto_exec, card)
+    }
+
+    fn tool_ticket(
+        &self,
+        args: &Map<String, Value>,
+        authorized: bool,
+    ) -> Result<ToolCallResult, String> {
+        let subcommand = args
+            .get("subcommand")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "missing required string argument 'subcommand'".to_string())?;
+        let reason = validate_optional_reason(args, "Agent invoked ticket.sh")?;
+
+        let mut cli_args = Vec::new();
+        cli_args.push(subcommand.to_string());
+
+        let parse_pos_u64 = |key: &str| -> Result<Option<u64>, String> {
+            match args.get(key) {
+                None => Ok(None),
+                Some(v) => {
+                    let n = v
+                        .as_u64()
+                        .ok_or_else(|| format!("'{key}' must be a positive integer"))?;
+                    if n == 0 {
+                        return Err(format!("'{key}' must be >= 1"));
+                    }
+                    Ok(Some(n))
+                }
+            }
+        };
+        let parse_step = |key: &str| -> Result<Option<u64>, String> {
+            match parse_pos_u64(key)? {
+                None => Ok(None),
+                Some(n) if (1..=13).contains(&n) => Ok(Some(n)),
+                Some(_) => Err(format!("'{key}' must be between 1 and 13")),
+            }
+        };
+
+        match subcommand {
+            "claim" => {
+                let issue = parse_pos_u64("issue")?
+                    .ok_or_else(|| "'issue' is required for ticket claim".to_string())?;
+                cli_args.push(issue.to_string());
+            }
+            "step" => {
+                let issue = parse_pos_u64("issue")?
+                    .ok_or_else(|| "'issue' is required for ticket step".to_string())?;
+                let step = parse_step("step")?
+                    .ok_or_else(|| "'step' is required for ticket step".to_string())?;
+                cli_args.push(issue.to_string());
+                cli_args.push(step.to_string());
+            }
+            "tick" => {
+                let issue = parse_pos_u64("issue")?
+                    .ok_or_else(|| "'issue' is required for ticket tick".to_string())?;
+                let step = parse_step("step")?
+                    .ok_or_else(|| "'step' is required for ticket tick".to_string())?;
+                cli_args.push(issue.to_string());
+                cli_args.push(step.to_string());
+                if let Some(na) = args.get("na") {
+                    let s = na
+                        .as_str()
+                        .ok_or_else(|| "'na' must be a string".to_string())?;
+                    validate_safe_text_arg("na", s, 256)?;
+                    cli_args.push("--na".to_string());
+                    cli_args.push(s.to_string());
+                }
+                if let Some(log) = args.get("log") {
+                    let s = log
+                        .as_str()
+                        .ok_or_else(|| "'log' must be a string".to_string())?;
+                    validate_safe_text_arg("log", s, 512)?;
+                    cli_args.push("--log".to_string());
+                    cli_args.push(s.to_string());
+                }
+                if let Some(next) = parse_step("next")? {
+                    cli_args.push("--next".to_string());
+                    cli_args.push(next.to_string());
+                }
+            }
+            "block" => {
+                let issue = parse_pos_u64("issue")?
+                    .ok_or_else(|| "'issue' is required for ticket block".to_string())?;
+                let blocker = parse_pos_u64("blocker")?
+                    .ok_or_else(|| "'blocker' is required for ticket block".to_string())?;
+                cli_args.push(issue.to_string());
+                cli_args.push(blocker.to_string());
+            }
+            "needs-human" => {
+                let issue = parse_pos_u64("issue")?
+                    .ok_or_else(|| "'issue' is required for ticket needs-human".to_string())?;
+                let msg = args
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "'message' is required for ticket needs-human".to_string())?;
+                validate_safe_text_arg("message", msg, 512)?;
+                cli_args.push(issue.to_string());
+                cli_args.push(msg.to_string());
+            }
+            "ensure-labels" => {}
+            other => {
+                return Err(format!("unknown ticket subcommand '{other}'"));
+            }
+        }
+
+        if let Some(repo) = args.get("repo") {
+            let s = repo
+                .as_str()
+                .ok_or_else(|| "'repo' must be a string".to_string())?;
+            validate_repo_slug(s)?;
+            cli_args.push("--repo".to_string());
+            cli_args.push(s.to_string());
+        }
+
+        if authorized {
+            let script = self
+                .resolve_harness_tool("tools/ticket/ticket.sh")
+                .ok_or_else(|| "tools/ticket/ticket.sh not found".to_string())?;
+            let mut argv = vec![script.to_string_lossy().into_owned()];
+            argv.extend(cli_args.iter().cloned());
+            let run = self.run_bounded_command(Path::new("bash"), &argv)?;
+            return json_ok(&json!({
+                "status": "executed",
+                "executed": true,
+                "subcommand": subcommand,
+                "args": cli_args,
+                "ok": run.ok,
+                "exit_code": run.exit_code,
+                "stdout": run.stdout,
+                "stderr": run.stderr,
+            }));
+        }
+
+        let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
+        let approval_id = next_approval_id("harness-ticket");
+        let card = json!({
+            "id": approval_id,
+            "service": SERVICE_NAME,
+            "kind": "zone_a_ticket_action",
+            "subcommand": subcommand,
+            "args": cli_args,
+            "reason": reason,
+            "auto_execute_in_zone_b": auto_exec,
+            "executed": false,
+        });
+        stage_prompt_user_reply(&approval_id, auto_exec, card)
+    }
+
+    fn tool_proof(
+        &self,
+        args: &Map<String, Value>,
+        authorized: bool,
+    ) -> Result<ToolCallResult, String> {
+        let title = args
+            .get("title")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "missing required string argument 'title'".to_string())?;
+        validate_safe_text_arg("title", title, 256)?;
+        let reason = validate_optional_reason(args, "Agent generated HTML proof artifact")?;
+
+        let mut cli_args = vec!["--title".to_string(), title.to_string()];
+
+        if let Some(summary) = args.get("summary") {
+            let s = summary
+                .as_str()
+                .ok_or_else(|| "'summary' must be a string".to_string())?;
+            if s.len() > 2048 || s.contains('\0') {
+                return Err("'summary' exceeds 2048-byte limit or contains NUL".to_string());
+            }
+            if s.contains("..") || is_secret_path(Path::new(s)) {
+                return Err("RULE-036: refused traversal or secret path in 'summary'".to_string());
+            }
+            let summary_path = Path::new(s);
+            if let Ok(meta) = fs::symlink_metadata(summary_path) {
+                if meta.file_type().is_symlink() {
+                    return Err("RULE-036: refused symlink path in 'summary'".to_string());
+                }
+                if let Ok(canon) = fs::canonicalize(summary_path)
+                    && is_secret_path(&canon)
+                {
+                    return Err("RULE-036: refused secret path in 'summary'".to_string());
+                }
+            }
+            cli_args.push("--summary".to_string());
+            cli_args.push(s.to_string());
+        }
+
+        for (field, flag, is_attach) in [
+            ("run", "--run", false),
+            ("expect_fail", "--expect-fail", false),
+            ("attach", "--attach", true),
+        ] {
+            if let Some(raw_arr) = args.get(field) {
+                let arr = raw_arr
+                    .as_array()
+                    .ok_or_else(|| format!("'{field}' must be an array of strings"))?;
+                if arr.len() > 16 {
+                    return Err(format!("'{field}' exceeds maximum of 16 items"));
+                }
+                for item in arr {
+                    let s = item
+                        .as_str()
+                        .ok_or_else(|| format!("every entry in '{field}' must be a string"))?;
+                    validate_label_pair(field, s, is_attach)?;
+                    cli_args.push(flag.to_string());
+                    cli_args.push(s.to_string());
+                }
+            }
+        }
+
+        if let Some(out) = args.get("out") {
+            let s = out
+                .as_str()
+                .ok_or_else(|| "'out' must be a string".to_string())?;
+            validate_safe_path_arg("out", s)?;
+            cli_args.push("--out".to_string());
+            cli_args.push(s.to_string());
+        }
+
+        let no_open = match args.get("no_open") {
+            None => false,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| "'no_open' must be a boolean".to_string())?,
+        };
+        if no_open {
+            cli_args.push("--no-open".to_string());
+        }
+
+        if authorized {
+            let script = self
+                .resolve_harness_tool("tools/proof/proof.py")
+                .ok_or_else(|| "tools/proof/proof.py not found".to_string())?;
+            let mut argv = vec![script.to_string_lossy().into_owned()];
+            argv.extend(cli_args.iter().cloned());
+            let run = self.run_bounded_command(Path::new("python3"), &argv)?;
+            return json_ok(&json!({
+                "status": "executed",
+                "executed": true,
+                "args": cli_args,
+                "ok": run.ok,
+                "exit_code": run.exit_code,
+                "stdout": run.stdout,
+                "stderr": run.stderr,
+            }));
+        }
+
+        let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
+        let approval_id = next_approval_id("harness-proof");
+        let card = json!({
+            "id": approval_id,
+            "service": SERVICE_NAME,
+            "kind": "zone_a_proof_action",
+            "args": cli_args,
+            "reason": reason,
+            "auto_execute_in_zone_b": auto_exec,
+            "executed": false,
+        });
+        stage_prompt_user_reply(&approval_id, auto_exec, card)
+    }
+
+    fn tool_artifact(
+        &self,
+        args: &Map<String, Value>,
+        authorized: bool,
+    ) -> Result<ToolCallResult, String> {
+        let subcommand = match args.get("subcommand") {
+            None => "list",
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| "'subcommand' must be a string".to_string())?,
+        };
+        let reason = validate_optional_reason(args, "Agent invoked artifact.sh")?;
+
+        let mut cli_args = Vec::new();
+        match subcommand {
+            "list" => cli_args.push("list".to_string()),
+            "latest" => cli_args.push("latest".to_string()),
+            "open" => {
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "'title' is required for artifact open".to_string())?;
+                let target = args
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "'target' is required for artifact open".to_string())?;
+                validate_safe_text_arg("title", title, 256)?;
+                validate_safe_path_arg("target", target)?;
+                cli_args.push("open".to_string());
+                cli_args.push(title.to_string());
+                cli_args.push(target.to_string());
+            }
+            "number" => {
+                let n = args
+                    .get("number")
+                    .and_then(Value::as_u64)
+                    .filter(|&v| v >= 1)
+                    .ok_or_else(|| "'number' (>= 1) is required for artifact number".to_string())?;
+                cli_args.push(n.to_string());
+            }
+            "pull" => {
+                let host = args
+                    .get("host")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "'host' is required for artifact pull".to_string())?;
+                validate_hostname(host)?;
+                cli_args.push("pull".to_string());
+                cli_args.push(host.to_string());
+            }
+            other => {
+                return Err(format!("unknown artifact subcommand '{other}'"));
+            }
+        }
+
+        let is_read_only = subcommand == "list";
+        if is_read_only || authorized {
+            let script = self
+                .resolve_harness_tool("tools/artifact/artifact.sh")
+                .ok_or_else(|| "tools/artifact/artifact.sh not found".to_string())?;
+            let mut argv = vec![script.to_string_lossy().into_owned()];
+            argv.extend(cli_args.iter().cloned());
+            let run = self.run_bounded_command(Path::new("bash"), &argv)?;
+            return json_ok(&json!({
+                "status": "executed",
+                "executed": true,
+                "subcommand": subcommand,
+                "args": cli_args,
+                "ok": run.ok,
+                "exit_code": run.exit_code,
+                "stdout": run.stdout,
+                "stderr": run.stderr,
+            }));
+        }
+
+        let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
+        let approval_id = next_approval_id("harness-artifact");
+        let card = json!({
+            "id": approval_id,
+            "service": SERVICE_NAME,
+            "kind": "zone_a_artifact_action",
+            "subcommand": subcommand,
+            "args": cli_args,
+            "reason": reason,
+            "auto_execute_in_zone_b": auto_exec,
+            "executed": false,
+        });
+        stage_prompt_user_reply(&approval_id, auto_exec, card)
+    }
+
+    fn tool_new_ticket(
+        &self,
+        args: &Map<String, Value>,
+        authorized: bool,
+    ) -> Result<ToolCallResult, String> {
+        let request = args
+            .get("request")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "missing required string argument 'request'".to_string())?;
+        validate_safe_text_arg("request", request, 512)?;
+        let reason = validate_optional_reason(args, "Agent created ticket workspace")?;
+
+        let mut cli_args = vec![
+            "--yes".to_string(),
+            "--request".to_string(),
+            request.to_string(),
+        ];
+        if let Some(name) = args.get("name") {
+            let s = name
+                .as_str()
+                .ok_or_else(|| "'name' must be a string".to_string())?;
+            validate_safe_text_arg("name", s, 64)?;
+            cli_args.push("--name".to_string());
+            cli_args.push(s.to_string());
+        }
+        if let Some(repos) = args.get("repos") {
+            let arr = repos
+                .as_array()
+                .ok_or_else(|| "'repos' must be an array of strings".to_string())?;
+            if arr.len() > 16 {
+                return Err("'repos' exceeds maximum of 16 items".to_string());
+            }
+            let mut joined = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| "every entry in 'repos' must be a string".to_string())?;
+                validate_safe_text_arg("repos", s, 64)?;
+                if s.contains('/') || s.contains("..") {
+                    return Err("repo name must not contain path separators or '..'".to_string());
+                }
+                joined.push(s);
+            }
+            if !joined.is_empty() {
+                cli_args.push("--repos".to_string());
+                cli_args.push(joined.join(","));
+            }
+        }
+        let no_launch = match args.get("no_launch") {
+            None => true,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| "'no_launch' must be a boolean".to_string())?,
+        };
+        if no_launch {
+            cli_args.push("--no-launch".to_string());
+        }
+
+        if authorized {
+            let script = self
+                .resolve_harness_tool("tools/macros/new-ticket.sh")
+                .ok_or_else(|| "tools/macros/new-ticket.sh not found".to_string())?;
+            let mut argv = vec![script.to_string_lossy().into_owned()];
+            argv.extend(cli_args.iter().cloned());
+            let run = self.run_bounded_command(Path::new("bash"), &argv)?;
+            return json_ok(&json!({
+                "status": "executed",
+                "executed": true,
+                "args": cli_args,
+                "ok": run.ok,
+                "exit_code": run.exit_code,
+                "stdout": run.stdout,
+                "stderr": run.stderr,
+            }));
+        }
+
+        let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
+        let approval_id = next_approval_id("harness-new-ticket");
+        let card = json!({
+            "id": approval_id,
+            "service": SERVICE_NAME,
+            "kind": "zone_a_new_ticket",
+            "args": cli_args,
+            "reason": reason,
+            "auto_execute_in_zone_b": auto_exec,
+            "executed": false,
+        });
+        stage_prompt_user_reply(&approval_id, auto_exec, card)
+    }
+
+    fn tool_new_chat(
+        &self,
+        args: &Map<String, Value>,
+        authorized: bool,
+    ) -> Result<ToolCallResult, String> {
+        let description = match args.get("description") {
+            None => "",
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| "'description' must be a string".to_string())?,
+        };
+        if !description.is_empty() {
+            validate_safe_text_arg("description", description, 512)?;
+        }
+        let reason = validate_optional_reason(args, "Agent created chat workspace")?;
+
+        let mut cli_args = vec!["--yes".to_string()];
+        if !description.is_empty() {
+            cli_args.push("--description".to_string());
+            cli_args.push(description.to_string());
+        }
+        if let Some(name) = args.get("name") {
+            let s = name
+                .as_str()
+                .ok_or_else(|| "'name' must be a string".to_string())?;
+            validate_safe_text_arg("name", s, 64)?;
+            cli_args.push("--name".to_string());
+            cli_args.push(s.to_string());
+        }
+        let no_launch = match args.get("no_launch") {
+            None => true,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| "'no_launch' must be a boolean".to_string())?,
+        };
+        if no_launch {
+            cli_args.push("--no-launch".to_string());
+        }
+
+        if authorized {
+            let script = self
+                .resolve_harness_tool("tools/macros/new-chat.sh")
+                .ok_or_else(|| "tools/macros/new-chat.sh not found".to_string())?;
+            let mut argv = vec![script.to_string_lossy().into_owned()];
+            argv.extend(cli_args.iter().cloned());
+            let run = self.run_bounded_command(Path::new("bash"), &argv)?;
+            return json_ok(&json!({
+                "status": "executed",
+                "executed": true,
+                "args": cli_args,
+                "ok": run.ok,
+                "exit_code": run.exit_code,
+                "stdout": run.stdout,
+                "stderr": run.stderr,
+            }));
+        }
+
+        let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
+        let approval_id = next_approval_id("harness-new-chat");
+        let card = json!({
+            "id": approval_id,
+            "service": SERVICE_NAME,
+            "kind": "zone_a_new_chat",
+            "args": cli_args,
+            "reason": reason,
+            "auto_execute_in_zone_b": auto_exec,
+            "executed": false,
+        });
+        stage_prompt_user_reply(&approval_id, auto_exec, card)
+    }
+
+    fn resolve_script_action_command(
+        &self,
+        action: &str,
+        validated_args: &[String],
+    ) -> Result<(PathBuf, Vec<String>), String> {
+        match action {
+            "sync" => {
+                let bin = self
+                    .resolve_sync_bin()
+                    .ok_or_else(|| "libexec/owo-sync not found".to_string())?;
+                Ok((bin, validated_args.to_vec()))
+            }
+            "artifact_open" => {
+                let script = self
+                    .resolve_harness_tool("tools/artifact/artifact.sh")
+                    .ok_or_else(|| "tools/artifact/artifact.sh not found".to_string())?;
+                let mut argv = vec![script.to_string_lossy().into_owned(), "open".to_string()];
+                argv.extend(validated_args.iter().cloned());
+                Ok((PathBuf::from("bash"), argv))
+            }
+            "ticket_close" => {
+                let script = self
+                    .resolve_harness_tool("tools/ticket-close/ticket-close.sh")
+                    .ok_or_else(|| "tools/ticket-close/ticket-close.sh not found".to_string())?;
+                let mut argv = vec![script.to_string_lossy().into_owned()];
+                argv.extend(validated_args.iter().cloned());
+                Ok((PathBuf::from("bash"), argv))
+            }
+            "new_ticket" => {
+                let script = self
+                    .resolve_harness_tool("tools/macros/new-ticket.sh")
+                    .ok_or_else(|| "tools/macros/new-ticket.sh not found".to_string())?;
+                let mut argv = vec![script.to_string_lossy().into_owned()];
+                if !validated_args
+                    .iter()
+                    .any(|a| a == "--yes" || a == "-y" || a == "--non-interactive")
+                {
+                    argv.push("--yes".to_string());
+                }
+                if !validated_args.iter().any(|a| a == "--no-launch") {
+                    argv.push("--no-launch".to_string());
+                }
+                argv.extend(validated_args.iter().cloned());
+                Ok((PathBuf::from("bash"), argv))
+            }
+            "new_chat" => {
+                let script = self
+                    .resolve_harness_tool("tools/macros/new-chat.sh")
+                    .ok_or_else(|| "tools/macros/new-chat.sh not found".to_string())?;
+                let mut argv = vec![script.to_string_lossy().into_owned()];
+                if !validated_args
+                    .iter()
+                    .any(|a| a == "--yes" || a == "-y" || a == "--non-interactive")
+                {
+                    argv.push("--yes".to_string());
+                }
+                if !validated_args.iter().any(|a| a == "--no-launch") {
+                    argv.push("--no-launch".to_string());
+                }
+                argv.extend(validated_args.iter().cloned());
+                Ok((PathBuf::from("bash"), argv))
+            }
+            other => Err(format!(
+                "action '{other}' is not in the allowlisted Zone A harness actions"
+            )),
+        }
+    }
+
+    fn resolve_harness_tool(&self, rel: &str) -> Option<PathBuf> {
+        let under_home = self.owo_home.join("harness").join(rel);
+        if under_home.is_file() {
+            return Some(under_home);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            for ancestor in exe.ancestors().skip(1).take(6) {
+                let candidate = ancestor.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    fn run_bounded_command(&self, program: &Path, argv: &[String]) -> Result<BoundedRun, String> {
+        let output = Command::new(program)
+            .args(argv)
+            .env("OWO_HOME", &self.owo_home)
+            .env("OWO_CONFIG_DIR", &self.config_dir)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("failed to execute '{}': {e}", program.display()))?;
+        let stdout = String::from_utf8_lossy(
+            &output.stdout[..output.stdout.len().min(MAX_DOC_BYTES)],
+        )
+        .into_owned();
+        let stderr = String::from_utf8_lossy(
+            &output.stderr[..output.stderr.len().min(MAX_DOC_BYTES)],
+        )
+        .into_owned();
+        Ok(BoundedRun {
+            ok: output.status.success(),
+            exit_code: output.status.code(),
+            stdout,
+            stderr,
+        })
     }
 
     fn resolve_monitor_bin(&self) -> Option<PathBuf> {
@@ -1012,8 +2119,274 @@ impl ServiceHandler for HarnessContext {
             }
             McpPolicyTier::ReadOnly | McpPolicyTier::PromptUser | McpPolicyTier::Allow => {}
         }
-        self.execute_tool(&params.name, &params.arguments)
+        self.execute_tool_with_auth(
+            &params.name,
+            &params.arguments,
+            effective == McpPolicyTier::Allow || !is_privileged,
+        )
     }
+}
+
+struct BoundedRun {
+    ok: bool,
+    exit_code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+fn effective_keep_awake_label(enabled: bool, skip_in_mux: bool) -> &'static str {
+    if !enabled {
+        return "Inactive";
+    }
+    let is_ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+    let in_mux = std::env::var("TERM_PROGRAM").ok().as_deref() == Some("OwOMux");
+    if skip_in_mux && !is_ssh && in_mux {
+        return "Mux";
+    }
+    if cfg!(target_os = "macos") {
+        "Native"
+    } else {
+        "Inactive"
+    }
+}
+
+fn validate_config_edit_value(key: &str, value: &Value) -> Result<(), String> {
+    if key == "monitor.project_markers" {
+        let arr = value
+            .as_array()
+            .ok_or_else(|| "'monitor.project_markers' must be an array of strings".to_string())?;
+        if arr.is_empty() || arr.len() > 16 {
+            return Err("'monitor.project_markers' must contain between 1 and 16 items".to_string());
+        }
+        for item in arr {
+            let s = item.as_str().ok_or_else(|| {
+                "every entry in 'monitor.project_markers' must be a string".to_string()
+            })?;
+            if s.is_empty() || s.len() > 64 {
+                return Err(
+                    "each 'monitor.project_markers' entry must be 1..=64 bytes".to_string()
+                );
+            }
+            if s.contains('/')
+                || s.contains('\\')
+                || s.contains("..")
+                || s.chars().any(|c| FORBIDDEN_ARG_CHARS.contains(&c))
+            {
+                return Err("invalid marker in 'monitor.project_markers'".to_string());
+            }
+            if s != ".git" && is_secret_path(Path::new(s)) {
+                return Err(
+                    "refusing secret-like marker in 'monitor.project_markers' (RULE-036)"
+                        .to_string(),
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    if !matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_)) {
+        return Err(
+            "'value' must be a non-null JSON scalar (boolean, number, or string)".to_string(),
+        );
+    }
+
+    match key {
+        "workspace.pull_only_harness"
+        | "workspace.auto_execute_in_zone_b"
+        | "monitor.keep_awake"
+        | "monitor.skip_keep_awake_in_mux"
+        | "monitor.no_color"
+        | "artifact.strict_csp" => {
+            if !value.is_boolean() {
+                return Err(format!("'{key}' must be a boolean"));
+            }
+        }
+        "monitor.refresh_interval_ms" => {
+            let n = value
+                .as_u64()
+                .ok_or_else(|| format!("'{key}' must be an integer"))?;
+            if !(250..=10_000).contains(&n) {
+                return Err(format!("'{key}' must be between 250 and 10000"));
+            }
+        }
+        "monitor.disk_scan_interval_mins" => {
+            let n = value
+                .as_u64()
+                .ok_or_else(|| format!("'{key}' must be an integer"))?;
+            if !(5..=240).contains(&n) {
+                return Err(format!("'{key}' must be between 5 and 240"));
+            }
+        }
+        "monitor.session_scan_interval_secs" => {
+            let n = value
+                .as_u64()
+                .ok_or_else(|| format!("'{key}' must be an integer"))?;
+            if !(5..=300).contains(&n) {
+                return Err(format!("'{key}' must be between 5 and 300"));
+            }
+        }
+        "artifact.dedup_window_secs" => {
+            let n = value
+                .as_u64()
+                .ok_or_else(|| format!("'{key}' must be an integer"))?;
+            if n > 86_400 {
+                return Err(format!("'{key}' must be <= 86400"));
+            }
+        }
+        _ => {
+            let s = value
+                .as_str()
+                .ok_or_else(|| format!("'{key}' must be a string"))?;
+            if s.len() > 512 || s.chars().any(|c| matches!(c, '\0' | '\n' | '\r')) {
+                return Err(format!("'{key}' exceeds length cap or contains control characters"));
+            }
+            if key == "workspace.default_merge_level"
+                && !matches!(s, "restrictive" | "branch-dominion" | "free-rein")
+            {
+                return Err(
+                    "'workspace.default_merge_level' must be restrictive, branch-dominion, or free-rein"
+                        .to_string(),
+                );
+            }
+            if is_secret_path(Path::new(s)) {
+                return Err(
+                    "refusing secret-like path in harness.toml proposal (RULE-036)".to_string(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_safe_text_arg(field: &str, value: &str, max_len: usize) -> Result<(), String> {
+    if value.is_empty() || value.len() > max_len {
+        return Err(format!("'{field}' must be 1..={max_len} bytes"));
+    }
+    if value.chars().any(|c| FORBIDDEN_ARG_CHARS.contains(&c)) {
+        return Err(format!(
+            "'{field}' contains forbidden shell control characters"
+        ));
+    }
+    if is_secret_path(Path::new(value)) {
+        return Err(format!(
+            "'{field}' rejected by RULE-036 secret-path guard"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_safe_path_arg(field: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() || value.len() > 512 {
+        return Err(format!("'{field}' must be 1..=512 bytes"));
+    }
+    if value.chars().any(|c| FORBIDDEN_ARG_CHARS.contains(&c)) {
+        return Err(format!(
+            "'{field}' contains forbidden shell control characters"
+        ));
+    }
+    if value.contains("..") {
+        return Err(format!("'{field}' rejected by path traversal guard"));
+    }
+    let path = Path::new(value);
+    if is_secret_path(path) {
+        return Err(format!(
+            "'{field}' rejected by RULE-036 secret-path guard"
+        ));
+    }
+    if !value.starts_with("http://") && !value.starts_with("https://") {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "'{field}' rejected: symlink paths are forbidden under RULE-036"
+                ));
+            }
+            if let Ok(canon) = fs::canonicalize(path)
+                && is_secret_path(&canon)
+            {
+                return Err(format!(
+                    "'{field}' rejected by RULE-036 secret-path guard"
+                ));
+            }
+        } else if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Ok(pmeta) = fs::symlink_metadata(parent)
+        {
+            if pmeta.file_type().is_symlink() {
+                return Err(format!(
+                    "'{field}' rejected: symlink parent directory is forbidden under RULE-036"
+                ));
+            }
+            if let Ok(canon) = fs::canonicalize(parent)
+                && is_secret_path(&canon)
+            {
+                return Err(format!(
+                    "'{field}' rejected by RULE-036 secret-path guard"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_repo_slug(slug: &str) -> Result<(), String> {
+    if slug.len() < 3 || slug.len() > 128 || slug.contains("..") {
+        return Err("invalid 'repo' slug (expected owner/repo)".to_string());
+    }
+    let Some((owner, repo)) = slug.split_once('/') else {
+        return Err("invalid 'repo' slug (expected owner/repo)".to_string());
+    };
+    let valid_part = |p: &str| {
+        !p.is_empty()
+            && !p.contains('/')
+            && p.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    if !valid_part(owner) || !valid_part(repo) {
+        return Err("invalid 'repo' slug (expected owner/repo)".to_string());
+    }
+    Ok(())
+}
+
+fn validate_hostname(host: &str) -> Result<(), String> {
+    if host.is_empty() || host.len() > 128 || host.starts_with('-') || host.contains("..") {
+        return Err("invalid 'host' name".to_string());
+    }
+    if !host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err("invalid 'host' name".to_string());
+    }
+    Ok(())
+}
+
+fn validate_label_pair(field: &str, raw: &str, check_path: bool) -> Result<(), String> {
+    if raw.len() > 512 || raw.chars().any(|c| matches!(c, '\0' | '\n' | '\r')) {
+        return Err(format!(
+            "'{field}' entry exceeds length cap or contains control characters"
+        ));
+    }
+    let Some((label, rhs)) = raw.split_once('=') else {
+        return Err(format!("'{field}' entry must be in 'LABEL=VALUE' format"));
+    };
+    if label.trim().is_empty() || rhs.trim().is_empty() {
+        return Err(format!(
+            "'{field}' entry must have non-empty label and value"
+        ));
+    }
+    if check_path {
+        validate_safe_path_arg(field, rhs.trim())?;
+    } else if rhs.contains("..") || is_secret_path(Path::new(rhs.trim())) {
+        return Err(format!(
+            "'{field}' entry rejected by traversal/RULE-036 guard"
+        ));
+    }
+    Ok(())
 }
 
 fn expect_object_args(val: &Value) -> Result<&Map<String, Value>, String> {
@@ -1135,10 +2508,8 @@ pub fn resolve_monitor_bin_with(
     owo_home: &Path,
     path_var: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    if let Some(bin) = explicit
-        && bin.is_file()
-    {
-        return Some(bin.to_path_buf());
+    if let Some(bin) = explicit {
+        return bin.is_file().then(|| bin.to_path_buf());
     }
     if let Some(raw) = env_bin.filter(|v| !v.is_empty()) {
         let p = PathBuf::from(raw);
@@ -1174,10 +2545,8 @@ pub fn resolve_sync_bin_with(
     owo_home: &Path,
     path_var: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    if let Some(bin) = explicit
-        && bin.is_file()
-    {
-        return Some(bin.to_path_buf());
+    if let Some(bin) = explicit {
+        return bin.is_file().then(|| bin.to_path_buf());
     }
     if let Some(raw) = env_bin.filter(|v| !v.is_empty()) {
         let p = PathBuf::from(raw);

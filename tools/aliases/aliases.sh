@@ -38,8 +38,8 @@ alias monitor='owo monitor'
 
 # Start a chat or a ticket from a terminal, or reopen artifacts (One-CLI with local harness fallback)
 if command -v owo >/dev/null 2>&1; then
-    alias new-chat='owo harness new-chat'
-    alias new-ticket='owo harness new-ticket'
+    alias new-chat='owo harness new_chat'
+    alias new-ticket='owo harness new_ticket'
     alias artifact='owo harness artifact'
 else
     alias new-chat='"$OWO_HOME/harness/tools/macros/new-chat.sh"'

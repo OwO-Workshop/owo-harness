@@ -4,17 +4,24 @@ Pillar 5 `0600` `AF_UNIX` **Service RPC v1** endpoint (`control.sock`) and oppor
 
 ## Tools
 
-| Tool | Mode | What it does |
-|---|---|---|
-| `owo_harness_info` | read-only | Inspects `$OWO_HOME` layout, non-secret `harness.toml` status, and non-secret `machine.env` key names |
-| `owo_harness_list_skills` | read-only | Lists installed skills under `$OWO_HOME/harness/skills` and `$OWO_HOME/extensions/skills` |
-| `owo_harness_list_docs` | read-only | Lists rules, guides, and audit markdown files under `$OWO_HOME` |
-| `owo_harness_read_doc` | read-only | Reads a safe, non-symlink relative file inside `$OWO_HOME` (max 64 KiB; enforces `RULE-036` secret-path refusal) |
-| `owo_harness_list_audits` | read-only | Lists `$OWO_HOME/audits/` files with size and mtime metadata |
-| `owo_harness_list_artifacts` | read-only | Lists recent `$OWO_HOME/artifacts/log.tsv` entries and `latest.html` status |
-| `owo_harness_monitor_snapshot` | read-only | Captures a live `owo-monitor --snapshot` telemetry snapshot (CPU, memory, Apple Silicon `IOReport` metrics, disks, plan usage, active sessions) with fallback to `$OWO_HOME/cache/usage.txt` |
-| `owo_harness_propose_config_edit` | `allow` (opt-in `prompt-user`/`deny`) | Proposes non-secret `harness.toml` edits; stages a Pillar 5 Micro-Approval Card (`owo ui approve`) when opted into `prompt-user` |
-| `owo_harness_request_script_action` | `allow` (opt-in `prompt-user`/`deny`) | Requests allowlisted Zone A actions (`sync`, `artifact_open`, `ticket_close`, `new_ticket`, `new_chat`); gated by `approval_token` when opted into `prompt-user` |
+| Tool | Ability Command | Mode | What it does |
+|---|---|---|---|
+| `owo_harness_info` | `harness.info` | read-only | Inspects `$OWO_HOME` layout, non-secret `harness.toml` status, and non-secret `machine.env` key names |
+| `owo_harness_list_skills` | `harness.list_skills` | read-only | Lists installed skills under `$OWO_HOME/harness/skills` and `$OWO_HOME/extensions/skills` |
+| `owo_harness_list_docs` | `harness.list_docs` | read-only | Lists rules, guides, and audit markdown files under `$OWO_HOME` |
+| `owo_harness_read_doc` | `harness.read_doc` | read-only | Reads a safe, non-symlink relative file inside `$OWO_HOME` (max 64 KiB; enforces `RULE-036` secret-path refusal) |
+| `owo_harness_list_audits` | `harness.list_audits` | read-only | Lists `$OWO_HOME/audits/` files with size and mtime metadata |
+| `owo_harness_list_artifacts` | `harness.list_artifacts` | read-only | Lists recent `$OWO_HOME/artifacts/log.tsv` entries and `latest.html` status |
+| `owo_harness_monitor_snapshot` | `harness.monitor_snapshot` | read-only | Captures a live `owo-monitor --snapshot` telemetry snapshot (per-core CPU, memory + memory by process, Apple Silicon `IOReport` metrics, disks + disk by project, per-process network with AI flags, keep-awake state, plan usage, active sessions) with fallback to `$OWO_HOME/cache/usage.txt` |
+| `owo_harness_propose_config_edit` | `harness.propose_config_edit` | `allow` (opt-in `prompt-user`/`deny`) | Atomically writes validated non-secret keys (including `monitor.project_markers`) to `~/.config/owo/harness.toml` (`0600`) under `allow` or verified `approval_token`; stages a Micro-Approval Card under `prompt-user` |
+| `owo_harness_request_script_action` | `harness.request_script_action` | `allow` (opt-in `prompt-user`/`deny`) | Executes allowlisted Zone A scripts (`sync`, `artifact_open`, `ticket_close`, `new_ticket`, `new_chat`) with validated argv under `allow` or verified `approval_token` |
+| `owo_harness_sync` | `harness.sync` | `--doctor` read-only; mutating modes `allow` (opt-in `prompt-user`/`deny`) | Runs `libexec/owo-sync` across all modes (`sync`, `doctor`, `migrate`, `bump`, `uninstall`, `--offline`, `--dry-run`, `--auto-markdown`, `--accept-personal`, `--yes`, `--repo <path>`) |
+| `owo_harness_keep_awake` | `harness.keep_awake` | `status` read-only; `enable`/`disable`/`toggle` `allow` (opt-in `prompt-user`/`deny`) | Queries effective keep-awake state (`Native`/`Mux`/`Inactive`) or updates `[monitor].keep_awake` in `harness.toml` |
+| `owo_harness_ticket` | `harness.ticket` | `allow` (opt-in `prompt-user`/`deny`) | Runs `tools/ticket/ticket.sh` (`claim`, `step`, `tick`, `block`, `needs-human`, `ensure-labels`) |
+| `owo_harness_proof` | `harness.proof` | `allow` (opt-in `prompt-user`/`deny`) | Generates strict-CSP HTML Proof Artifacts via `tools/proof/proof.py` (`--title`, `--summary`, `--run`, `--expect-fail`, `--attach`, `--out`, `--no-open`) |
+| `owo_harness_artifact` | `harness.artifact` | `list` read-only; `open`/`latest`/`number`/`pull` `allow` (opt-in `prompt-user`/`deny`) | Runs `tools/artifact/artifact.sh` (`list`, `open`, `latest`, `<number>`, `pull <host>`) |
+| `owo_harness_new_ticket` | `harness.new_ticket` | `allow` (opt-in `prompt-user`/`deny`) | Creates or opens a ticket workspace headlessly via `tools/macros/new-ticket.sh` |
+| `owo_harness_new_chat` | `harness.new_chat` | `allow` (opt-in `prompt-user`/`deny`) | Creates a chat workspace headlessly via `tools/macros/new-chat.sh` |
 
 ## Build & Run
 
