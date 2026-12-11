@@ -1,0 +1,574 @@
+"""Narrated explainer-video engine: scenes of (draw_fn, [narration beats]) -> 1080p MP4 with voiceover.
+
+A scene file imports this, defines SCENES, and calls render(SCENES, out, spoken=[...]). Run it with
+    uv run -p 3.12 --with imageio-ffmpeg --with pillow --with kokoro-onnx python -B <scene_file>.py            # full render
+    uv run -p 3.12 --with imageio-ffmpeg --with pillow --with kokoro-onnx python -B <scene_file>.py --preview  # contact sheets only
+
+Env:
+    TTS = kokoro (default; local, free, downloads ~350 MB once) | elevenlabs (needs ELEVENLABS_API_KEY) | say (macOS built-in).
+    VOICE picks the voice for the chosen backend; SPEED (kokoro, default 1.0); RATE (say, wpm, default 180);
+    ELEVEN_MODEL (elevenlabs, default eleven_multilingual_v2).
+    OWO_VIDEO_CACHE_DIR / XDG_CACHE_HOME override the cache root (default ~/.cache).
+    OWO_VIDEO_TMP_DIR / TMPDIR override the temporary working directory.
+
+Speech is cached in <cache_root>/video-tts so re-renders only synthesize changed lines.
+macOS system fonts are assumed (Helvetica Neue, Menlo).
+
+The narration is spoken first, so every beat's real start time is known; draw functions key animation to
+beats (c.at(i), c.beat()), never to guessed seconds.
+"""
+
+import hashlib
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import urllib.request
+import wave
+
+from PIL import Image, ImageDraw, ImageFont
+
+W, H, FPS = 1920, 1080, 30
+SR = 24000  # narration sample rate; every TTS backend is asked for this
+TTS = os.environ.get("TTS", "kokoro")
+# George is a stock ElevenLabs voice; af_heart is Kokoro's best-rated voice.
+VOICE = os.environ.get(
+    "VOICE",
+    {"say": "Samantha", "kokoro": "af_heart", "elevenlabs": "JBFqnCBsd6RMkjVDRZzb"}.get(TTS, ""),
+)
+RATE = os.environ.get("RATE", "180")  # say only
+CACHE_ROOT = (
+    os.environ.get("OWO_VIDEO_CACHE_DIR")
+    or os.environ.get("XDG_CACHE_HOME")
+    or os.path.expanduser("~/.cache")
+)
+KOKORO_DIR = os.path.join(CACHE_ROOT, "kokoro")
+CACHE_DIR = os.path.join(CACHE_ROOT, "video-tts")
+WORK_TMP = os.environ.get("OWO_VIDEO_TMP_DIR") or os.environ.get("TMPDIR") or None
+_kokoro_model = None
+LEAD, GAP, TAIL = 0.6, 0.35, 0.9  # seconds of silence: scene start, between beats, scene end
+
+# Dark design-system palette.
+BG, INK, MUTE, RULE = (10, 10, 16), (234, 236, 242), (154, 156, 172), (37, 37, 47)
+MAIN, ACCENT, ROW = (190, 138, 243), (165, 201, 235), (13, 13, 20)
+
+
+def mix(a, b, p):
+    """Colour a at strength p over b (p=1 is a, p=0 is b). Use mix(color, BG, alpha) to fade."""
+    p = max(0.0, min(1.0, p))
+    return tuple(round(a[i] * p + b[i] * (1 - p)) for i in range(3))
+
+
+CELL = mix(INK, BG, 0.09)
+
+
+def seg(t, a, b):
+    """0 before a, 1 after b, linear between."""
+    if b <= a:
+        return 1.0 if t >= b else 0.0
+    return max(0.0, min(1.0, (t - a) / (b - a)))
+
+
+def eo(x):
+    """Ease-out cubic."""
+    return 1 - (1 - x) ** 3
+
+
+_fonts = {}
+
+
+def font(kind, size):
+    key = (kind, size)
+    if key not in _fonts:
+        path = "/System/Library/Fonts/Menlo.ttc" if kind == "mono" else "/System/Library/Fonts/HelveticaNeue.ttc"
+        _fonts[key] = ImageFont.truetype(path, size, index=0)
+    return _fonts[key]
+
+
+class Ctx:
+    """What a draw function gets for one frame: canvas d, time t in the scene, beat start times bt, scene length dur."""
+
+    def __init__(self, d, t, bt, dur):
+        self.d, self.t, self.bt, self.dur = d, t, bt, dur
+
+    def at(self, beat, fade=0.45):
+        """0 to 1 as beat `beat` begins, then stays 1. Use as an alpha to reveal things on a beat."""
+        if not self.bt or beat < 0 or beat >= len(self.bt):
+            return 0.0
+        return eo(seg(self.t, self.bt[beat], self.bt[beat] + fade))
+
+    def beat(self):
+        """Index of the beat being spoken now."""
+        if not self.bt:
+            return 0
+        return max(i for i, b in enumerate(self.bt) if self.t >= b) if self.t >= self.bt[0] else 0
+
+
+# ---------- drawing helpers (content area: y 230-900; captions own y 930-1020) ----------
+
+def text(d, xy, s, size=40, color=INK, alpha=1.0, kind="sans", anchor="la"):
+    d.text(xy, s, font=font(kind, size), fill=mix(color, BG, alpha), anchor=anchor)
+
+
+def header(c, eyebrow, title):
+    text(c.d, (110, 80), eyebrow.upper(), 24, ACCENT, kind="mono")
+    text(c.d, (110, 118), title, 66, INK)
+
+
+def grid(d, x, y, rows, cols, cell, fill=lambda r, c: None, label=lambda r, c: None, alpha=1.0, size=36):
+    """rows x cols rounded cells; fill(r, c) -> colour or None, label(r, c) -> text or None."""
+    for r in range(rows):
+        for col in range(cols):
+            x0, y0 = x + col * cell, y + r * cell
+            color = fill(r, col) or CELL
+            d.rounded_rectangle(
+                [x0, y0, x0 + cell - 6, y0 + cell - 6],
+                6,
+                fill=mix(color, BG, alpha),
+                outline=mix(RULE, BG, alpha),
+                width=2,
+            )
+            s = label(r, col)
+            if s is not None:
+                text(d, (x0 + (cell - 6) / 2, y0 + (cell - 6) / 2), str(s), size, INK, alpha, anchor="mm")
+
+
+def code_height(lines, size=28):
+    if not lines:
+        return 0
+    return int(size * 1.55) * len(lines) + 44
+
+
+def code(d, x, y, lines, hl=(), size=28, alpha=1.0):
+    """Code box; line indices in hl are highlighted. Height is code_height(lines, size): check it fits above y=900."""
+    if not lines:
+        return
+    lh = int(size * 1.55)
+    width = max(d.textlength(line, font=font("mono", size)) for line in lines)
+    d.rounded_rectangle(
+        [x, y, x + width + 64, y + code_height(lines, size)],
+        12,
+        fill=mix(ROW, BG, alpha),
+        outline=mix(RULE, BG, alpha),
+        width=2,
+    )
+    for i, line in enumerate(lines):
+        ly = y + 22 + i * lh
+        if i in hl:
+            d.rectangle([x + 2, ly - 4, x + width + 62, ly + lh - 6], fill=mix(mix(MAIN, ROW, 0.16), BG, alpha))
+        text(d, (x + 32, ly), line, size, MAIN if i in hl else mix(INK, ROW, 0.85), alpha, kind="mono")
+
+
+def table(d, x, y, cols, rows, colw=150, rowh=54, alpha=1.0, fill=lambda i: None, size=28, dim=lambda i: False):
+    """Header names then one rounded cell per value; fill(i) colours row i, dim(i) greys it out."""
+    for j, name in enumerate(cols):
+        text(d, (x + j * colw + 12, y), name, size, MUTE, alpha, kind="mono")
+    for i, row in enumerate(rows):
+        ry = y + 46 + i * rowh
+        a = alpha * (0.3 if dim(i) else 1.0)
+        for j, v in enumerate(row):
+            d.rounded_rectangle(
+                [x + j * colw, ry, x + (j + 1) * colw - 8, ry + rowh - 8],
+                6,
+                fill=mix(fill(i) or CELL, BG, a),
+                outline=mix(RULE, BG, a),
+                width=2,
+            )
+            text(d, (x + j * colw + 12, ry + 10), "None" if v is None else str(v), size, INK, a, kind="mono")
+
+
+def bars(d, x, y, rows, scale, alpha_fn):
+    """Horizontal bar chart: rows of (label, value, colour); px per unit = scale; alpha_fn(i) animates each bar in."""
+    for i, (name, value, color) in enumerate(rows):
+        a = alpha_fn(i)
+        by = y + i * 92
+        text(d, (x, by + 8), name, 34, INK, a, kind="mono")
+        width = max(4, value * scale * a)
+        d.rounded_rectangle([x + 300, by, x + 300 + width, by + 58], 8, fill=mix(color, BG, a))
+        text(d, (x + 300 + width + 24, by + 8), f"{value:g}", 34, INK, a, kind="mono")
+
+
+def bullets(c, items, x=110, y=270):
+    """Bullet i appears on beat i + 1 (beat 0 is the scene's lead-in sentence)."""
+    if not items:
+        return
+    for i, s in enumerate(items):
+        a = c.at(i + 1)
+        wrapped = textwrap.wrap(s, 62) or [""]
+        if a > 0:
+            text(c.d, (x, y), "•", 44, MAIN, a)
+            for j, line in enumerate(wrapped):
+                text(c.d, (x + 60, y + j * 56), line, 44, INK, a)
+        y += 56 * len(wrapped) + 40
+
+
+def box(d, x, y, w, h, title, lines=None, fill=CELL, border=MAIN, title_color=INK, alpha=1.0):
+    """Rounded diagram card with a title and optional detail lines."""
+    if alpha <= 0:
+        return
+    d.rounded_rectangle(
+        [x, y, x + w, y + h],
+        12,
+        fill=mix(fill, BG, alpha),
+        outline=mix(border, BG, alpha),
+        width=2,
+    )
+    if lines:
+        text(d, (x + 22, y + 18), title, 28, title_color, alpha)
+        for i, line in enumerate(lines):
+            text(d, (x + 22, y + 58 + i * 34), line, 24, MUTE, alpha, kind="mono")
+    else:
+        text(d, (x + w / 2, y + h / 2), title, 28, title_color, alpha, anchor="mm")
+
+
+def arrow(d, x1, y1, x2, y2, color=MAIN, width=3, label=None, alpha=1.0):
+    """Directed line with a crisp triangular arrowhead and optional midpoint label."""
+    if alpha <= 0:
+        return
+    dx, dy = x2 - x1, y2 - y1
+    length = math.hypot(dx, dy)
+    if length == 0:
+        return
+    col = mix(color, BG, alpha)
+    ux, uy = dx / length, dy / length
+    head = min(16.0, length * 0.4)
+    wing = head * 0.55
+    shaft_end = (x2 - ux * head * 0.7, y2 - uy * head * 0.7)
+    d.line([(x1, y1), shaft_end], fill=col, width=width)
+    bx, by = x2 - ux * head, y2 - uy * head
+    px, py = -uy * wing, ux * wing
+    d.polygon([(x2, y2), (bx + px, by + py), (bx - px, by - py)], fill=col)
+    if label:
+        mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+        ox, oy = (-uy * 22, ux * 22) if abs(dx) >= abs(dy) else (18, 0)
+        if oy > 0:
+            ox, oy = -ox, -oy
+        text(d, (mx + ox, my + oy), label, 24, MUTE, alpha, kind="mono", anchor="mm")
+
+
+def pill(d, x, y, label, fill=MAIN, color=BG, alpha=1.0):
+    """Compact rounded badge pill; returns (x + width, y + height)."""
+    tw = d.textlength(label, font=font("mono", 24))
+    pw, ph = tw + 32, 42
+    if alpha > 0:
+        d.rounded_rectangle([x, y, x + pw, y + ph], ph // 2, fill=mix(fill, BG, alpha))
+        text(d, (x + pw / 2, y + ph / 2), label, 24, color, alpha, kind="mono", anchor="mm")
+    return x + pw, y + ph
+
+
+# ---------- audio, captions, render ----------
+
+def _work_tmp():
+    if WORK_TMP:
+        os.makedirs(WORK_TMP, exist_ok=True)
+    return WORK_TMP
+
+
+def _ffmpeg_exe():
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    import imageio_ffmpeg
+
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def _kokoro():
+    global _kokoro_model
+    if _kokoro_model is None:
+        from kokoro_onnx import Kokoro
+
+        files = []
+        for name in ("kokoro-v1.0.onnx", "voices-v1.0.bin"):
+            path = os.path.join(KOKORO_DIR, name)
+            if not os.path.exists(path):
+                print(f"downloading {name} to {KOKORO_DIR} (once, ~350 MB total)", file=sys.stderr)
+                os.makedirs(KOKORO_DIR, exist_ok=True)
+                urllib.request.urlretrieve(
+                    f"https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/{name}",
+                    path + ".part",
+                )
+                os.replace(path + ".part", path)
+            files.append(path)
+        _kokoro_model = Kokoro(*files)
+    return _kokoro_model
+
+
+def _cache_key(s, prev):
+    if TTS == "elevenlabs":
+        key = (TTS, VOICE, os.environ.get("ELEVEN_MODEL", "eleven_multilingual_v2"), s, prev)
+    elif TTS == "kokoro":
+        key = (TTS, VOICE, os.environ.get("SPEED", "1.0"), s)
+    elif TTS == "say":
+        key = (TTS, VOICE, RATE, s)
+    else:
+        key = (TTS, VOICE, s)
+    return hashlib.sha256(repr(key).encode("utf-8")).hexdigest()
+
+
+def synth(s, prev):
+    """16-bit mono PCM at SR for sentence s; prev is the sentence before it (ElevenLabs uses it for continuity)."""
+    if TTS == "say":
+        with tempfile.NamedTemporaryFile(suffix=".wav", dir=_work_tmp()) as f:
+            subprocess.run(
+                ["say", "-v", VOICE, "-r", RATE, "--file-format=WAVE", f"--data-format=LEI16@{SR}", "-o", f.name, s],
+                check=True,
+            )
+            with wave.open(f.name) as w:
+                return w.readframes(w.getnframes())
+    if TTS == "kokoro":
+        import numpy as np
+
+        samples, sr = _kokoro().create(s, voice=VOICE, speed=float(os.environ.get("SPEED", "1.0")), lang="en-us")
+        assert sr == SR, sr
+        return (np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes()
+    if TTS == "elevenlabs":
+        body = {
+            "text": s,
+            "model_id": os.environ.get("ELEVEN_MODEL", "eleven_multilingual_v2"),
+            "previous_text": prev,
+        }
+        req = urllib.request.Request(
+            f"https://api.elevenlabs.io/v1/text-to-speech/{VOICE}?output_format=pcm_{SR}",
+            json.dumps(body).encode("utf-8"),
+            {"xi-api-key": os.environ["ELEVENLABS_API_KEY"], "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.read()
+    sys.exit(f"unknown TTS={TTS!r}: use kokoro, elevenlabs or say")
+
+
+def speak(s, prev=""):
+    """Cached synth: identical lines are never synthesized (or billed) twice, so preview + render cost one pass."""
+    path = os.path.join(CACHE_DIR, _cache_key(s, prev) + ".pcm")
+    if not os.path.exists(path):
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with open(path + ".part", "wb") as f:
+            f.write(synth(s, prev))
+        os.replace(path + ".part", path)
+    with open(path, "rb") as f:
+        pcm = f.read()
+    return pcm, len(pcm) / 2 / SR
+
+
+def spoken_form(s, spoken):
+    for written, said in spoken:
+        s = s.replace(written, said)
+    return s
+
+
+def build_audio(tmp, scenes, spoken, write_wav=True):
+    """Speak every beat; return the narration wav path (or None in preview) and per-scene (starts, ends, duration)."""
+    pcm, timeline, prev = bytearray(), [], ""
+    silence = lambda s: b"\x00\x00" * int(SR * s)
+    for si, (_, beats) in enumerate(scenes):
+        starts, ends, t = [], [], LEAD
+        if write_wav:
+            pcm += silence(LEAD)
+        for bi, beat in enumerate(beats):
+            said = spoken_form(beat, spoken)
+            frames, secs = speak(said, prev)
+            prev = said
+            starts.append(t)
+            ends.append(t + secs)
+            if write_wav:
+                pcm += frames
+            gap = GAP if bi < len(beats) - 1 else TAIL
+            if write_wav:
+                pcm += silence(gap)
+            t += secs + gap
+        timeline.append((starts, ends, t))
+        print(f"scene {si + 1}: {t:.1f}s", file=sys.stderr)
+    if not write_wav:
+        return None, timeline
+    path = os.path.join(tmp, "narration.wav")
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(bytes(pcm))
+    return path, timeline
+
+
+def caption_page(s, progress):
+    """The two-line page of caption s to show when `progress` (0-1) of the beat has been spoken, weighted by characters."""
+    lines = textwrap.wrap(s, 96)
+    pages = [lines[i:i + 2] for i in range(0, len(lines), 2)] or [[]]
+    sizes = [sum(len(line) for line in p) for p in pages]
+    k, acc = 0, sizes[0]
+    while k < len(pages) - 1 and progress * sum(sizes) > acc:
+        k += 1
+        acc += sizes[k]
+    return pages[k]
+
+
+def caption(d, s, progress):
+    lines = caption_page(s, progress)
+    for i, line in enumerate(lines):
+        d.text((W / 2, 975 + i * 40 - (len(lines) - 1) * 20), line, font=font("sans", 32), fill=MUTE, anchor="mm")
+
+
+def frame(draw, beats, starts, ends, dur, t, si, n_scenes, elapsed, total):
+    img = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(img)
+    c = Ctx(d, t, starts, dur)
+    draw(c)
+    if beats and starts:
+        b = c.beat()
+        caption(d, beats[b], seg(t, starts[b], ends[b]))
+    safe_total = max(total, 1e-6)
+    d.rectangle([0, H - 6, W * min(1.0, (elapsed + t) / safe_total), H], fill=MAIN)
+    text(d, (W - 110, 80), f"{si + 1} / {n_scenes}", 24, MUTE, kind="mono", anchor="ra")
+    return img
+
+
+def render(scenes, out, spoken=()):
+    """scenes: [(draw_fn, [beat, ...]), ...]; spoken: [(written, said), ...] replacements for the voice only.
+    With --preview on the command line, writes contact sheets to <out stem>_preview/ instead of the MP4."""
+    preview = "--preview" in sys.argv
+    with tempfile.TemporaryDirectory(dir=_work_tmp()) as tmp:
+        wav, timeline = build_audio(tmp, scenes, spoken, write_wav=not preview)
+        total = sum(dur for _, _, dur in timeline)
+        if preview:
+            sheet_dir = os.path.splitext(out)[0] + "_preview"
+            os.makedirs(sheet_dir, exist_ok=True)
+            elapsed = 0.0
+            for si, ((draw, beats), (starts, ends, dur)) in enumerate(zip(scenes, timeline)):
+                # One shot per beat, taken just before the next beat starts: everything that beat reveals is on screen.
+                shots = [
+                    frame(
+                        draw,
+                        beats,
+                        starts,
+                        ends,
+                        dur,
+                        (starts[i + 1] if i + 1 < len(starts) else dur) - 0.05,
+                        si,
+                        len(scenes),
+                        elapsed,
+                        total,
+                    )
+                    for i in range(len(beats))
+                ]
+                cols, tw, th = 2, W // 2, H // 2
+                rows = max(1, math.ceil(len(shots) / cols))
+                sheet = Image.new("RGB", (cols * tw, rows * th), RULE)
+                for i, shot in enumerate(shots):
+                    sheet.paste(shot.resize((tw - 4, th - 4)), ((i % cols) * tw + 2, (i // cols) * th + 2))
+                sheet.save(os.path.join(sheet_dir, f"scene-{si + 1:02d}.png"))
+                elapsed += dur
+            print(f"wrote {sheet_dir}/scene-*.png ({total:.0f}s of narration)", file=sys.stderr)
+            return
+
+        cmd = [
+            _ffmpeg_exe(),
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{W}x{H}",
+            "-r",
+            str(FPS),
+            "-i",
+            "-",
+            "-i",
+            wav,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-shortest",
+            out,
+        ]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        elapsed = 0.0
+        frames_written = 0
+        try:
+            for si, ((draw, beats), (starts, ends, dur)) in enumerate(zip(scenes, timeline)):
+                target_frames = round((elapsed + dur) * FPS)
+                n_frames = max(1, target_frames - frames_written)
+                for f in range(n_frames):
+                    t = min(dur, f / FPS)
+                    proc.stdin.write(
+                        frame(draw, beats, starts, ends, dur, t, si, len(scenes), elapsed, total).tobytes()
+                    )
+                frames_written += n_frames
+                elapsed += dur
+        except BrokenPipeError:
+            pass
+        finally:
+            if proc.stdin:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+        stderr = proc.stderr.read().decode("utf-8", errors="replace").strip() if proc.stderr else ""
+        if proc.stderr:
+            proc.stderr.close()
+        if proc.wait():
+            detail = f": {stderr}" if stderr else ""
+            sys.exit(f"ffmpeg failed with exit code {proc.returncode}{detail}")
+        print(f"wrote {out} ({total:.0f}s)", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    # Self-checks for paging, timing math, cache keys, empty-input guards, and diagram helpers.
+    long_text = " ".join(f"word{i}" for i in range(80))
+    first, last = caption_page(long_text, 0.0), caption_page(long_text, 1.0)
+    assert first[0].startswith("word0") and last[-1].endswith("word79") and first != last, (first, last)
+    assert caption_page("short", 0.5) == ["short"]
+
+    # seg() guard when b <= a
+    assert seg(0.5, 1.0, 1.0) == 0.0
+    assert seg(1.0, 1.0, 1.0) == 1.0
+    assert seg(1.5, 2.0, 1.0) == 1.0
+    assert seg(0.5, 2.0, 1.0) == 0.0
+
+    # Cache key excludes prev on kokoro, includes prev + ELEVEN_MODEL on elevenlabs
+    saved_tts, saved_model = TTS, os.environ.get("ELEVEN_MODEL")
+    try:
+        TTS = "kokoro"
+        assert _cache_key("hello", "prev A") == _cache_key("hello", "prev B")
+        TTS = "elevenlabs"
+        assert _cache_key("hello", "prev A") != _cache_key("hello", "prev B")
+        os.environ["ELEVEN_MODEL"] = "model_a"
+        k_a = _cache_key("hello", "prev A")
+        os.environ["ELEVEN_MODEL"] = "model_b"
+        k_b = _cache_key("hello", "prev A")
+        assert k_a != k_b
+    finally:
+        TTS = saved_tts
+        if saved_model is None:
+            os.environ.pop("ELEVEN_MODEL", None)
+        else:
+            os.environ["ELEVEN_MODEL"] = saved_model
+
+    # Empty-input guards and diagram helper smoke check
+    img = Image.new("RGB", (W, H), BG)
+    draw_ctx = ImageDraw.Draw(img)
+    empty_ctx = Ctx(draw_ctx, 0.0, [], 1.0)
+    assert empty_ctx.beat() == 0
+    assert empty_ctx.at(0) == 0.0
+    assert code_height([]) == 0
+    code(draw_ctx, 110, 260, [])
+    bullets(empty_ctx, [])
+    box(draw_ctx, 110, 260, 320, 140, "Node A", lines=["line 1", "line 2"])
+    arrow(draw_ctx, 430, 330, 620, 330, label="calls")
+    pill(draw_ctx, 110, 440, "READY")
+    print("ok")
