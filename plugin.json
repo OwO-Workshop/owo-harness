@@ -19,6 +19,7 @@
     "./skills/control-panel",
     "./skills/wipe-agent-context",
     "./skills/owo",
-    "./skills/drive-to-clean-slate"
+    "./skills/drive-to-clean-slate",
+    "./skills/explainer-video"
   ]
 }
