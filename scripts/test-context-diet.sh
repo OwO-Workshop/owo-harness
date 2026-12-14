@@ -49,7 +49,7 @@ artifact_skill="$repo_root/skills/artifact/SKILL.md"
 ticket_runbook="$repo_root/skills/ticket-runbook/SKILL.md"
 clean_slate_audit="$repo_root/skills/clean-slate-audit/SKILL.md"
 agent_fuzzing="$repo_root/skills/agent-fuzzing/SKILL.md"
-control_panel="$repo_root/skills/control-panel/SKILL.md"
+harness_setup="$repo_root/skills/harness-setup/SKILL.md"
 
 # 1. Context diet ceiling on rules/AGENTS.md (strictly < 4200 bytes)
 check_agents_size() {
@@ -243,9 +243,10 @@ check "skills/agent-fuzzing/SKILL.md points audit rules to guides/audits.md" bas
     ! grep -qE "RULE-046 in .*AGENTS\.md" "$1" &&
     ! grep -qE "Audits in .*AGENTS\.md" "$1"
 ' _ "$agent_fuzzing"
-check "skills/control-panel/SKILL.md drops retired RULE-002 and RULE-051 references" bash -c '
+check "skills/harness-setup/SKILL.md drops retired RULE-002 and RULE-051 references" bash -c '
+    grep -q "owo harness sync" "$1" && grep -q "owo_harness_sync" "$1" &&
     ! grep -q "RULE-002" "$1" && ! grep -q "RULE-051" "$1"
-' _ "$control_panel"
+' _ "$harness_setup"
 
 # 8. Docs and companion READMEs stay aligned with plugin architecture and retired rule IDs
 check "INSTALL.md drops retired RULE-051, deleted extensions.md refs, and stale harness claim" bash -c '

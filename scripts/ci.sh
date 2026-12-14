@@ -114,7 +114,6 @@ run_fix() {
     cd "$repo_root"
     section "Clippy auto-fix (Rust crates)"
     cargo clippy --manifest-path tools/monitor/Cargo.toml --locked --all-targets --fix --allow-dirty --allow-staged
-    cargo clippy --manifest-path tools/control-panel/Cargo.toml --locked --all-targets --fix --allow-dirty --allow-staged
     cargo clippy --manifest-path tools/mcp/Cargo.toml --locked --all-targets --fix --allow-dirty --allow-staged
 }
 
@@ -222,15 +221,6 @@ run_check() {
 
     section "OwO Monitor Clippy"
     cargo clippy --manifest-path tools/monitor/Cargo.toml --locked --all-targets -- -D warnings
-
-    section "Control panel Rust tests"
-    cargo test --manifest-path tools/control-panel/Cargo.toml --locked
-
-    section "Control panel Clippy"
-    cargo clippy --manifest-path tools/control-panel/Cargo.toml --locked --all-targets -- -D warnings
-
-    section "Control panel web bridge and theme tests"
-    node --test tools/control-panel/web/test/*.test.mjs
 
     section "OwO Harness MCP Rust tests"
     cargo test --manifest-path tools/mcp/Cargo.toml --locked

@@ -9,7 +9,7 @@ Agent-agnostic native plugin harness (~4.6 KB always-on core rules, zero-token g
 
 > Works with any CLI or MCP coding agent - Claude Code, Codex, Antigravity, OpenCode, Goose, Cursor, Aider, or your own shell scripts. Free and open source forever, zero telemetry, zero vendor lock-in.
 
-We dogfood **OwO Harness** to build every repository in `OwO-Workshop`. Host binaries (`libexec/owo-monitor`, `libexec/control-panel`, invoked via `owo monitor` and `owo ui harness`) target **Apple Silicon M-series Macs (`aarch64-apple-darwin`)** with zero network calls and fail-closed defaults, while the rules, guides, skills, and shell tools stay portable and pull-only.
+We dogfood **OwO Harness** to build every repository in `OwO-Workshop`. Host binaries (`libexec/owo-monitor`, `libexec/owo-harness-mcp`, invoked via `owo monitor` and `owo harness`) target **Apple Silicon M-series Macs (`aarch64-apple-darwin`)** with zero network calls and fail-closed defaults, while the rules, guides, skills, and shell tools stay portable and pull-only.
 
 ## The OwO Line
 
@@ -17,7 +17,7 @@ Every tool in **[The OwO Line](https://owoworkshop.dev)** works standalone with 
 
 | Layer | Product(s) | Repository | What it does |
 |---|---|---|---|
-| **Layer 0** | **OwO Harness & OwO Monitor** *(this repo)* | **[`OwO-Workshop/owo-harness`](https://github.com/OwO-Workshop/owo-harness)** | **Agent-agnostic native plugin rules, skills, guides, status line, browser control panel, and native Apple Silicon Rust TUI keep-awake dashboard** |
+| **Layer 0** | **OwO Harness & OwO Monitor** *(this repo)* | **[`OwO-Workshop/owo-harness`](https://github.com/OwO-Workshop/owo-harness)** | **Agent-agnostic native plugin rules, skills, guides, status line, native setup skill, and native Apple Silicon Rust TUI keep-awake dashboard** |
 | **Layer 1 (Core & Cockpit)** | **OwO Core, OwO Mux & OwO Buddy** | [`OwO-Workshop/owo-core`](https://github.com/OwO-Workshop/owo-core) | Unified Rust workspace: `owod` `AF_UNIX` microkernel, `owo` CLI & `owo mcp` bridge, `owo-ptyd`, `owo-hw-broker`, 120Hz Apple Silicon Metal cockpit (**OwO Mux**), and optional local Metal LLM companion (**OwO Buddy**) |
 | **Layer 1 (Voice)** | **OwO Speak** | [`OwO-Workshop/owo-speak`](https://github.com/OwO-Workshop/owo-speak) | Native Swift / CoreML / ANE zero-network local dictation, floating pill, encrypted `.owoe` meeting transcription, and sandboxed virtual camera overlay (`OwO Speak.app`) |
 | **Layer 2 (Input)** | **OwO Macros** | [`OwO-Workshop/owo-macros`](https://github.com/OwO-Workshop/owo-macros) | Native macOS global-hotkey (`CGEventTap`) & USB HID keypad macro router (`OwO Macros.app`) and shared `OwoCtlSwift` library |
@@ -36,7 +36,7 @@ One repository installs natively as a plugin across **Claude Code**, **Antigravi
 | **Codex** | Native `.codex-plugin/plugin.json` + `.agents/plugins/marketplace.json` sharing `hooks/claude-codex-hooks.json` | `tools/macros/`, `tools/artifact/`, `tools/ticket-close/`, and **OwO Monitor** session tracking |
 | **OpenCode** | Native `.opencode/plugins/index.js` + `owo-harness.mjs` (V2 + V1, zero external deps) | Full CLI tools (`artifact`, `ticket-close`, `macros`) and **OwO Monitor** |
 | **Goose / Cursor / Aider** | Manual `INSTALL.md` wiring (`rules/AGENTS.md` + `skills/`) | Full CLI tools (`ticket-close`, `artifact`, `owo monitor`) |
-| **Any CLI / MCP / Shell** | Load `rules/AGENTS.md` directly; run `owo harness` / `owo mcp --service harness` | Zero-dependency shell & Rust CLIs (`owo monitor`, `owo ui harness`, `artifact`, `new-ticket`, `new-chat`, `ticket-close`) |
+| **Any CLI / MCP / Shell** | Load `rules/AGENTS.md` directly; run `owo harness` / `owo mcp --service harness` | Zero-dependency shell & Rust CLIs (`owo monitor`, `owo harness info`, `artifact`, `new-ticket`, `new-chat`, `ticket-close`) |
 
 ## How It Sits on Your Machine
 
@@ -88,7 +88,7 @@ One repo ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code
   - `owo harness sync bump` (`--auto-markdown`) — fetch upstream refs, print exact `git diff` of `hooks/`, `plugin.json`, and `.claude-plugin/` (`EXT-017` audit gate), and atomically update `.claude-plugin/marketplace.json`.
   - `owo harness doctor` (`libexec/owo-sync --doctor`) — read-only health check (plugin validation, duplicate rules/plugins, `ponytail` `webhookUrl`, `secret-deny.txt` `0600`, opt-in `permissions.deny` advice).
   - `owo harness sync --uninstall` — restore latest migration backup and remove staged `owo-harness` while preserving all `$OWO_HOME` personal data.
-- **One-CLI companion tools (`tools/`):** `libexec/owo-monitor` (`owo monitor`), `libexec/control-panel` (`owo ui harness`), `owo-harness-mcp` (`owo mcp --service harness`), `statusline`, `macros`, `artifact`, and `ticket-close`.
+- **One-CLI companion tools (`tools/`):** `libexec/owo-monitor` (`owo monitor`), `owo-harness-mcp` (`owo mcp --service harness`), `statusline`, `macros`, `artifact`, and `ticket-close`.
 
 For full machine setup (or agent-driven installation across all 7 harnesses), see [`INSTALL.md`](INSTALL.md) or tell your agent:
 
@@ -105,14 +105,13 @@ For architectural rationale and contracts, see [`docs/DESIGN-PLUGIN.md`](docs/DE
 - `scripts/` — zero-token hook scripts and offline CI test suites (`test-sync.sh`, `test-plugin.sh`, `test-context-diet.sh`).
 - `rules/AGENTS.md` — the core rules (under 4,200 bytes) every agent loads.
 - `guides/` — on-demand programming (4 general test tiers, Tier 5 Control parity for OwO v2, and agent entry points), voice, workflow, and audits guides.
-- `skills/` — standard `agentskills.io` skills (`artifact`, `owo`, `ticket-runbook`, `clean-slate-audit`, `cleanup-comments`, `agent-fuzzing`, `control-panel`, `wipe-agent-context`, `drive-to-clean-slate`, `explainer-video`).
+- `skills/` — standard `agentskills.io` skills (`artifact`, `owo`, `ticket-runbook`, `clean-slate-audit`, `cleanup-comments`, `agent-fuzzing`, [`harness-setup`](skills/harness-setup/SKILL.md), `wipe-agent-context`, `drive-to-clean-slate`, `explainer-video`).
 - `assets/logo.svg` — canonical Figma OwO Harness product icon (synced from `.owo-spec/assets/product-icons/svg/owo-harness.svg`) for the plugin manifest.
 - `docs/DESIGN-PLUGIN.md` — plugin encapsulation architecture, retired rule IDs, and security design doc.
 - `INSTALL.md` — quickstart + full machine setup guide for all 7 harnesses.
 - `templates/` — minimal machine-local blanks (`credentials/`, `extensions/{rules,voice}.md`).
 - `tools/` — companion tools kept untouched in-place for now:
   - `tools/monitor/` — **OwO Monitor**, the native Apple Silicon Rust TUI dashboard.
-  - `tools/control-panel/` — Harness control panel web bundle (mounted in `owo ui harness` via `share/owo/components/harness.json`) and zero-dependency Rust CLI helper.
   - `tools/statusline/` — stdlib Python status-line writer feeding `$OWO_HOME/cache/usage.txt`.
   - `tools/artifact/`, `tools/macros/`, `tools/ticket-close/`, `tools/aliases/`, `tools/lib/` — shell tools with opt-in `owo-mux` bridge support.
 - `.owo-spec/` — bundled charter, policies, schemas, and product design docs. See [`.owo-spec/products/owo-harness.md`](.owo-spec/products/owo-harness.md) for the full product design doc.

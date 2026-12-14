@@ -14,7 +14,7 @@ Before acting on the user's request, build a live picture of the suite:
 1. Call `owo_control_get_status`, `owo_control_list_services`, and `owo_config_status`.
 2. Inspect the `owo_*` MCP tools currently available in your session.
 3. **CLI fallback:** If those bootstrap MCP tools are absent or disabled (e.g., under `--profile maker|hardware`), check `command -v owo` and run `owo status --json` and `owo mcp doctor --json` via shell.
-4. **When `owo` is not installed:** Report that `owo` (`OwO-Workshop/owo-control` / `Formula/owo.rb`) is missing, keep inspection read-only against `.owo-spec/schemas/v1/`, or use the `control-panel` skill for `OwO Harness` setup.
+4. **When `owo` is not installed:** Report that `owo` (`OwO-Workshop/owo-control` / `Formula/owo.rb`) is missing, keep inspection read-only against `.owo-spec/schemas/v1/`, or use the `harness-setup` skill for `OwO Harness` setup.
 
 **Done when** you know every installed/running OwO service, its `mcp-policy.toml` tier (`allow` / `read-only` / `prompt-user` / `deny` / `off`), and which `owo_*` tools are live.
 

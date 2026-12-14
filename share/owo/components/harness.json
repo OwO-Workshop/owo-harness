@@ -8,13 +8,6 @@
   "direct_socket": "~/Library/Application Support/owo/harness/control.sock",
   "config_file": "harness.toml",
   "config_schema_path": "share/owo/schemas/v1/harness.schema.json",
-  "ui_surface": {
-    "surface": "harness",
-    "title": "OwO Harness",
-    "description": "Inspect $OWO_HOME skills, rules, audits, artifacts, and control panel.",
-    "bundle_dir": "share/control-panel/web",
-    "icon": "owo-harness"
-  },
   "default_policy_tier": "allow",
   "purge_metadata": {
     "runtime_dir": "harness",

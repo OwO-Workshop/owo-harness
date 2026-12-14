@@ -25,7 +25,7 @@ jobs:
     if: github.event_name == 'push'
     uses: OwO-Workshop/.github/.github/workflows/verify-version-sync.yml@main
     with:
-      cargo_toml: tools/monitor/Cargo.toml,tools/control-panel/Cargo.toml,tools/mcp/Cargo.toml
+      cargo_toml: tools/monitor/Cargo.toml,tools/mcp/Cargo.toml
       expected_tag: ${{ github.ref_name }}
 
   build:
@@ -69,12 +69,12 @@ jobs:
           target="aarch64-apple-darwin"
           build_dir="${RUNNER_TEMP}/companions-build"
           rm -rf -- "$build_dir"
-          for crate in monitor control-panel mcp; do
+          for crate in monitor mcp; do
             RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=apple-m1" CARGO_TARGET_DIR="$build_dir" \
               cargo build --manifest-path "tools/${crate}/Cargo.toml" --release --locked --target "$target"
           done
           bin_dir="${build_dir}/${target}/release"
-          for binary in owo-monitor control-panel owo-harness-mcp; do
+          for binary in owo-monitor owo-harness-mcp; do
             bin_path="${bin_dir}/${binary}"
             test -x "$bin_path"
             file "$bin_path"
@@ -92,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           bin_dir="${RUNNER_TEMP}/companions-build/aarch64-apple-darwin/release"
-          binaries=(owo-monitor control-panel owo-harness-mcp)
+          binaries=(owo-monitor owo-harness-mcp)
 
           has_any_sign=0
           has_all_sign=0

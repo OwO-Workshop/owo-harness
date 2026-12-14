@@ -25,14 +25,13 @@ check() {
 fake_bins="$scratch_folder/bins"
 mkdir -p "$fake_bins"
 printf '#!/bin/sh\necho owo-monitor\n' > "$fake_bins/owo-monitor"
-printf '#!/bin/sh\necho control-panel\n' > "$fake_bins/control-panel"
 printf '#!/bin/sh\necho owo-harness-mcp\n' > "$fake_bins/owo-harness-mcp"
-chmod 755 "$fake_bins/owo-monitor" "$fake_bins/control-panel" "$fake_bins/owo-harness-mcp"
+chmod 755 "$fake_bins/owo-monitor" "$fake_bins/owo-harness-mcp"
 
 out="$scratch_folder/out"
 bash "$package_path" --version 1.2.3 --out "$out" --bin-dir "$fake_bins" > "$scratch_folder/package.log"
 
-names="owo-monitor control-panel owo-harness-mcp owo-statusline owo-harness-macros"
+names="owo-monitor owo-harness-mcp owo-statusline owo-harness-macros"
 
 lists_tarball() {
     local listing
@@ -74,24 +73,23 @@ check "owo-harness-mcp tarball holds the binary under libexec" \
     lists_tarball "$out/owo-harness-mcp-1.2.3-aarch64-apple-darwin.tar.gz" "owo-harness-mcp-1.2.3/libexec/owo-harness-mcp"
 check "owo-harness-mcp tarball has no bin/ entry" \
     bash -c '! tar -tzf "$1" | grep -q "/bin/"' _ "$out/owo-harness-mcp-1.2.3-aarch64-apple-darwin.tar.gz"
-check "control-panel tarball holds the binary under libexec" \
-    lists_tarball "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz" "control-panel-1.2.3/libexec/control-panel"
-check "control-panel tarball has no bin/ entry" \
-    bash -c '! tar -tzf "$1" | grep -q "/bin/"' _ "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz"
-check "control-panel tarball holds the web page" \
-    lists_tarball "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz" "control-panel-1.2.3/web/index.html"
-check "control-panel tarball leaves out the web tests" \
-    bash -c '! tar -tzf "$1" | grep -q "/web/test"' _ "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz"
-check "control-panel tarball holds the drop-in component manifest" \
-    lists_tarball "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz" "control-panel-1.2.3/share/owo/components/harness.json"
-check "control-panel tarball holds the harness config schema" \
-    lists_tarball "$out/control-panel-1.2.3-aarch64-apple-darwin.tar.gz" "control-panel-1.2.3/share/owo/schemas/v1/harness.schema.json"
-check "control-panel formula installs share/owo/components/harness.json" \
-    grep -qF '(share/"owo/components").install "share/owo/components/harness.json"' "$out/Formula/control-panel.rb"
-check "control-panel formula installs share/owo/schemas/v1/harness.schema.json" \
-    grep -qF '(share/"owo/schemas/v1").install "share/owo/schemas/v1/harness.schema.json"' "$out/Formula/control-panel.rb"
-check "control-panel formula caveats omit retired standalone serve command" \
-    bash -c '! grep -qF "control-panel serve" "$1"' _ "$out/Formula/control-panel.rb"
+check "no retired panel formula or tarball" bash -c 'test ! -e "$1/Formula/control-panel.rb" && test ! -e "$1/control-panel-1.2.3-aarch64-apple-darwin.tar.gz"' _ "$out"
+check "Harness manifest advertises no web surface" python3 -c '
+import json, sys, tarfile
+with tarfile.open(sys.argv[1]) as archive:
+    assert not any("/web/" in path for path in archive.getnames())
+    manifest = json.load(archive.extractfile("owo-harness-mcp-1.2.3/share/owo/components/harness.json"))
+    assert "ui_surface" not in manifest
+    assert manifest["binary_path"] == "libexec/owo-harness-mcp"
+' "$out/owo-harness-mcp-1.2.3-aarch64-apple-darwin.tar.gz"
+check "owo-harness-mcp tarball holds the drop-in component manifest" \
+    lists_tarball "$out/owo-harness-mcp-1.2.3-aarch64-apple-darwin.tar.gz" "owo-harness-mcp-1.2.3/share/owo/components/harness.json"
+check "owo-harness-mcp tarball holds the harness config schema" \
+    lists_tarball "$out/owo-harness-mcp-1.2.3-aarch64-apple-darwin.tar.gz" "owo-harness-mcp-1.2.3/share/owo/schemas/v1/harness.schema.json"
+check "owo-harness-mcp formula installs share/owo/components/harness.json" \
+    grep -qF '(share/"owo/components").install "share/owo/components/harness.json"' "$out/Formula/owo-harness-mcp.rb"
+check "owo-harness-mcp formula installs share/owo/schemas/v1/harness.schema.json" \
+    grep -qF '(share/"owo/schemas/v1").install "share/owo/schemas/v1/harness.schema.json"' "$out/Formula/owo-harness-mcp.rb"
 check "owo-statusline tarball holds statusline.py under libexec" \
     lists_tarball "$out/owo-statusline-1.2.3-aarch64-apple-darwin.tar.gz" "owo-statusline-1.2.3/libexec/statusline.py"
 check "owo-harness-macros tarball holds the macros" \

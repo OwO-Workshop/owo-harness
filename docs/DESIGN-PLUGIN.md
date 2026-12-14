@@ -22,7 +22,7 @@
    - Move **15 situational rules** into single-source-of-truth on-demand homes (`guides/workflow.md`, `guides/audits.md`, `guides/programming.md`, `guides/voice.md`, `skills/artifact/SKILL.md`).
    - Retire **2 obsolete rules** (`RULE-002` pull-only clone note, `RULE-051` "User-invoked skills").
 3. **One-CLI Companion Tools (`libexec/`):**
-   - `tools/monitor` (`libexec/owo-monitor`, invoked via `owo monitor`), `tools/control-panel` (`libexec/control-panel`, opened via `owo ui harness`), `tools/mcp` (`owo mcp --service harness`), `tools/statusline`, and `tools/macros` stay off `$PATH` under `libexec/`.
+   - `tools/monitor` (`libexec/owo-monitor`, invoked via `owo monitor`), `tools/mcp` (`owo mcp --service harness`), `tools/statusline`, and `tools/macros` stay off `$PATH` under `libexec/`.
 
 ### Why Every Other Option Was Rejected
 - **Prototype A (Marketplace + manual `agy` installs):** `agy plugin` has **no `update` command** (`list|import|install|uninstall|enable|disable|validate|link` only), leaves `claude` and `agy` on drifting SHAs, and leaves `ponytail` silently broken in Antigravity (`rules 0 · hooks 0` verified live via `agy plugin validate`).
@@ -80,7 +80,7 @@ OwO-Workshop/owo-harness/
 │   ├── clean-slate-audit/SKILL.md
 │   ├── cleanup-comments/SKILL.md
 │   ├── agent-fuzzing/{SKILL.md,DIALS.md}
-│   ├── control-panel/SKILL.md
+│   ├── harness-setup/SKILL.md
 │   ├── wipe-agent-context/SKILL.md
 │   └── drive-to-clean-slate/SKILL.md
 └── tools/                              # Existing tools kept untouched (candidate for future OwO Mux integration)
@@ -93,7 +93,7 @@ OwO-Workshop/owo-harness/
     ├── macros/
     ├── install-wizard/
     ├── monitor/
-    └── control-panel/
+    └── mcp/
 ```
 
 ### Key Adapter Contracts

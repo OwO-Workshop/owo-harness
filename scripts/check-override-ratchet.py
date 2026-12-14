@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """ADR-0001 override governance ratchet linter for owo-harness.
 
-Enforces the five structural ceilings pinned in `scripts/override-ceiling.json`:
+Enforces the three structural ceilings pinned in `scripts/override-ceiling.json`:
 1. `tools/monitor/src/main.rs` total LOC.
-2. `tools/control-panel/web/theme.js` total LOC.
-3. `tools/control-panel/web/shared.css` total LOC.
-4. Inline Python LOC embedded in hook guard shell scripts (`secret-guard.sh`, `git-guard.sh`).
-5. Closed file allowlist for hand-rolled TOML parsers.
+2. Inline Python LOC embedded in hook guard shell scripts (`secret-guard.sh`, `git-guard.sh`).
+3. Closed file allowlist for hand-rolled TOML parsers.
 """
 
 from __future__ import annotations
@@ -195,10 +193,6 @@ def main(argv: list[str] | None = None) -> int:
 
     monitor_path = validate_string(config, "monitor_main_path", config_path)
     max_monitor = validate_non_neg_int(config, "max_monitor_main_loc", config_path)
-    theme_path = validate_string(config, "theme_js_path", config_path)
-    max_theme = validate_non_neg_int(config, "max_theme_js_loc", config_path)
-    shared_css_path = validate_string(config, "shared_css_path", config_path)
-    max_shared_css = validate_non_neg_int(config, "max_shared_css_loc", config_path)
     guard_paths = validate_string_list(config, "inline_python_guard_paths", config_path)
     max_inline_py = validate_non_neg_int(config, "max_inline_python_guard_loc", config_path)
     toml_allowlist = validate_string_list(config, "hand_rolled_toml_parser_allowlist", config_path)
@@ -208,10 +202,6 @@ def main(argv: list[str] | None = None) -> int:
         for val in (
             monitor_path,
             max_monitor,
-            theme_path,
-            max_theme,
-            shared_css_path,
-            max_shared_css,
             guard_paths,
             max_inline_py,
             toml_allowlist,
@@ -220,15 +210,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     assert monitor_path is not None and max_monitor is not None
-    assert theme_path is not None and max_theme is not None
-    assert shared_css_path is not None and max_shared_css is not None
     assert guard_paths is not None and max_inline_py is not None
     assert toml_allowlist is not None
 
     monitor_loc = measure_loc(repo_root, monitor_path)
-    theme_loc = measure_loc(repo_root, theme_path)
-    shared_css_loc = measure_loc(repo_root, shared_css_path)
-    if monitor_loc is None or theme_loc is None or shared_css_loc is None:
+    if monitor_loc is None:
         return 2
 
     inline_py_total = 0
@@ -257,8 +243,6 @@ def main(argv: list[str] | None = None) -> int:
             hints.append(f"ratchet-down hint: lower {key} from {limit} to {actual}")
 
     check_ceiling(monitor_path, "max_monitor_main_loc", monitor_loc, max_monitor)
-    check_ceiling(theme_path, "max_theme_js_loc", theme_loc, max_theme)
-    check_ceiling(shared_css_path, "max_shared_css_loc", shared_css_loc, max_shared_css)
     check_ceiling(
         "inline-python-guards", "max_inline_python_guard_loc", inline_py_total, max_inline_py
     )
@@ -284,8 +268,6 @@ def main(argv: list[str] | None = None) -> int:
 
     print(
         f"override-ratchet ok: monitor_main={monitor_loc}/{max_monitor}, "
-        f"theme_js={theme_loc}/{max_theme}, "
-        f"shared_css={shared_css_loc}/{max_shared_css}, "
         f"inline_py_guards={inline_py_total}/{max_inline_py}, "
         f"toml_parsers={len(found_toml)}/{len(toml_allowlist)} allowlisted"
     )

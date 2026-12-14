@@ -89,12 +89,13 @@ expected_skills = {
     "./skills/clean-slate-audit",
     "./skills/cleanup-comments",
     "./skills/agent-fuzzing",
-    "./skills/control-panel",
+    "./skills/harness-setup",
     "./skills/wipe-agent-context",
     "./skills/owo",
     "./skills/drive-to-clean-slate",
     "./skills/explainer-video",
 }
+assert not os.path.exists(os.path.join(root, "tools/control-panel"))
 assert set(pj["skills"]) == expected_skills, (pj["skills"], expected_skills)
 
 # Root hooks.json (Antigravity native named top-level keys, no "hooks" wrapper)
