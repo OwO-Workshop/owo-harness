@@ -1,6 +1,6 @@
 ---
 name: artifact
-description: "Artifacts & FigJam diagrams: put plans, reports, reviews, audits, research, or diagrams in an artifact and auto-open via artifact.sh."
+description: "Artifacts: show plans, reports, reviews, or audits using pictures, FigJam diagrams, and tables over paragraphs; auto-open via artifact.sh."
 ---
 
 # Artifact
@@ -28,6 +28,10 @@ Run it even where a hook already opened the artifact - a second open within 30 s
 **RULE-049 - Diagrams look like FigJam**
 
 A diagram in an artifact looks like a FigJam board: sticky notes and rounded shapes in soft colours, curved connector arrows, short plain labels, on a light dotted canvas.
+
+**RULE-054 - Show, don't tell**
+
+Show, don't tell: use pictures, FigJam-like diagrams (`RULE-049`), and tables over paragraphs. Cut walls of prose - turn flows, state machines, layouts, and architectures into diagrams or screenshots, and turn comparisons, specs, or multi-item lists into scannable tables. Keep prose to short captions or 1-2 line callouts.
 
 ## Practical notes
 

@@ -118,7 +118,7 @@ non_core_rules=(
     RULE-020 RULE-021 RULE-022 RULE-023 RULE-027
     RULE-028 RULE-029 RULE-034 RULE-036 RULE-039
     RULE-043 RULE-045 RULE-046 RULE-047 RULE-049
-    RULE-051
+    RULE-051 RULE-054
 )
 for rule_id in "${non_core_rules[@]}"; do
     check "rules/AGENTS.md does not define active rule header $rule_id" lacks_rule_header "$agents_md" "$rule_id"
@@ -172,6 +172,9 @@ check "guides/voice.md defines RULE-043" has_rule_header "$voice_md" "RULE-043"
 check "guides/voice.md cites rules/AGENTS.md (RULE-001)" bash -c '
     grep -q "rules/AGENTS.md.*RULE-001" "$1" && ! grep -q "see Rule IDs in" "$1"
 ' _ "$voice_md"
+check "guides/voice.md cross-references RULE-054 in VOICE-027 Layer 2" bash -c '
+    grep -q "Layer 2 (Artifact).*RULE-054" "$1"
+' _ "$voice_md"
 
 # 5e. skills/artifact/SKILL.md
 check_artifact_frontmatter() {
@@ -185,11 +188,17 @@ check_artifact_frontmatter() {
     printf '%s\n' "$frontmatter" | grep -qE '^description:[[:space:]]*.+' || return 1
 }
 check "skills/artifact/SKILL.md has valid agentskills.io YAML frontmatter" check_artifact_frontmatter
-for rule_id in RULE-045 RULE-047 RULE-049; do
+for rule_id in RULE-045 RULE-047 RULE-049 RULE-054; do
     check "skills/artifact/SKILL.md defines $rule_id" has_rule_header "$artifact_skill" "$rule_id"
 done
 check "skills/artifact/SKILL.md mandates artifact-by-default and auto-open without being asked" bash -c '
     grep -qi "by default" "$1" && grep -qi "without waiting to be asked\|without being asked" "$1"
+' _ "$artifact_skill"
+check "skills/artifact/SKILL.md requires show, don't tell with pictures, FigJam-like diagrams, and tables over paragraphs" bash -c '
+    grep -qi "show, don'\''t tell" "$1" &&
+    grep -qi "pictures" "$1" &&
+    grep -qi "FigJam" "$1" &&
+    grep -qi "tables over paragraphs" "$1"
 ' _ "$artifact_skill"
 
 # 6. Obsolete extensions bloat removed; retired IDs & logo verified
