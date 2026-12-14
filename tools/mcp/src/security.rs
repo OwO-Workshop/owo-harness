@@ -137,44 +137,7 @@ pub fn resolve_config_dir() -> Option<PathBuf> {
     Some(home.join(".config").join("owo"))
 }
 
-/// Resolves the canonical `0600` `AF_UNIX` socket path for `owo-harness-mcp` (`control.sock`).
-#[must_use]
-pub fn default_socket_path() -> Option<PathBuf> {
-    if let Some(explicit) = env::var_os("OWO_HARNESS_SOCKET").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(explicit));
-    }
-    socket_path_with_filename("control.sock")
-}
-
-fn socket_path_with_filename(filename: &str) -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let home = env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)?;
-        Some(
-            home.join("Library")
-                .join("Application Support")
-                .join("owo")
-                .join("harness")
-                .join(filename),
-        )
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        if let Some(runtime) = env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-            return Some(
-                PathBuf::from(runtime)
-                    .join("owo")
-                    .join("harness")
-                    .join(filename),
-            );
-        }
-        resolve_owo_home().map(|h| h.join("run").join(filename))
-    }
-}
-
-/// Resolves the on-disk Pillar 5 approvals directory (`approvals/apr_*.json`) for standalone mode.
+/// Resolves the on-disk Pillar 5 approvals directory (`approvals/apr_*.json`).
 #[must_use]
 pub fn default_approvals_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
@@ -1465,7 +1428,7 @@ fn is_secret_string(s: &str) -> bool {
 }
 
 /// Verifies and consumes a single-use on-disk Pillar 5 Micro-Approval Card
-/// (`<approvals_dir>/<token>.json`) for standalone mode when `owod` is absent.
+/// (`<approvals_dir>/<token>.json`) for the local approval check.
 pub fn verify_standalone_approval_token(
     approvals_dir: &Path,
     token: &str,

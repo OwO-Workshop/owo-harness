@@ -78,7 +78,7 @@
     "helloSnapshot": {
       "type": "object",
       "additionalProperties": true,
-      "required": ["theme_preset", "config_rev"],
+      "required": ["config_rev"],
       "properties": {
         "theme_preset": { "$ref": "theme-config.schema.json#/$defs/themePreset" },
         "config_rev": { "type": "integer", "minimum": 0 }
@@ -109,7 +109,7 @@
         "daemon_version": { "type": "string", "minLength": 1, "maxLength": 64 },
         "session_id": { "type": "string", "pattern": "^ses_[0-9a-f]{16,64}$" },
         "max_frame_bytes": { "type": "integer", "minimum": 4096, "maximum": 262144 },
-        "ping_interval_ms": { "type": "integer", "minimum": 1000, "maximum": 60000 },
+        "ping_interval_ms": { "oneOf": [{ "const": 0 }, { "type": "integer", "minimum": 1000, "maximum": 60000 }] },
         "idle_timeout_ms": { "type": "integer", "minimum": 3000, "maximum": 300000 },
         "capabilities": {
           "type": "array",

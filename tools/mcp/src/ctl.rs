@@ -1,7 +1,7 @@
 //! Outbound `owod.sock` (`owo-ctl/v1`) client, `AbilityManifest` builder, inbound
-//! request/notification dispatcher, and Pillar 1 standalone fallback state machine.
+//! request/notification dispatcher, and broker reconnect state machine.
 
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -12,11 +12,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use owo_ctl::logging::{LogLevel, OwoLogger};
 use owo_ctl::{
     AbilityManifest, BackoffConfig, CallerOrigin, ClientIdentity, CommandInvokeParams,
-    CommandInvokeResult, CommandSpec, ConfigChangedParams, CtlClient, CtlError, CtlUnixListener,
+    CommandInvokeResult, CommandSpec, ConfigChangedParams, CtlClient, CtlError,
     DirWatcher, Envelope, ErrorCode, ErrorObject, EventEmitParams, EventSpec, EventSubscribeParams,
     FleetHealthEntry, FleetHealthStatus, HANDSHAKE_TIMEOUT_MS, HealthGetParams, HealthGetResult,
     HealthReportParams, HelloParams, HelloResult, HubDrainingParams, MAX_FRAME_BYTES,
-    MAX_SUN_PATH_BYTES, MIN_PROTOCOL_VERSION_STR, PING_INTERVAL_MS, PROTOCOL_NAME,
+    MIN_PROTOCOL_VERSION_STR, PING_INTERVAL_MS, PROTOCOL_NAME,
     PROTOCOL_VERSION, PROTOCOL_VERSION_STR, PeerAuthPolicy, PeerRole, PollInterest,
     ProtocolVersion, ReconnectMachine, RegisterParams, RegisterResult, RiskTier,
     ServiceHealthStatus, StatePublishParams, SubsystemHealth, SurfaceSpec, ThemePreset,
@@ -28,7 +28,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::ipc::serve_verified_rpc_connection;
 use crate::logging::emit_log;
 use crate::security::{
     HarnessTomlSummary, McpPolicyTier, OwoTomlSummary, contains_secret_payload,
@@ -42,6 +41,7 @@ use crate::tools::{HarnessContext, SERVICE_NAME, is_privileged_action};
 
 /// Capabilities advertised by `owo-harness` in `hello` and `register`.
 const HARNESS_CAPABILITIES: &[&str] = &[
+    "service.call",
     "command.invoke",
     "health.report",
     "state.publish",
@@ -51,6 +51,43 @@ const HARNESS_CAPABILITIES: &[&str] = &[
     "update.drain",
     "lifecycle",
 ];
+
+/// The v2 broker validates the call and appends its destination before forwarding.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForwardedCall {
+    service_id: String,
+    action: String,
+    arguments: Map<String, Value>,
+    timeout_ms: u64,
+    call_stack: Vec<String>,
+    deadline_unix_ms: u64,
+    approval_token: Option<String>,
+    #[serde(rename = "idempotency_key")]
+    _idempotency_key: Option<String>,
+    #[serde(rename = "target_host")]
+    _target_host: Option<String>,
+}
+
+impl ForwardedCall {
+    fn validate(&self) -> Result<(), CtlError> {
+        if self.service_id != SERVICE_NAME
+            || self.call_stack.last() != Some(&self.service_id)
+            || self.timeout_ms == 0
+        {
+            return Err(CtlError::InvalidParams(
+                "invalid Harness service route".into(),
+            ));
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| CtlError::Timeout(format!("cannot verify deadline: {e}")))?;
+        if now.as_millis() >= u128::from(self.deadline_unix_ms) {
+            return Err(CtlError::Timeout("Harness request deadline expired".into()));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,23 +141,21 @@ static NEXT_CTL_APPROVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 /// Terminal lifecycle status returned by [`run_hub_client_loop`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HubClientStatus {
-    /// `owod.sock` is absent, stopped, or unavailable; Pillar 1 standalone `control.sock` serves traffic.
+    /// Shutdown requested, or no valid broker socket path could be resolved.
     Disconnected,
     /// Product was marked draining via `update.drain` before loop exit.
     Draining,
-    /// Halted without reconnect spinning after an `owo-ctl` SemVer mismatch; standalone `control.sock` stays alive.
+    /// Halted without reconnect spinning after an `owo-ctl` SemVer mismatch.
     UnsupportedVersion,
     /// Halted fail-closed after a security, peer-auth, permission, or policy violation (never falls back).
     SecurityHalted,
 }
 
-/// Configuration for the opportunistic outbound `owod.sock` client loop.
+/// Configuration for the outbound `owod.sock` client loop.
 #[derive(Debug, Clone)]
 pub struct HubClientConfig {
     /// Explicit `owod.sock` path; when `None`, resolves via `owo_ctl::resolve_socket_path()` (`SPEC.md` §2.1).
     pub socket_path: Option<PathBuf>,
-    /// Optional direct `control.sock` path advertised in `register.direct_socket_path`.
-    pub direct_socket_path: Option<PathBuf>,
     /// Optional on-disk approvals directory (`approvals/apr_*.json`) for standalone token verification.
     pub approvals_dir: Option<PathBuf>,
     /// Peer authentication policy applied to the `owod.sock` connection.
@@ -145,7 +180,6 @@ impl Default for HubClientConfig {
             .unwrap_or_else(|_| u64::from(std::process::id()));
         Self {
             socket_path: None,
-            direct_socket_path: None,
             approvals_dir: None,
             peer_policy: PeerAuthPolicy::default(),
             backoff: BackoffConfig::default(),
@@ -184,7 +218,7 @@ pub fn is_security_error(err: &CtlError) -> bool {
 pub fn format_unsupported_version_diagnostic(err: &CtlError) -> Option<String> {
     match err {
         CtlError::UnsupportedVersion(data) => Some(format!(
-            "owo-ctl protocol SemVer mismatch: client supports {} (min {}), hub advertised {} (min {}); upgrade via `{}`; halting owod reconnect loop (standalone control.sock stays active)",
+            "owo-ctl protocol SemVer mismatch: client supports {} (min {}), hub advertised {} (min {}); upgrade via `{}`; halting owod reconnect loop",
             data.client_version,
             MIN_PROTOCOL_VERSION_STR,
             data.server_version,
@@ -208,7 +242,7 @@ pub fn format_unsupported_version_diagnostic(err: &CtlError) -> Option<String> {
                 _ => obj.message.clone(),
             };
             Some(format!(
-                "owo-ctl protocol SemVer mismatch: client supports {PROTOCOL_VERSION_STR} (min {MIN_PROTOCOL_VERSION_STR}), {hub_detail}; halting owod reconnect loop (standalone control.sock stays active)"
+                "owo-ctl protocol SemVer mismatch: client supports {PROTOCOL_VERSION_STR} (min {MIN_PROTOCOL_VERSION_STR}), {hub_detail}; halting owod reconnect loop"
             ))
         }
         _ => None,
@@ -234,24 +268,6 @@ pub fn validate_negotiated_hello(
         )));
     }
     Ok(negotiated)
-}
-
-/// Returns `true` ONLY when `err` indicates `owod.sock` is absent (`ENOENT`), stopped
-/// (`ECONNREFUSED`), or temporarily `Unavailable` — the sole conditions permitting Pillar 1
-/// standalone fallback (`MIGRATION.md` §1.4).
-#[must_use]
-pub fn should_fallback_to_standalone(err: &CtlError) -> bool {
-    if is_security_error(err) {
-        return false;
-    }
-    match err {
-        CtlError::Io { source, .. } => matches!(
-            source.kind(),
-            ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::ConnectionReset
-        ),
-        CtlError::Remote(obj) => obj.code == ErrorCode::Unavailable,
-        _ => false,
-    }
 }
 
 /// Builds the full `owo-ctl/v1` [`AbilityManifest`] for `service_id: "harness"`.
@@ -358,15 +374,12 @@ pub fn build_hello_params(instance_id: impl Into<String>) -> HelloParams {
 
 /// Builds the `register` request params advertising the full `harness` [`AbilityManifest`].
 #[must_use]
-pub fn build_register_params(direct_socket_path: Option<&Path>) -> RegisterParams {
-    let direct_path = direct_socket_path
-        .map(|p| p.to_string_lossy().into_owned())
-        .filter(|s| !s.is_empty() && s.len() <= MAX_SUN_PATH_BYTES);
+pub fn build_register_params() -> RegisterParams {
     RegisterParams {
         service_id: SERVICE_NAME.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         pid: std::process::id(),
-        direct_socket_path: direct_path,
+        direct_socket_path: None,
         capabilities: HARNESS_CAPABILITIES
             .iter()
             .map(|cap| (*cap).to_string())
@@ -441,7 +454,7 @@ impl HarnessCtlState {
     }
 
     /// Returns the active theme preset: `owod` theme when connected, falling back to local `owo.toml`
-    /// (or `ThemePreset::OwoBrass`) when `owod` is absent.
+    /// (or `ThemePreset::OwoBrass`) when the broker omits the theme.
     #[must_use]
     pub const fn effective_theme(&self) -> ThemePreset {
         match self.current_theme {
@@ -521,7 +534,7 @@ impl HarnessCtlState {
 
     /// Applies initial snapshot state returned by `owod` in `hello`.
     pub fn apply_hello_snapshot(&mut self, hello: &HelloResult) {
-        self.current_theme = Some(hello.snapshot.theme_preset);
+        self.current_theme = hello.snapshot.theme_preset;
         self.negotiated_protocol_semver = Some(hello.negotiated_protocol_version.to_string());
     }
 
@@ -612,7 +625,7 @@ impl HarnessCtlState {
         peer: &VerifiedPeer,
     ) -> Envelope {
         match method {
-            "command.invoke" => self.handle_command_invoke(id, params, peer),
+            "command.invoke" | "service.call" => self.handle_command_invoke(id, method, params, peer),
             "health.get" => self.handle_health_get(id, params),
             "theme.set" => self.handle_theme_set_req(id, params),
             "update.prepare" => self.handle_update_prepare(id, params),
@@ -707,6 +720,7 @@ impl HarnessCtlState {
     fn handle_command_invoke(
         &self,
         id: u64,
+        method: &str,
         params: Map<String, Value>,
         peer: &VerifiedPeer,
     ) -> Envelope {
@@ -721,10 +735,28 @@ impl HarnessCtlState {
             };
         }
 
-        // 2. Parse and validate `command.invoke` payload.
-        let req = match parse_params(id, "command.invoke", params, CommandInvokeParams::validate) {
-            Ok(p) => p,
-            Err(env) => return env,
+        // Both wire formats use the same approval checks and tool handler.
+        let req = if method == "service.call" {
+            let call = match parse_params(id, method, params, ForwardedCall::validate) {
+                Ok(call) => call,
+                Err(env) => return env,
+            };
+            let request = CommandInvokeParams {
+                command: format!("{SERVICE_NAME}.{}", call.action),
+                arguments: call.arguments,
+                approval_token: call.approval_token,
+                // The broker can clamp timeouts below the legacy 100 ms minimum.
+                timeout_ms: None,
+            };
+            if let Err(err) = request.validate() {
+                return Envelope::ResErr { id, error: err.to_error_object() };
+            }
+            request
+        } else {
+            match parse_params(id, method, params, CommandInvokeParams::validate) {
+                Ok(p) => p,
+                Err(env) => return env,
+            }
         };
 
         let Some(action) = req.command.strip_prefix("harness.") else {
@@ -864,6 +896,9 @@ impl HarnessCtlState {
                         }
                     }
                 };
+                if method == "service.call" {
+                    return Envelope::ResOk { id, result: output };
+                }
                 let result = CommandInvokeResult {
                     command: req.command,
                     service_id: SERVICE_NAME.to_string(),
@@ -1014,13 +1049,12 @@ impl HarnessCtlState {
 pub fn perform_hello_and_register<S: Read + Write>(
     client: &mut CtlClient<S>,
     instance_id: impl Into<String>,
-    direct_socket_path: Option<&Path>,
 ) -> Result<(HelloResult, RegisterResult), CtlError> {
     let hello_params = build_hello_params(instance_id);
     let hello_res = client.handshake(&hello_params)?;
     let _ = validate_negotiated_hello(&hello_params, &hello_res)?;
 
-    let reg_params = build_register_params(direct_socket_path);
+    let reg_params = build_register_params();
     reg_params.validate()?;
     let reg_val = serde_json::to_value(&reg_params)
         .map_err(|err| CtlError::InvalidFrame(format!("serialize register: {err}")))?;
@@ -1156,14 +1190,14 @@ fn connect_and_register_session(
         CtlClient::connect_with_policy(sock_path, config.io_timeout, &config.peer_policy)?;
     reconnect.on_transport_connected();
     let (hello_res, _reg_res) =
-        perform_hello_and_register(&mut client, instance_id, config.direct_socket_path.as_deref())?;
+        perform_hello_and_register(&mut client, instance_id)?;
     if hello_res.capabilities.iter().any(|cap| cap == "event.subscribe") {
         subscribe_config_and_theme_events(&mut client)?;
     }
     Ok((client, hello_res))
 }
 
-/// Runs the opportunistic outbound `owod.sock` (`owo-ctl/v1`) client loop until `shutdown` is set
+/// Runs the outbound `owod.sock` (`owo-ctl/v1`) client loop until `shutdown` is set
 /// or a fail-closed security error halts the loop into [`HubClientStatus::SecurityHalted`].
 pub fn run_hub_client_loop(
     ctx: Arc<HarnessContext>,
@@ -1346,86 +1380,6 @@ pub fn run_hub_client_loop(
     }
 
     HubClientStatus::Disconnected
-}
-
-/// Runs the local `0600` `AF_UNIX` `control.sock` Service RPC v1 accept loop until `shutdown` is set.
-pub fn run_control_socket_loop(
-    listener: &CtlUnixListener,
-    ctx: Arc<HarnessContext>,
-    shutdown: Arc<AtomicBool>,
-    poll_timeout: Duration,
-) {
-    if let Err(err) = listener.set_nonblocking(true) {
-        let mut fields = Map::new();
-        fields.insert("error".into(), Value::String(err.to_string()));
-        emit_log(None, LogLevel::Error, "harness::mcp", "rpc.accept_error", fields);
-        eprintln!("owo-harness-mcp: failed to set control.sock nonblocking: {err}");
-        return;
-    }
-    let error_backoff = poll_timeout.min(Duration::from_millis(50));
-    while !shutdown.load(Ordering::Acquire) {
-        let ready = match wait_ready(listener.as_raw_fd(), PollInterest::Readable, poll_timeout) {
-            Ok(r) => r,
-            Err(err) => {
-                let mut fields = Map::new();
-                fields.insert("error".into(), Value::String(err.to_string()));
-                emit_log(None, LogLevel::Warn, "harness::mcp", "rpc.poll_error", fields);
-                std::thread::sleep(error_backoff);
-                continue;
-            }
-        };
-        if !ready.readable && !ready.hangup {
-            continue;
-        }
-        if shutdown.load(Ordering::Acquire) {
-            break;
-        }
-        match listener.accept_verified() {
-            Ok((stream, peer)) => {
-                // macOS/BSD inherits O_NONBLOCK from the listener fd; restore blocking I/O for RPC.
-                if let Err(err) = stream.set_nonblocking(false) {
-                    let mut fields = Map::new();
-                    fields.insert("error".into(), Value::String(err.to_string()));
-                    emit_log(None, LogLevel::Warn, "harness::mcp", "rpc.connection_error", fields);
-                    continue;
-                }
-                let handler = Arc::clone(&ctx);
-                if let Err(e) = std::thread::Builder::new()
-                    .name("owo-harness-rpc".to_string())
-                    .spawn(move || {
-                        if let Err(err) =
-                            serve_verified_rpc_connection(stream, peer, handler.as_ref())
-                        {
-                            let mut fields = Map::new();
-                            fields.insert("error".into(), Value::String(err.to_string()));
-                            emit_log(
-                                None,
-                                LogLevel::Warn,
-                                "harness::mcp",
-                                "rpc.connection_error",
-                                fields,
-                            );
-                            eprintln!("owo-harness-mcp: rpc connection error: {err}");
-                        }
-                    })
-                {
-                    eprintln!("owo-harness-mcp: failed to spawn rpc worker: {e}");
-                }
-            }
-            Err(CtlError::Io { ref source, .. })
-                if matches!(source.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
-            {
-                continue;
-            }
-            Err(e) => {
-                let mut fields = Map::new();
-                fields.insert("error".into(), Value::String(e.to_string()));
-                emit_log(None, LogLevel::Warn, "harness::mcp", "rpc.accept_error", fields);
-                eprintln!("owo-harness-mcp: accept error: {e}");
-                std::thread::sleep(error_backoff);
-            }
-        }
-    }
 }
 
 fn parse_params<T: DeserializeOwned>(

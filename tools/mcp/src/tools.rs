@@ -116,7 +116,7 @@ impl SyncRequest {
     }
 }
 
-/// Shared privilege classification used by both `owod.sock` (`ctl.rs`) and direct `control.sock`.
+/// Shared privilege classification used by Control and the tool handler.
 pub(crate) fn is_privileged_action(
     action: &str,
     args: &Map<String, Value>,

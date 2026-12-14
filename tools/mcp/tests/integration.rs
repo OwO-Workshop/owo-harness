@@ -590,7 +590,12 @@ fn cli_rejects_retired_stdio_flag_and_supports_metadata_flags() -> Result<(), Bo
         !help_text.contains("--stdio"),
         "--help must not advertise retired --stdio flag: {help_text}"
     );
-    assert!(help_text.contains("--serve-socket"));
+    assert!(!help_text.contains("--serve-socket"));
+    assert!(!help_text.contains("--socket"));
+    for flag in ["--socket", "--serve-socket"] {
+        let retired = Command::new(bin).args([flag, "--help"]).output()?;
+        assert_eq!(retired.status.code(), Some(2));
+    }
     assert!(help_text.contains("--print-tools"));
 
     let version_out = Command::new(bin).arg("--version").output()?;

@@ -5,7 +5,6 @@
   "service_id": "harness",
   "display_name": "OwO Harness",
   "binary_path": "libexec/owo-harness-mcp",
-  "direct_socket": "~/Library/Application Support/owo/harness/control.sock",
   "config_file": "harness.toml",
   "config_schema_path": "share/owo/schemas/v1/harness.schema.json",
   "ui_surface": {

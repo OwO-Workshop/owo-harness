@@ -1,53 +1,27 @@
-//! `owo-harness-mcp` CLI entry point:
-//! - `--serve-socket [path]` (default): peer-authenticated `0600` `AF_UNIX` Service RPC v1
-//!   endpoint + opportunistic `owo-ctl/v1` (`owod.sock`) hub client.
-//! - `--print-tools`: prints canonical `owo_harness_*` tool descriptors as JSON.
+//! Outbound OwO Control service for Harness and Monitor.
 
 use std::env;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::thread;
-use std::time::Duration;
 
 use owo_ctl::logging::LogLevel;
-use owo_harness_mcp::ctl::{
-    HubClientConfig, HubClientStatus, run_control_socket_loop, run_hub_client_loop,
-};
-use owo_harness_mcp::ipc::bind_secure_unix_socket;
+use owo_harness_mcp::ctl::{HubClientConfig, HubClientStatus, run_hub_client_loop};
 use owo_harness_mcp::logging::{emit_log, init_global_logger};
-use owo_harness_mcp::security::{
-    default_approvals_dir, default_socket_path, resolve_config_dir, resolve_owo_home,
-};
+use owo_harness_mcp::security::{default_approvals_dir, resolve_config_dir, resolve_owo_home};
 use owo_harness_mcp::tools::HarnessContext;
 use serde_json::{Map, Value};
 
 enum Mode {
-    ServeSocket(Option<PathBuf>),
+    Serve,
     PrintTools,
     Help,
     Version,
 }
 
 fn parse_args() -> Result<Mode, String> {
-    let mut args = env::args().skip(1).peekable();
-    let mut mode = Mode::ServeSocket(None);
-    while let Some(arg) = args.next() {
+    let mut mode = Mode::Serve;
+    for arg in env::args().skip(1) {
         match arg.as_str() {
-            "--serve-socket" => {
-                let maybe_path = if args.peek().is_some_and(|next| !next.starts_with('-')) {
-                    args.next().map(PathBuf::from)
-                } else {
-                    None
-                };
-                mode = Mode::ServeSocket(maybe_path);
-            }
-            "--socket" => {
-                let path = args
-                    .next()
-                    .ok_or_else(|| "--socket requires a path argument".to_string())?;
-                mode = Mode::ServeSocket(Some(PathBuf::from(path)));
-            }
             "--print-tools" => mode = Mode::PrintTools,
             "-h" | "--help" => return Ok(Mode::Help),
             "-V" | "--version" => return Ok(Mode::Version),
@@ -66,14 +40,13 @@ fn main() {
         }
     };
 
-    let explicit_path = match mode {
+    match mode {
         Mode::Help => {
             println!(
                 "owo-harness-mcp {}\n\
-                 Pillar 5 0600 AF_UNIX Service RPC v1 endpoint and owo-ctl/v1 client for OwO Harness.\n\n\
+                 Register OwO Harness with owod over OwO Control.\n\n\
                  Usage:\n\
-                   owo-harness-mcp [--serve-socket [PATH]]\n\
-                   owo-harness-mcp --socket PATH\n\
+                   owo-harness-mcp\n\
                    owo-harness-mcp --print-tools\n\
                    owo-harness-mcp --help | --version",
                 env!("CARGO_PKG_VERSION")
@@ -95,7 +68,7 @@ fn main() {
             }
             return;
         }
-        Mode::ServeSocket(path) => path,
+        Mode::Serve => {}
     };
 
     let Some(owo_home) = resolve_owo_home() else {
@@ -110,75 +83,53 @@ fn main() {
     let _ = init_global_logger(&config_dir);
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
 
-    let Some(socket_path) = explicit_path.or_else(default_socket_path) else {
-        eprintln!("owo-harness-mcp: cannot resolve default socket path");
-        std::process::exit(1);
-    };
-    let listener = match bind_secure_unix_socket(&socket_path) {
-        Ok(l) => l,
-        Err(e) => {
-            let mut fields = Map::new();
-            fields.insert("error".into(), Value::String(e.to_string()));
-            emit_log(None, LogLevel::Error, "harness::mcp", "socket.bind_failed", fields);
-            eprintln!("owo-harness-mcp: {e}");
-            std::process::exit(1);
-        }
-    };
+    if env::var_os("OWO_DISABLE_HUB").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        eprintln!("owo-harness-mcp: OWO_DISABLE_HUB=1 disables the required Control connection");
+        std::process::exit(2);
+    }
     {
         let mut fields = Map::new();
         fields.insert(
             "version".into(),
             Value::String(env!("CARGO_PKG_VERSION").into()),
         );
-        emit_log(None, LogLevel::Info, "harness::mcp", "daemon.started", fields);
+        emit_log(
+            None,
+            LogLevel::Info,
+            "harness::mcp",
+            "daemon.started",
+            fields,
+        );
     }
 
     let shutdown = Arc::new(AtomicBool::new(false));
-    let mut hub_handle = None;
-
-    if env::var_os("OWO_DISABLE_HUB").as_deref() != Some(std::ffi::OsStr::new("1")) {
-        let hub_ctx = Arc::clone(&ctx);
-        let hub_shutdown = Arc::clone(&shutdown);
-        let hub_cfg = HubClientConfig {
-            direct_socket_path: Some(socket_path.clone()),
-            approvals_dir: default_approvals_dir(),
-            ..HubClientConfig::default()
-        };
-        match thread::Builder::new()
-            .name("owo-harness-ctl".to_string())
-            .spawn(move || {
-                let status = run_hub_client_loop(hub_ctx, hub_cfg, hub_shutdown);
-                if status == HubClientStatus::SecurityHalted {
-                    emit_log(
-                        None,
-                        LogLevel::Error,
-                        "harness::ctl",
-                        "hub.security_halted",
-                        Map::new(),
-                    );
-                    eprintln!(
-                        "owo-harness-mcp: owod.sock client halted on security violation (fail-closed)"
-                    );
-                }
-            })
+    let config = HubClientConfig {
+        approvals_dir: default_approvals_dir(),
+        ..HubClientConfig::default()
+    };
+    let status = run_hub_client_loop(ctx, config, Arc::clone(&shutdown));
+    match status {
+        HubClientStatus::Draining | HubClientStatus::Disconnected
+            if shutdown.load(std::sync::atomic::Ordering::Acquire) =>
         {
-            Ok(handle) => hub_handle = Some(handle),
-            Err(e) => eprintln!("owo-harness-mcp: failed to spawn owod.sock client: {e}"),
+            emit_log(
+                None,
+                LogLevel::Info,
+                "harness::mcp",
+                "daemon.stopped",
+                Map::new(),
+            );
+        }
+        _ => {
+            eprintln!("owo-harness-mcp: Control client stopped ({status:?})");
+            emit_log(
+                None,
+                LogLevel::Error,
+                "harness::ctl",
+                "hub.halted",
+                Map::new(),
+            );
+            std::process::exit(1);
         }
     }
-
-    run_control_socket_loop(&listener, ctx, shutdown, Duration::from_millis(100));
-
-    if let Some(handle) = hub_handle
-        && handle.join().is_err()
-    {
-        emit_log(
-            None,
-            LogLevel::Warn,
-            "harness::ctl",
-            "hub.thread_panicked",
-            Map::new(),
-        );
-    }
-    emit_log(None, LogLevel::Info, "harness::mcp", "daemon.stopped", Map::new());
 }
