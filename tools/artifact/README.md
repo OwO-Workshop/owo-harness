@@ -32,9 +32,9 @@ A **remote session** is one with no screen of its own: an SSH session (`SSH_CONN
 
 | Session | URL | HTML file |
 |---|---|---|
-| Local, in OwO Mux (`TERM_PROGRAM=OwOMux` or live `OWO_MUX_SOCKET`, `ARTIFACT_OPENER` unset) | opens with `open` (macOS) or `xdg-open` (Linux) | opens in OwO Mux via `owo mux artifact open --path <file> --title <title>` (`owo-ctl/v1` IPC), falling back to `open` or `xdg-open` if the socket is missing, unsafe, or stale |
-| Local | opens with `open` (macOS) or `xdg-open` (Linux) | opens with `open` or `xdg-open` |
-| Remote | launches nothing, prints the URL - a clickable OSC 8 link when a terminal reads the output | launches nothing, prints `artifact pull <host>` (never invokes `owo mux` over SSH even if `TERM_PROGRAM=OwOMux` or `OWO_MUX_SOCKET` is set, because OwO Mux opens local laptop filesystem paths and discovers `artifact pull <host>` passively from PTY output) |
+| Local with `owo` on PATH | opens with `open` or `xdg-open` | `owo ptyd artifact_open --json '{"path":"/absolute/report.html"}'` through OwO Control |
+| Local without `owo` or with `opener = "browser"` | system browser | system browser |
+| Remote | prints a clickable URL | prints `artifact pull <host>` without launching a viewer |
 | Remote, in a remote editor's terminal (`VSCODE_IPC_HOOK_CLI` and `BROWSER` set) | its `BROWSER` helper opens it on the laptop, and the block prints | as Remote |
 
 `artifact pull <host>`, typed on the laptop, fetches the host's `latest.html` over `scp` into the laptop's own `$OWO_HOME/artifacts/` and opens it (trying `.owo/artifacts/latest.html` first and falling back to legacy `context/artifacts/latest.html`). It's short enough to type from memory. `<host>` is the short hostname, or `ARTIFACT_SSH_HOST` when the laptop's ssh config names the box something else - export it in the box's shell profile. A laptop without this harness runs the long form: `scp <host>:.owo/artifacts/latest.html /tmp/ && open /tmp/latest.html`.
@@ -59,9 +59,10 @@ What a script can't do: open anything on the human's laptop from a remote sessio
 | `OWO_ARTIFACT_HISTORY_DIR` | `$OWO_HOME/artifacts` | runtime override for `[artifact].history_dir` |
 | `OWO_ARTIFACT_DEDUP_WINDOW_SECS` | `30` | runtime override for `[artifact].dedup_window_secs` (`0..=300`) |
 | `OWO_ARTIFACT_STRICT_CSP` | `true` | runtime override for `[artifact].strict_csp` (`true` or `false`) |
-| `OWO_MUX_SOCKET` | `~/Library/Application Support/owo/mux/control.sock` (with `owod.sock` hub preference) | explicit OwO Mux Unix control socket path for local HTML artifacts (validated as a user-only, non-symlink socket with no group/other permissions before dispatching to OwO Mux) |
-| `OWO_MUX_BIN` | `owo-mux` on `PATH` (or standard macOS install paths) | explicit `owo-mux` executable path (set empty to disable OwO Mux lookup) |
-| `TERM_PROGRAM` | terminal-provided | when set to `OwOMux` in a local session, routes HTML artifacts through OwO Mux's default `control.sock` while still printing the canonical `📄 Artifact - <title>` block |
+
+Local HTML uses the same owner as `owo_ptyd_artifact_open` in MCP. The legacy `owo-mux` setting now uses Control in any terminal. The helper ignores private Mux socket settings. If your installed Core predates `ptyd.artifact_open`, set `OWO_ARTIFACT_OPENER=browser` until you upgrade.
+
+After a dispatch error or timeout, check for a viewer before retrying. The helper prints a recovery command and returns an error. A repeated hook within the deduplication window reports the unconfirmed result without another dispatch. Run `artifact latest` to explicitly reopen.
 
 ## Install
 
