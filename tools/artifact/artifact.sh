@@ -17,7 +17,6 @@ _owo_env_history_dir="${OWO_ARTIFACT_HISTORY_DIR:-}"
 _owo_env_dedup="${OWO_ARTIFACT_DEDUP_WINDOW_SECS:-}"
 _owo_env_strict_csp="${OWO_ARTIFACT_STRICT_CSP:-}"
 source "$_owo_lib_dir/owo-home.sh"
-source "$_owo_lib_dir/owo-mux.sh"
 unset _owo_script _owo_dir _owo_lib_dir
 
 _artifact_file_mode() {
@@ -388,34 +387,21 @@ write_opened_stamp() {
     fi
 }
 
-# Opens a local HTML artifact inside OwO Mux's docked Artifact panel when active.
-# ARTIFACT_OPENER env always takes precedence; artifact.opener = "browser" skips Mux;
-# artifact.opener = "owo-mux" probes Mux even outside TERM_PROGRAM=OwOMux; unsafe/stale sockets fail closed.
-open_in_owo_mux() {
-    local title="$1"
-    local target="$2"
-    [ -z "${ARTIFACT_OPENER:-}" ] || return 1
-    [ "$ARTIFACT_CONFIG_OPENER" != "browser" ] || return 1
-    ! is_url "$target" || return 1
-    if [ "$ARTIFACT_CONFIG_OPENER" != "owo-mux" ] && [ "${TERM_PROGRAM:-}" != "OwOMux" ] && [ -z "${OWO_MUX_SOCKET:-}" ]; then
-        return 1
-    fi
-    can_use_owo_mux || return 1
-    local mux_bin socket_path target_dir target_path="$target"
-    mux_bin="$(owo_mux_bin)" || return 1
-    socket_path="$(owo_mux_socket_path)" || return 1
-    case "$target_path" in
-        /*) ;;
-        *)
-            target_dir="$(CDPATH='' cd -P -- "$(dirname -- "$target_path")" 2>/dev/null && pwd)" || return 1
-            target_path="$target_dir/$(basename -- "$target_path")"
-            ;;
-    esac
-    set -- ctl --socket "$socket_path" artifact open --path "$target_path"
-    if [ -n "$(printf '%s' "$title" | tr -d '[:space:]')" ]; then
-        set -- "$@" --title "$title"
-    fi
-    "$mux_bin" "$@" < /dev/null > /dev/null 2>&1
+# Control owns local HTML in any terminal, including legacy opener=owo-mux.
+# Check the reply because a text preview alone does not confirm a viewer launch.
+open_in_control() {
+    local payload reply
+    payload="$(python3 -c 'import json, os, sys; print(json.dumps({"path": os.path.abspath(sys.argv[1])}))' "$1")" || return 1
+    reply="$(owo ptyd artifact_open --json "$payload" < /dev/null)" || return 1
+    python3 -c '
+import json, sys
+try:
+    reply = json.load(sys.stdin)
+except ValueError:
+    sys.exit("Invalid artifact response from OwO Control")
+if not isinstance(reply, dict) or reply.get("opened") is not True or reply.get("path") != json.loads(sys.argv[1])["path"]:
+    sys.exit("OwO Control did not confirm the requested file")
+' "$payload" <<< "$reply"
 }
 
 # Opens the target where the human is, or prints the block that tells them how
@@ -454,13 +440,26 @@ open_target() {
     if [ "${3:-}" = quiet-repeat ] && [ -f "$OPENED_STAMP" ]; then
         read -r last_time last_target < "$OPENED_STAMP" || true
         case "$last_time" in '' | *[!0-9]*) last_time=0 ;; esac
+        if [ "$last_target" = "unconfirmed:$target" ] && [ $((now - last_time)) -lt "$QUIET_SECONDS" ] &&
+            [ -z "${ARTIFACT_OPENER:-}" ] && [ "$ARTIFACT_CONFIG_OPENER" != browser ]; then
+            print_block "$title" "$block_line"
+            fail "Previous open unconfirmed. Use artifact latest to explicitly retry."
+        fi
         if [ "$last_target" = "$target" ] && [ $((now - last_time)) -lt "$QUIET_SECONDS" ]; then
             print_block "$title" "$block_line"
             return 0
         fi
     fi
 
-    if ! open_in_owo_mux "$title" "$target"; then
+    if [ -z "${ARTIFACT_OPENER:-}" ] && [ "$ARTIFACT_CONFIG_OPENER" != browser ] &&
+        ! is_url "$target" && command -v owo > /dev/null 2>&1; then
+        if ! open_in_control "$target"; then
+            # Record uncertainty separately so the next hook cannot report success or retry.
+            write_opened_stamp "$(date +%s)" "unconfirmed:$target"
+            print_block "$title" "$block_line"
+            fail "OwO Control could not confirm the open. If no viewer appeared, run the line above."
+        fi
+    else
         local opener="${ARTIFACT_OPENER:-$(default_opener)}"
         if ! command -v "$opener" > /dev/null 2>&1; then
             print_block "$title" "$block_line"
