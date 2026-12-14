@@ -47,7 +47,7 @@ Back verified claims with exact proof (`command` + output line or `file:line`) t
 **VOICE-027 - Two-layer progressive disclosure**
 
 - **Layer 1 (Chat):** 1-2 sentence verdict + <=3-4 bullets of blockers, risks, or next actions + artifact link. Never re-summarize an artifact's body in chat (`RULE-045`).
-- **Layer 2 (Artifact):** Takeaway headings, comparison tables, and an appendix for raw logs or diffs. Label drill-down links with scope counts ("14 endpoints, 3 failed").
+- **Layer 2 (Artifact):** Lead with pictures, FigJam-like diagrams (`RULE-049`), takeaway headings, and comparison tables over paragraphs (`RULE-054` in `skills/artifact/SKILL.md`), with an appendix for raw logs or diffs. Label drill-down links with scope counts ("14 endpoints, 3 failed").
 
 **VOICE-028 - Sound like a sharp human, not a chatbot**
 
