@@ -75,7 +75,7 @@ owo ui hardware/setup --detach --json
 owo ui print/jobs --detach --json
 ```
 
-- **Canonical surfaces:** `config` (shared `owo.toml`, themes, profiles, MCP policy view), `mux`, `speak`, `hardware` (Terminal & Pad configurator via `owo-hw-broker`), `macros` (OwO Macros hotkeys, keypad profiles, actions, permissions), `room` (OwO Room host control plane, knocking room & co-working), `maker` (OwO Maker local CAD/ECAD/Blender/DFM), `harness`, `install` (3-zone add-on installer), `approve` (Micro-Approval Cards), and `print` (OwO Print). Unknown surfaces and invalid subpaths (`..`, control chars, segments starting with `-`, > 128 bytes) fail closed.
+- **Canonical surfaces:** `config` (shared `owo.toml`, themes, profiles, MCP policy view), `mux`, `speak`, `hardware` (Terminal & Pad configurator via `owo-hw-broker`), `macros` (OwO Macros hotkeys, keypad profiles, actions, permissions), `room` (OwO Room host control plane, knocking room & co-working), `maker` (OwO Maker local CAD/ECAD/Blender/DFM), `install` (3-zone add-on installer), `approve` (Micro-Approval Cards), and `print` (OwO Print). Unknown surfaces and invalid subpaths (`..`, control chars, segments starting with `-`, > 128 bytes) fail closed.
 - **Launcher flags:**
   - `--detach`: return once the surface is open (Mux handoff complete or loopback server up and browser tab launched); daemons always pass `--detach`.
   - `--json`: print one JSON object `{"opened_in": "mux" | "browser" | "none", "url"?: "<loopback url>"}` (`"none"` with `--no-open`; `url` is present for `"browser"` and `"none"`).
