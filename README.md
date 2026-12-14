@@ -5,7 +5,7 @@
 [![Zero-Network Core](https://img.shields.io/badge/Zero--Network-Core-39C5CF?style=flat-square&labelColor=17191D)](.owo-spec/CHARTER.md)
 [![Security-to-a-Fault](https://img.shields.io/badge/Security-Fail_Closed-7C5CFF?style=flat-square&labelColor=17191D)](.owo-spec/policies/security.md)
 
-Agent-agnostic native plugin harness (~4.6 KB always-on core rules, zero-token guard hooks, on-demand programming/voice/workflow/audit guides, skills, SHA-pinned upstream packs), status line, and the native Apple Silicon Rust TUI dashboard (**OwO Monitor**) - Layer 0 of **[The OwO Line](https://constdecimalserrno.dev/owo/)**.
+Agent-agnostic native plugin harness (~4.6 KB always-on core rules, zero-token guard hooks, on-demand programming/voice/workflow/audit guides, skills, SHA-pinned upstream packs), status line, and the native Apple Silicon Rust TUI dashboard (**OwO Monitor**) - Layer 0 of **[The OwO Line](https://owoworkshop.dev)**.
 
 > Works with any CLI or MCP coding agent - Claude Code, Codex, Antigravity, OpenCode, Goose, Cursor, Aider, or your own shell scripts. Free and open source forever, zero telemetry, zero vendor lock-in.
 
@@ -13,20 +13,17 @@ We dogfood **OwO Harness** to build every repository in `OwO-Workshop`. Host bin
 
 ## The OwO Line
 
-Every tool in **[The OwO Line](https://constdecimalserrno.dev/owo/)** works standalone with zero lock-in and shares one visual language, charter, and security contract.
+Every tool in **[The OwO Line](https://owoworkshop.dev)** works standalone with zero lock-in and shares one visual language, charter, and security contract.
 
 | Layer | Product(s) | Repository | What it does |
 |---|---|---|---|
-| **Common Hub** | **OwO Spec** | [`OwO-Workshop/owo-spec`](https://github.com/OwO-Workshop/owo-spec) | Master charter, security & Apple Silicon policies, product design docs, JSON Schemas (`schemas/v1/`), Brand Kit, tokens, shared `themes/`, zero-network local WebView `ui-kit/` |
 | **Layer 0** | **OwO Harness & OwO Monitor** *(this repo)* | **[`OwO-Workshop/owo-harness`](https://github.com/OwO-Workshop/owo-harness)** | **Agent-agnostic native plugin rules, skills, guides, status line, browser control panel, and native Apple Silicon Rust TUI keep-awake dashboard** |
-| **Layer 1 (Control)** | **OwO Control**, `owo` CLI, `owo ui` & `owo mcp` | [`OwO-Workshop/owo-control`](https://github.com/OwO-Workshop/owo-control) | Unified `owo` CLI, on-demand local WebView UI (`owo ui <product>` via `OwO Mux` `WKWebView` or hardened loopback browser), `owo-config-core`, standalone zero-network `owo mcp` router, `owo-hw-broker`, 3-zone verified installer |
-| **Layer 1 (Cockpit)** | **OwO Mux & OwO Buddy** | [`OwO-Workshop/owo-mux`](https://github.com/OwO-Workshop/owo-mux) | Native Apple Silicon Rust/GPUI Metal multiplexer for parallel local & remote SSH agent sessions with clean-room 2-color pixel companions |
-| **Layer 1 (Voice)** | **OwO Speak** | [`OwO-Workshop/owo-speak`](https://github.com/OwO-Workshop/owo-speak) | Native Apple Silicon zero-network local dictation and encrypted `.owoe` raw meeting transcription |
-| **Layer 2 (Hardware)** | **OwO Terminal & OwO Pad** | [`OwO-Workshop/owo-hardware`](https://github.com/OwO-Workshop/owo-hardware) | 100% FOSS (`build123d` + `KiCad 10` + `Blender 5.2.1 LTS`) CNC aluminum/brass AMOLED/audio companion (`ESP32-S3`) and snap-on 3-key hot-swap keypad (`RP2040`/QMK), configured via `owo ui hardware` (+ static web fallback) |
-| **Layer 2 (Dev)** | **OwO Macros** | [`OwO-Workshop/owo-macros`](https://github.com/OwO-Workshop/owo-macros) | Headless macOS global-hotkey & macro daemon (`OwO Macros.app`, `owo ui macros`, `owo_macros_*` MCP) |
-| **Layer 2 (Dev)** | **OwO Room** | [`OwO-Workshop/owo-room`](https://github.com/OwO-Workshop/owo-room) | Local-first, zero-cloud direct P2P WebRTC voice, video, screen-share & terminal co-working daemon (`libexec/owo-roomd`, `owo room`, `owo ui room`, `owo_room_*` MCP) |
-| **Layer 2 (Maker)** | **OwO Maker** | [`OwO-Workshop/owo-maker`](https://github.com/OwO-Workshop/owo-maker) | Local-only `ADR-0014` `build123d` MCAD, `KiCad 10` ECAD, `Blender` & offline PCBWay/DFM toolchain (`owo-maker`, `owo ui maker`, `owo_maker_*` MCP) |
-| **Layer 2 (Maker)** | **OwO Print** | [`OwO-Workshop/owo-print`](https://github.com/OwO-Workshop/owo-print) | Lean standalone LAN-only 3D printer control & headless slicing (`owo-print`, `owo-printd`, `owo ui print`, `owo_print_*` MCP) |
+| **Layer 1 (Core & Cockpit)** | **OwO Core, OwO Mux & OwO Buddy** | [`OwO-Workshop/owo-core`](https://github.com/OwO-Workshop/owo-core) | Unified Rust workspace: `owod` `AF_UNIX` microkernel, `owo` CLI & `owo mcp` bridge, `owo-ptyd`, `owo-hw-broker`, 120Hz Apple Silicon Metal cockpit (**OwO Mux**), and optional local Metal LLM companion (**OwO Buddy**) |
+| **Layer 1 (Voice)** | **OwO Speak** | [`OwO-Workshop/owo-speak`](https://github.com/OwO-Workshop/owo-speak) | Native Swift / CoreML / ANE zero-network local dictation, floating pill, encrypted `.owoe` meeting transcription, and sandboxed virtual camera overlay (`OwO Speak.app`) |
+| **Layer 2 (Input)** | **OwO Macros** | [`OwO-Workshop/owo-macros`](https://github.com/OwO-Workshop/owo-macros) | Native macOS global-hotkey (`CGEventTap`) & USB HID keypad macro router (`OwO Macros.app`) and shared `OwoCtlSwift` library |
+| **Distribution** | **Homebrew Tap** | [`OwO-Workshop/homebrew-owo`](https://github.com/OwO-Workshop/homebrew-owo) | Official Apple Silicon Homebrew tap (`brew tap OwO-Workshop/owo`) for formulas and signed desktop casks |
+| **Web** | **OwO Workshop Site** | [`OwO-Workshop/owo-site`](https://github.com/OwO-Workshop/owo-site) | Zero-build static landing page and documentation home for **[owoworkshop.dev](https://owoworkshop.dev)** |
+| **Hardware** | **OwO Hardware — coming later** | — | Planned open-source hardware stack; the host `owo-hw-broker` simulator and lease stack already ship in `owo-core` |
 
 ## Works with Any Agent
 
@@ -118,10 +115,10 @@ For architectural rationale and contracts, see [`docs/DESIGN-PLUGIN.md`](docs/DE
   - `tools/control-panel/` — Harness control panel web bundle (mounted in `owo ui harness` via `share/owo/components/harness.json`) and zero-dependency Rust CLI helper.
   - `tools/statusline/` — stdlib Python status-line writer feeding `$OWO_HOME/cache/usage.txt`.
   - `tools/artifact/`, `tools/macros/`, `tools/ticket-close/`, `tools/aliases/`, `tools/lib/` — shell tools with opt-in `owo-mux` bridge support.
-- `.owo-spec/` — read-only synced mirror of [`OwO-Workshop/owo-spec`](https://github.com/OwO-Workshop/owo-spec) verified in CI (`check-owo-spec.yml`). See [`.owo-spec/products/owo-harness.md`](.owo-spec/products/owo-harness.md) for the full product design doc.
+- `.owo-spec/` — bundled charter, policies, schemas, and product design docs. See [`.owo-spec/products/owo-harness.md`](.owo-spec/products/owo-harness.md) for the full product design doc.
 
 ## License, Governance & Non-Affiliation
 
 - **License:** [MIT License](LICENSE) (No CLA - Inbound = Outbound).
 - **Governance:** [Master Charter](.owo-spec/CHARTER.md) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [Trademark Policy](TRADEMARK.md)
-- **Non-Affiliation:** **The OwO Line** (`OwO Harness`, `OwO Monitor`, `OwO Control`, `OwO Mux`, `OwO Speak`, `OwO Terminal`, `OwO Pad`, `OwO Macros`, `OwO Room`, `OwO Maker`, `OwO Print`) is an independent open-source project by [`constdecimalserrno`](https://constdecimalserrno.dev/owo/) (`@const_errno`). It is **not affiliated with, endorsed by, or sponsored by OWO / OWO Game (Boreal Technology S.L.)**, maker of wearable haptic gaming vests. `Claude` (Anthropic), `Codex` (OpenAI), `Antigravity` (Google), `Cursor`, and other third-party names are trademarks of their respective owners and are used strictly for nominative compatibility.
+- **Non-Affiliation:** **The OwO Line** (`OwO Core`, `OwO Mux`, `OwO Buddy`, `OwO Speak`, `OwO Macros`, `OwO Harness`, `OwO Monitor`, `OwO Hardware`) is an independent open-source project by [`constdecimalserrno`](https://owoworkshop.dev) (`@const_errno`). It is **not affiliated with, endorsed by, or sponsored by OWO / OWO Game (Boreal Technology S.L.)**, maker of wearable haptic gaming vests. `Claude` (Anthropic), `Codex` (OpenAI), `Antigravity` (Google), `Cursor`, and other third-party names are trademarks of their respective owners and are used strictly for nominative compatibility.
