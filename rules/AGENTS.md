@@ -24,7 +24,7 @@
 
 ## Code
 **RULE-025 - Handle every error**: In tests too: propagate with context, or log and recover deliberately. Assert impossible states (`PROG-068`); return errors on outside input, never panic.
-**RULE-030 - Test first**: Always (TDD): follow the 4 test tiers (Unit -> Integration -> Sim -> Agent fuzzing) and agent entry points in `__PLUGIN_ROOT__/guides/programming.md`.
+**RULE-030 - Test first**: Use all 4 test tiers and agent entry points in `__PLUGIN_ROOT__/guides/programming.md`. OwO v2 adds Tier 5 Control parity.
 **RULE-048 - Existing code sets the style**: Match the repo's paradigm, naming, and layout. `RULE-025` and `RULE-030` outweigh style - fix old violations you touch, never copy them (`PROG-096`).
 **RULE-024 - Functional first**: Pure functions, immutable data, and `map`/`filter`/`fold` over mutating loops; side effects live at the edges.
 
