@@ -4,7 +4,7 @@
 //!    `LOCAL_PEERPID` PTY ancestry denial, and Pillar 5 `prompt-user` `approval_token` gate
 //! 3. `health.get` / `health.report`, `config.changed`, `theme.set`, `update.prepare`,
 //!    `update.drain`, and `hub.draining` over a real `0600` `AF_UNIX` mock `owod.sock`
-//! 4. Pillar 1 standalone `control.sock` fallback vs fail-closed `SecurityHalted`
+//! 4. Broker reconnect, lifecycle shutdown and fail-closed security behavior
 
 use std::error::Error;
 use std::fs;
@@ -27,16 +27,11 @@ use owo_ctl::{
 use owo_harness_mcp::ctl::{
     HarnessCtlState, HubClientConfig, HubClientStatus, build_ability_manifest, build_hello_params,
     build_register_params, format_unsupported_version_diagnostic, is_security_error,
-    perform_hello_and_register, run_control_socket_loop, run_hub_client_loop, send_health_report,
-    should_fallback_to_standalone, validate_negotiated_hello,
-};
-use owo_harness_mcp::ipc::{
-    PingResult, RpcRequest, RpcResponse, SERVICE_RPC_SEMVER, ServiceDescribeResult,
-    bind_secure_unix_socket, connect_verified, read_frame as read_ndjson_frame,
-    serve_rpc_connection, write_frame as write_ndjson_frame,
+    perform_hello_and_register, run_hub_client_loop, send_health_report,
+    validate_negotiated_hello,
 };
 use owo_harness_mcp::security::{
-    McpPolicyTier, default_socket_path, load_harness_mcp_policy,
+    McpPolicyTier, load_harness_mcp_policy,
 };
 use owo_harness_mcp::state::STATE_KEY_SUMMARY;
 use owo_harness_mcp::tools::{HarnessContext, resolve_monitor_bin_with, resolve_sync_bin_with};
@@ -168,7 +163,15 @@ fn hello_and_register_conform_to_hello_schema_and_ability_manifest() -> Result<(
 
     let manifest = build_ability_manifest();
     manifest.validate()?;
-    assert!(manifest.commands.len() >= 9);
+    let mut documented: Vec<_> = include_str!("../README.md")
+        .lines()
+        .filter(|line| line.starts_with("| `owo_harness_"))
+        .filter_map(|line| line.split('`').nth(3))
+        .collect();
+    let mut advertised: Vec<_> = manifest.commands.iter().map(|c| c.name.as_str()).collect();
+    documented.sort_unstable();
+    advertised.sort_unstable();
+    assert_eq!(advertised, documented, "Harness command inventory drift");
     assert!(
         manifest
             .commands
@@ -203,7 +206,7 @@ fn hello_and_register_conform_to_hello_schema_and_ability_manifest() -> Result<(
     assert!(!manifest.events.is_empty());
     assert!(manifest.surfaces.iter().any(|s| s.surface == "harness"));
 
-    let register = build_register_params(Some(Path::new("/tmp/control.sock")));
+    let register = build_register_params();
     register.validate()?;
     assert_eq!(register.service_id, "harness");
     let reg_val = serde_json::to_value(&register)?;
@@ -623,7 +626,7 @@ fn outbound_owod_sock_handshake_register_and_inbound_handlers_round_trip()
                 &ServerConfig::default(),
                 "ses_0123456789abcdef".to_string(),
                 HelloSnapshot {
-                    theme_preset: ThemePreset::OwoBrass,
+                    theme_preset: Some(ThemePreset::OwoBrass),
                     config_rev: 1,
                 },
             )
@@ -799,7 +802,7 @@ fn outbound_owod_sock_handshake_register_and_inbound_handlers_round_trip()
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
     let mut state = HarnessCtlState::new(ctx, Some(approvals_dir));
     let mut client = CtlClient::connect(&sock_path, Duration::from_secs(2))?;
-    let (hello_res, reg_res) = perform_hello_and_register(&mut client, "harness-test-hub", None)?;
+    let (hello_res, reg_res) = perform_hello_and_register(&mut client, "harness-test-hub")?;
     assert!(reg_res.registered);
     state.apply_hello_snapshot(&hello_res);
     send_health_report(&mut client, &state.build_health_report())?;
@@ -828,19 +831,7 @@ fn outbound_owod_sock_handshake_register_and_inbound_handlers_round_trip()
 }
 
 #[test]
-fn standalone_control_sock_works_without_owod_and_security_errors_halt_without_fallback()
--> Result<(), Box<dyn Error>> {
-    // 1. Canonical default socket path uses `control.sock`.
-    if let Some(def) = default_socket_path()
-        && std::env::var_os("OWO_HARNESS_SOCKET").is_none()
-    {
-        assert_eq!(
-            def.file_name().and_then(|n| n.to_str()),
-            Some("control.sock")
-        );
-    }
-
-    // 2. Security error classification never permits standalone fallback.
+fn security_halts_while_absent_broker_allows_shutdown() -> Result<(), Box<dyn Error>> {
     for sec_err in [
         CtlError::PeerUidMismatch {
             peer_uid: 999,
@@ -856,13 +847,7 @@ fn standalone_control_sock_works_without_owod_and_security_errors_halt_without_f
         CtlError::Remote(ErrorObject::new(ErrorCode::SecretRejected, "secret")),
     ] {
         assert!(is_security_error(&sec_err), "expected security error: {sec_err}");
-        assert!(
-            !should_fallback_to_standalone(&sec_err),
-            "security error must NEVER trigger standalone fallback: {sec_err}"
-        );
     }
-
-    // Absent / refused / Unavailable permit Pillar 1 standalone fallback.
     for avail_err in [
         CtlError::io(
             "connect",
@@ -875,10 +860,9 @@ fn standalone_control_sock_works_without_owod_and_security_errors_halt_without_f
         CtlError::Remote(ErrorObject::new(ErrorCode::Unavailable, "draining")),
     ] {
         assert!(!is_security_error(&avail_err));
-        assert!(should_fallback_to_standalone(&avail_err));
+        assert!(!is_security_error(&avail_err));
     }
 
-    // 3. When owod.sock is absent, standalone control.sock serves Service RPC v1 normally.
     let tmp = TempDir::new("standalone")?;
     let (owo_home, config_dir, _) = setup_harness_fixture(tmp.path(), None)?;
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
@@ -904,34 +888,8 @@ fn standalone_control_sock_works_without_owod_and_security_errors_halt_without_f
         )
     });
 
-    let control_sock = tmp.path().join("h").join("control.sock");
-    let listener = bind_secure_unix_socket(&control_sock)?;
-    let rpc_ctx = Arc::clone(&ctx);
-    let rpc_handle = thread::spawn(move || -> Result<(), String> {
-        let (stream, _) = listener.accept_verified().map_err(|e| e.to_string())?;
-        serve_rpc_connection(stream, rpc_ctx.as_ref())
-    });
-
-    let (stream, _) = connect_verified(&control_sock, Duration::from_secs(2))?;
-    let mut writer = stream.try_clone()?;
-    let mut reader = std::io::BufReader::new(stream);
-    write_ndjson_frame(
-        &mut writer,
-        &RpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: json!(1),
-            method: "ping".to_string(),
-            params: json!({}),
-        },
-    )?;
-    let resp: RpcResponse = read_ndjson_frame(&mut reader)?.ok_or("missing ping response")?;
-    let ping: PingResult = serde_json::from_value(resp.result.ok_or("missing ping result")?)?;
-    assert!(ping.ok);
-    assert_eq!(ping.service, "harness");
-    drop(writer);
-    drop(reader);
-    rpc_handle.join().map_err(|_| "rpc panicked")??;
-
+    thread::sleep(Duration::from_millis(70));
+    assert!(!hub_handle.is_finished());
     shutdown.store(true, Ordering::Relaxed);
     let absent_status = hub_handle.join().map_err(|_| "hub panicked")?;
     assert_eq!(absent_status, HubClientStatus::Disconnected);
@@ -1447,7 +1405,7 @@ fn hub_client_publishes_live_state_to_mock_owod_and_sanitizes_secrets() -> Resul
         &ServerConfig::default(),
         "ses_0123456789abcd01".to_string(),
         HelloSnapshot {
-            theme_preset: ThemePreset::OwoBrass,
+            theme_preset: Some(ThemePreset::OwoBrass),
             config_rev: 1,
         },
     )?;
@@ -1587,7 +1545,7 @@ fn hub_client_halts_on_remote_security_error_and_fallback_honors_usage_tsv_path(
         &ServerConfig::default(),
         "ses_0123456789abcd02".to_string(),
         HelloSnapshot {
-            theme_preset: ThemePreset::OwoBrass,
+            theme_preset: Some(ThemePreset::OwoBrass),
             config_rev: 1,
         },
     )?;
@@ -1759,7 +1717,7 @@ fn sample_hello_result(
         idle_timeout_ms: 45_000,
         capabilities: vec!["command.invoke".to_string()],
         snapshot: HelloSnapshot {
-            theme_preset: ThemePreset::OwoBrass,
+            theme_preset: Some(ThemePreset::OwoBrass),
             config_rev: 1,
         },
     }
@@ -1855,8 +1813,6 @@ fn semver_hello_params_snapshot_and_unsupported_version_classification() -> Resu
     assert_eq!(remote_err.error_code(), ErrorCode::UnsupportedVersion);
     assert!(!is_security_error(&local_err));
     assert!(!is_security_error(&remote_err));
-    assert!(!should_fallback_to_standalone(&local_err));
-    assert!(!should_fallback_to_standalone(&remote_err));
     assert!(
         format_unsupported_version_diagnostic(&CtlError::Remote(ErrorObject::new(
             ErrorCode::Unavailable,
@@ -1878,28 +1834,13 @@ fn semver_hello_params_snapshot_and_unsupported_version_classification() -> Resu
 }
 
 #[test]
-fn hub_client_halts_non_spinning_on_unsupported_version_while_control_sock_stays_alive()
+fn hub_client_halts_non_spinning_on_unsupported_version()
 -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("semver-mismatch")?;
     let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
 
-    // Start standalone control.sock in its own dir (separate from owod.sock's .owod.lock)
-    // to prove it stays alive during owod version mismatch.
-    let control_dir = tmp.path().join("ctrl");
     let hub_dir = tmp.path().join("hub");
-    fs::create_dir_all(&control_dir)?;
-    fs::create_dir_all(&hub_dir)?;
-    let control_sock = control_dir.join("control.sock");
-    let control_listener = bind_secure_unix_socket(&control_sock)?;
-    let control_ctx = Arc::clone(&ctx);
-    let control_handle = thread::spawn(move || -> Result<(), String> {
-        let (stream, _) = control_listener
-            .accept_verified()
-            .map_err(|e| e.to_string())?;
-        serve_rpc_connection(stream, control_ctx.as_ref())
-    });
-
     // Mock owod.sock that rejects hello with ErrorCode::UnsupportedVersion and counts connections.
     let hub_sock = hub_dir.join("owod.sock");
     let hub_listener = CtlUnixListener::bind(&hub_sock)?;
@@ -1933,7 +1874,6 @@ fn hub_client_halts_non_spinning_on_unsupported_version_while_control_sock_stays
     let shutdown = Arc::new(AtomicBool::new(false));
     let cfg = HubClientConfig {
         socket_path: Some(hub_sock),
-        direct_socket_path: Some(control_sock.clone()),
         approvals_dir: Some(approvals_dir),
         backoff: BackoffConfig {
             initial_ms: 10,
@@ -1952,30 +1892,6 @@ fn hub_client_halts_non_spinning_on_unsupported_version_while_control_sock_stays
         "client must halt immediately on UnsupportedVersion without spinning reconnects"
     );
     hub_srv.join().map_err(|_| "hub server panicked")??;
-
-    // Standalone control.sock must still be alive and report protocol_semver: "2.0.0".
-    let (stream, _) = connect_verified(&control_sock, Duration::from_secs(2))?;
-    let mut writer = stream.try_clone()?;
-    let mut reader = std::io::BufReader::new(stream);
-    write_ndjson_frame(
-        &mut writer,
-        &RpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: json!(1),
-            method: "service/describe".to_string(),
-            params: json!({}),
-        },
-    )?;
-    let resp: RpcResponse = read_ndjson_frame(&mut reader)?.ok_or("missing describe response")?;
-    let desc: ServiceDescribeResult =
-        serde_json::from_value(resp.result.ok_or("missing describe result")?)?;
-    assert_eq!(desc.protocol_semver.as_deref(), Some(SERVICE_RPC_SEMVER));
-    assert_eq!(desc.protocol_semver.as_deref(), Some("2.0.0"));
-    drop(writer);
-    drop(reader);
-    control_handle
-        .join()
-        .map_err(|_| "control server panicked")??;
 
     Ok(())
 }
@@ -2003,7 +1919,7 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
                 &server_cfg,
                 "ses_0123456789abcdef".to_string(),
                 HelloSnapshot {
-                    theme_preset: ThemePreset::OwoBrass,
+                    theme_preset: Some(ThemePreset::OwoBrass),
                     config_rev: 1,
                 },
             )
@@ -2036,7 +1952,7 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
     });
 
     let mut client_ok = CtlClient::connect(&sock_ok, Duration::from_secs(2))?;
-    let (hello_res, reg_res) = perform_hello_and_register(&mut client_ok, "harness-sim-ok", None)?;
+    let (hello_res, reg_res) = perform_hello_and_register(&mut client_ok, "harness-sim-ok")?;
     assert!(reg_res.registered);
     let mut state = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir));
     state.apply_hello_snapshot(&hello_res);
@@ -2072,7 +1988,7 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
     });
 
     let mut client_bad = CtlClient::connect(&sock_bad, Duration::from_secs(2))?;
-    let bad_outcome = perform_hello_and_register(&mut client_bad, "harness-sim-bad", None);
+    let bad_outcome = perform_hello_and_register(&mut client_bad, "harness-sim-bad");
     assert!(
         matches!(bad_outcome, Err(CtlError::UnsupportedVersion(_))),
         "expected UnsupportedVersion from rogue 3.0.0 hub, got {bad_outcome:?}"
@@ -2084,6 +2000,7 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
     let manifest_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/owo/components/harness.json");
     let manifest: Value = serde_json::from_str(&fs::read_to_string(&manifest_path)?)?;
+    assert!(manifest.get("direct_socket").is_none());
     assert_eq!(manifest["protocol_version"], json!("2.0.0"));
     assert_eq!(manifest["min_protocol_version"], json!("2.0.0"));
 
@@ -2241,7 +2158,7 @@ fn default_open_policy_unit_and_effective_tier_matrix() -> Result<(), Box<dyn Er
 }
 
 #[test]
-fn sim_policy_toggles_across_owod_and_control_sock() -> Result<(), Box<dyn Error>> {
+fn sim_policy_toggles_across_owod_and_legacy_rpc_fixture() -> Result<(), Box<dyn Error>> {
     use std::io::BufReader;
     use owo_harness_mcp::ipc::{
         RpcRequest, RpcResponse, bind_secure_unix_socket, connect_verified, read_frame,
@@ -2278,7 +2195,7 @@ fn sim_policy_toggles_across_owod_and_control_sock() -> Result<(), Box<dyn Error
         .ok_or_else(|| "missing ctl reply".into())
     };
 
-    // Helper: send one Service RPC v1 tools/call over direct control.sock.
+    // The test-only legacy listener exercises the local policy handler in isolation.
     let invoke_direct = |name: &str, args: Value| -> Result<RpcResponse, Box<dyn Error>> {
         let _ = fs::remove_file(&sock_path);
         let listener = bind_secure_unix_socket(&sock_path)?;
@@ -2306,7 +2223,7 @@ fn sim_policy_toggles_across_owod_and_control_sock() -> Result<(), Box<dyn Error
         Ok(resp)
     };
 
-    // 1. Absent mcp-policy.toml -> Allow on both owod.sock and direct control.sock.
+    // 1. Absent mcp-policy.toml -> Allow on both Control and the isolated fixture.
     assert!(matches!(
         invoke_ctl(1, "harness.request_script_action", json!({ "action": "sync" }), None)?,
         Envelope::ResOk { .. }
@@ -2532,7 +2449,7 @@ fn lifecycle_capability_advertised_in_hello_and_register() -> Result<(), Box<dyn
         );
     }
 
-    let reg = build_register_params(None);
+    let reg = build_register_params();
     reg.validate()?;
     for required in ["command.invoke", "update.prepare", "update.drain", "lifecycle"] {
         assert!(
@@ -2670,73 +2587,71 @@ fn lifecycle_malformed_params_fail_closed_with_invalid_params() -> Result<(), Bo
 }
 
 #[test]
-fn lifecycle_quit_acks_before_exit_and_terminates_both_loops_cleanly() -> Result<(), Box<dyn Error>>
-{
-    let tmp = TempDir::new("life-quit")?;
-    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
-    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
-
+fn broker_only_daemon_reconnects_and_quits_after_ack() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("broker")?;
+    let (owo_home, _, _) = setup_harness_fixture(tmp.path(), None)?;
     let owod_sock = tmp.path().join("r").join("owod.sock");
-    let owod_listener = CtlUnixListener::bind(&owod_sock)?;
-
-    let ctl_sock = tmp.path().join("c").join("control.sock");
-    let ctl_listener = bind_secure_unix_socket(&ctl_sock)?;
-
-    let shutdown = Arc::new(AtomicBool::new(false));
-
-    // Start local control.sock accept loop sharing `shutdown`.
-    let ctl_ctx = Arc::clone(&ctx);
-    let ctl_shutdown = Arc::clone(&shutdown);
-    let ctl_handle = thread::spawn(move || {
-        run_control_socket_loop(
-            &ctl_listener,
-            ctl_ctx,
-            ctl_shutdown,
-            Duration::from_millis(25),
-        );
-    });
-
-    // Verify control.sock is actively serving Service RPC v1 pings before lifecycle.quit.
-    {
-        let (mut rpc_stream, _peer) = connect_verified(&ctl_sock, Duration::from_secs(2))?;
-        let ping_req = RpcRequest {
-            jsonrpc: "2.0".to_string(),
-            id: json!(1),
-            method: "ping".to_string(),
-            params: json!({}),
-        };
-        write_ndjson_frame(&mut rpc_stream, &ping_req)?;
-        let mut reader = std::io::BufReader::new(rpc_stream);
-        let resp: RpcResponse = read_ndjson_frame(&mut reader)?
-            .ok_or("expected ping response from control.sock")?;
-        let ping_res: PingResult = serde_json::from_value(
-            resp.result.ok_or("expected result in ping response")?,
-        )?;
-        assert!(ping_res.ok);
+    let listener = CtlUnixListener::bind(&owod_sock)?;
+    let private = tmp.path().join("c").join("control.sock");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_owo-harness-mcp"))
+        .envs([
+            ("HOME", tmp.path()),
+            ("OWO_HOME", &owo_home),
+            ("OWO_CTL_SOCK", &owod_sock),
+            ("OWO_HARNESS_SOCKET", &private),
+        ])
+        .env_remove("OWO_DISABLE_HUB")
+        .spawn()?;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || -> Result<(), Box<dyn Error>> {
+            for round in 1..=2 {
+                let ready = owo_ctl::wait_ready(
+                    listener.as_raw_fd(),
+                    owo_ctl::PollInterest::Readable,
+                    Duration::from_secs(5),
+                )?;
+                if !ready.readable {
+                    return Err(format!("broker connection {round} timed out").into());
+                }
+                let (stream, peer) = listener.accept_verified()?;
+                stream.set_read_timeout(Some(Duration::from_secs(4)))?;
+                serve_broker_round(stream, peer, &private, round)?;
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some(exit) = child.try_wait()? {
+                    assert!(exit.success());
+                    return Ok(());
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err("daemon did not exit after quit".into());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        },
+    ));
+    if child.try_wait()?.is_none() {
+        child.kill()?;
+        child.wait()?;
     }
+    result.map_err(|_| "broker round panicked")?
+}
 
-    // Start outbound owod.sock loop sharing `shutdown`.
-    let hub_ctx = Arc::clone(&ctx);
-    let hub_shutdown = Arc::clone(&shutdown);
-    let hub_cfg = HubClientConfig {
-        socket_path: Some(owod_sock),
-        direct_socket_path: Some(ctl_sock),
-        approvals_dir: Some(approvals_dir),
-        health_report_interval: Duration::from_secs(60),
-        state_publish_interval: Duration::from_secs(60),
-        io_timeout: Duration::from_millis(100),
-        ..HubClientConfig::default()
-    };
-    let hub_handle = thread::spawn(move || run_hub_client_loop(hub_ctx, hub_cfg, hub_shutdown));
-
-    // Mock owod accepts connection, completes hello + register, consumes initial notifies.
-    let (stream, peer) = owod_listener.accept_verified()?;
+fn serve_broker_round(
+    stream: std::os::unix::net::UnixStream,
+    peer: VerifiedPeer,
+    private: &Path,
+    round: usize,
+) -> Result<(), Box<dyn Error>> {
     let mut session = CtlServerSession::new(stream, peer);
     let hello = session.accept_hello(
-        &ServerConfig::default(),
+        &ServerConfig {
+            ping_interval_ms: 0,
+            ..ServerConfig::default()
+        },
         "ses_0123456789abcdef".to_string(),
         HelloSnapshot {
-            theme_preset: ThemePreset::OwoBrass,
+            theme_preset: None,
             config_rev: 1,
         },
     )?;
@@ -2749,6 +2664,19 @@ fn lifecycle_quit_acks_before_exit_and_terminates_both_loops_cleanly() -> Result
     let reg: RegisterParams = serde_json::from_value(Value::Object(reg_params))?;
     reg.validate()?;
     assert!(reg.capabilities.iter().any(|c| c == "lifecycle"));
+    if reg.direct_socket_path.is_some() || private.try_exists()? {
+        return Err("Harness offered a private socket".into());
+    }
+    assert_eq!(
+        reg.abilities.commands.len(),
+        HarnessContext::tool_definitions().len()
+    );
+    assert!(
+        reg.abilities
+            .commands
+            .iter()
+            .any(|c| c.name == "harness.monitor_snapshot")
+    );
     let Value::Object(reg_map) = serde_json::to_value(RegisterResult {
         registered: true,
         service_id: reg.service_id,
@@ -2773,7 +2701,33 @@ fn lifecycle_quit_acks_before_exit_and_terminates_both_loops_cleanly() -> Result
     let mut raw_stream = session.into_inner();
     raw_stream.set_read_timeout(Some(Duration::from_secs(3)))?;
 
-    // 1. lifecycle.close_windows returns { closed_count: 0 } and leaves shutdown == false.
+    write_frame(
+        &mut raw_stream,
+        &Envelope::Req {
+            id: 19,
+            method: "service.call".to_string(),
+            params: json_map(json!({
+                "service_id":"harness", "action":"monitor_snapshot", "arguments": {},
+                "timeout_ms":30000, "call_stack":["harness"],
+                "deadline_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis()+30000
+            })),
+        },
+        max_bytes,
+    )?;
+    match read_frame(&mut raw_stream, max_bytes)? {
+        Envelope::ResOk { id: 19, result } => {
+            assert!(result.contains_key("source"), "{result:?}");
+        }
+        other => return Err(format!("unexpected Monitor reply: {other:?}").into()),
+    }
+    println!(
+        "{}",
+        json!({"round":round,"direct_socket":false,"state":"published","monitor":"ok"})
+    );
+    if round == 1 {
+        return Ok(());
+    }
+    // Closing windows must leave the service available for lifecycle.quit.
     write_frame(
         &mut raw_stream,
         &Envelope::Req {
@@ -2789,11 +2743,6 @@ fn lifecycle_quit_acks_before_exit_and_terminates_both_loops_cleanly() -> Result
         }
         other => return Err(format!("unexpected close_windows reply: {other:?}").into()),
     }
-    assert!(
-        !shutdown.load(Ordering::Acquire),
-        "lifecycle.close_windows must not set shutdown"
-    );
-
     // 2. lifecycle.quit MUST flush { accepted: true, exiting: true } BEFORE flipping shutdown.
     write_frame(
         &mut raw_stream,
@@ -2812,19 +2761,49 @@ fn lifecycle_quit_acks_before_exit_and_terminates_both_loops_cleanly() -> Result
         other => return Err(format!("unexpected lifecycle.quit reply: {other:?}").into()),
     }
 
-    // 3. Both owod.sock loop and local control.sock loop exit cleanly.
-    let hub_status = hub_handle
-        .join()
-        .map_err(|_| "hub loop thread panicked")?;
-    assert_eq!(hub_status, HubClientStatus::Disconnected);
-    assert!(
-        shutdown.load(Ordering::Acquire),
-        "shutdown flag must be true after lifecycle.quit ACK"
-    );
+    Ok(())
+}
 
-    ctl_handle
-        .join()
-        .map_err(|_| "control.sock loop thread panicked")?;
-
+#[test]
+fn forwarded_requests_reject_invalid_routes_expired_deadlines_and_denied_mutations()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("forwarded")?;
+    let (home, config, _) = setup_harness_fixture(tmp.path(), None)?;
+    let ctx = Arc::new(HarnessContext::new(home, config.clone(), None));
+    let mut state = HarnessCtlState::new(ctx, None);
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+    let config_path = config.join("harness.toml");
+    let before = fs::read(&config_path)?;
+    let request = json!({
+        "service_id":"harness","action":"keep_awake", "arguments":{"action":"toggle"},
+        "call_stack":["harness"], "timeout_ms":30000,
+        "deadline_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis()+30000
+    });
+    let policy = config.join("mcp-policy.toml");
+    fs::write(&policy, "invalid")?;
+    fs::set_permissions(&policy, fs::Permissions::from_mode(0o600))?;
+    for (changes, expected) in [
+        (json!({"service_id":"other"}), ErrorCode::InvalidParams),
+        (json!({"unknown":true}), ErrorCode::InvalidParams),
+        (json!({"call_stack":["other"]}), ErrorCode::InvalidParams),
+        (json!({"deadline_unix_ms":1}), ErrorCode::Timeout),
+        (json!({}), ErrorCode::PolicyDenied),
+    ] {
+        let mut params = json_map(request.clone());
+        params.extend(json_map(changes));
+        let reply = state.handle_envelope(
+            Envelope::Req {
+                id: 99,
+                method: "service.call".to_string(),
+                params,
+            },
+            &peer,
+        );
+        match reply {
+            Some(Envelope::ResErr { error, .. }) => assert_eq!(error.code, expected),
+            other => return Err(format!("unexpected forwarded reply {other:?}").into()),
+        }
+        assert_eq!(fs::read(&config_path)?, before);
+    }
     Ok(())
 }

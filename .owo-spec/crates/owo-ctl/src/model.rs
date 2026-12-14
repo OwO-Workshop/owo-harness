@@ -569,7 +569,8 @@ impl HelloParams {
 /// Authoritative daemon state snapshot returned inside `hello` responses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HelloSnapshot {
-    pub theme_preset: ThemePreset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_preset: Option<ThemePreset>,
     pub config_rev: u64,
 }
 
@@ -642,9 +643,9 @@ impl HelloResult {
                 self.max_frame_bytes
             )));
         }
-        if !(1_000..=60_000).contains(&self.ping_interval_ms) {
+        if self.ping_interval_ms != 0 && !(1_000..=60_000).contains(&self.ping_interval_ms) {
             return Err(CtlError::InvalidParams(format!(
-                "ping_interval_ms {} outside 1000..=60000",
+                "ping_interval_ms {} must be 0 (App Nap) or 1000..=60000",
                 self.ping_interval_ms
             )));
         }

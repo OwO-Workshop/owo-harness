@@ -1,6 +1,6 @@
 # OwO Harness MCP (`owo-harness-mcp`)
 
-Pillar 5 `0600` `AF_UNIX` **Service RPC v1** endpoint (`control.sock`) and opportunistic **`owo-ctl/v1`** (`owod.sock`) client exposing `owo_harness_*` / `harness.*` abilities (including OwO Monitor telemetry snapshots) via `owo mcp --service harness` / `owo mcp --profile dev`.
+OwO Harness registers its tools and Monitor telemetry with OwO Control through a single outbound connection to `owod.sock`.
 
 ## Tools
 
@@ -29,13 +29,13 @@ Pillar 5 `0600` `AF_UNIX` **Service RPC v1** endpoint (`control.sock`) and oppor
 cargo build --manifest-path tools/mcp/Cargo.toml --release --locked
 ```
 
-- MCP stdio entry point (via the unified One-CLI `owo mcp` facade over `owod.sock` / standalone `control.sock`):
+- MCP stdio entry point (via the unified One-CLI `owo mcp` facade over `owod.sock`):
   ```bash
   owo mcp --service harness
   ```
-- Service RPC v1 over canonical `0600` `AF_UNIX` `control.sock` (`~/Library/Application Support/owo/harness/control.sock`, peer-authenticated via `.owo-spec/crates/owo-ctl`) plus opportunistic outbound `owod.sock` (`owo-ctl/v1`) registration (set `OWO_DISABLE_HUB=1` to skip hub dialing):
+- Start the outbound service. Remove any legacy `--serve-socket`, `--socket`, `OWO_HARNESS_SOCKET` or `OWO_DISABLE_HUB=1` overrides. The old path flags and disabled broker setting now fail at startup.
   ```bash
-  tools/mcp/target/release/owo-harness-mcp --serve-socket
+  tools/mcp/target/release/owo-harness-mcp
   ```
 - Print tool definitions:
   ```bash
@@ -44,8 +44,8 @@ cargo build --manifest-path tools/mcp/Cargo.toml --release --locked
 
 ## Security Invariants
 
-- **Pillar 5 Default-Open Policy & Fail-Closed Integrity:** Missing `~/.config/owo/mcp-policy.toml` defaults open to `allow` (zero approval prompts). Opt-in `prompt-user` (service-level, per-action, or `allow_execution = false`) enforces single-use Pillar 5 `approval_token` verification; opt-in `deny` / `off` / `read-only` blocks actions with `PolicyDenied` on both `owod.sock` and `control.sock`. Any existing tampered/malformed `mcp-policy.toml` (`0644`, symlink, invalid TOML/schema) fails closed to `off`.
-- **Socket Hardening & Fail-Closed Hub Fallback:** Parent directory enforced `0700`, socket enforced `0600` (non-symlink), peer auth via `.owo-spec/crates/owo-ctl` (`getpeereid` + `LOCAL_PEERTOKEN` + `LOCAL_PEERPID` on macOS; `SO_PEERCRED` on Linux). Standalone `control.sock` serves traffic when `owod.sock` is absent/stopped/`Unavailable`, while security errors halt immediately (`SecurityHalted`) without fallback.
+- **Pillar 5 Default-Open Policy & Fail-Closed Integrity:** Missing `~/.config/owo/mcp-policy.toml` defaults open to `allow` (zero approval prompts). Opt-in `prompt-user` (service-level, per-action, or `allow_execution = false`) enforces single-use Pillar 5 `approval_token` verification; opt-in `deny` / `off` / `read-only` blocks actions with `PolicyDenied` through Control. Any existing tampered/malformed `mcp-policy.toml` (`0644`, symlink, invalid TOML/schema) fails closed to `off`.
+- **Broker trust and availability.** The vendored `owo-ctl` client checks peer identity and socket permissions. Unavailable brokers trigger a reconnect with backoff. Trust failures and incompatible versions stop the daemon. Local `owo-monitor --snapshot` remains available independently.
 - **`RULE-036` Secret Guard:** Unconditionally refuses `credentials/`, `secret-access/`, `.env*`, `*.pem`, `*.key`, `*.owoe`, `machine.env`, SSH keys, symlinks, and `..` traversal.
 - **`RULE-025` Error Safety:** `[lints.clippy]` denies `unwrap_used`, `expect_used`, and `panic`.
 
@@ -55,3 +55,15 @@ cargo build --manifest-path tools/mcp/Cargo.toml --release --locked
 cargo test --manifest-path tools/mcp/Cargo.toml --locked
 cargo clippy --manifest-path tools/mcp/Cargo.toml --locked --all-targets -- -D warnings
 ```
+
+### Tier 5 broker replay
+
+Build Core's `owo` and `owod` first. Then run these commands from the Harness checkout, substituting the directory containing both Core binaries.
+
+```bash
+cargo build --manifest-path tools/mcp/Cargo.toml --locked
+cargo build --manifest-path tools/monitor/Cargo.toml --locked
+python3 tools/mcp/tests/broker_replay.py /path/to/core/target/debug
+```
+
+The replay runs an isolated broker twice against one daemon. It verifies the tool inventory, compares stable Monitor fields and a seeded usage counter across the product, CLI, MCP and broker state, and counts writes by a temporary sync fixture. An expired deadline must cause no write. A timeout after dispatch can leave work running. Check the outcome before retrying. Reconnection must never replay the write.
