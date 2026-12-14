@@ -45,7 +45,7 @@ owo harness doctor
 | `owo harness doctor` | Read-only health check (plugin validation, duplicate rules/plugins, `ponytail` `webhookUrl`, `secret-deny.txt` `0600`, opt-in `permissions.deny` advice). |
 | `owo harness sync --uninstall` | Restore latest `migrate-*` backup and remove staged `owo-harness` while preserving `$OWO_HOME` personal data. |
 
-Companion tools under `tools/` (`libexec/owo-monitor`, `libexec/control-panel`, `statusline`, `macros`, `artifact`) are invoked via the One-CLI (`owo monitor`, `owo ui harness`, `owo mcp --service harness`) and can be installed via step 6 below. See [`docs/DESIGN-PLUGIN.md`](docs/DESIGN-PLUGIN.md) for architecture details.
+Companion tools under `tools/` (`libexec/owo-monitor`, `libexec/owo-harness-mcp`, `statusline`, `macros`, `artifact`) are invoked via the One-CLI (`owo monitor`, `owo mcp --service harness`) and can be installed via step 6 below. See [`docs/DESIGN-PLUGIN.md`](docs/DESIGN-PLUGIN.md) for architecture details.
 
 ---
 
@@ -78,7 +78,7 @@ Only `harness/` is this repo. The rest belongs to this machine and stays out of 
 
 ## What you show the human
 
-Every message you send the human during the install opens with the sticky install checklist, then holds the cards for the moment: the install card, a step report, a failure, or the final summary. The templates and their rules are in `tools/install-wizard/screens.md` - read it from `/tmp/harness-install/tools/install-wizard/screens.md` right after step 0's clone. Where `cargo` is installed, show them in the browser control panel instead: follow `/tmp/harness-install/skills/control-panel/SKILL.md` with entry point `install`, and its page stands in for the cards.
+Every message you send the human during the install opens with the sticky install checklist, then holds the cards for the moment: the install card, a step report, a failure, or the final summary. The templates and their rules are in `tools/install-wizard/screens.md` - read it from `/tmp/harness-install/tools/install-wizard/screens.md` right after step 0's clone.
 
 ## 0. Clone, ask, and optionally wipe
 
@@ -228,7 +228,7 @@ Macros: follow `$OWO_HOME/harness/tools/macros/README.md`. Binding the keys goes
 
 Artifact helper: nothing to build - the script ships in `$OWO_HOME/harness/tools/artifact/`, opens via `open` on macOS and `xdg-open` on Linux, and the `artifact` alias came with the aliases.
 
-Control panel & OwO UI: install prebuilt off `$PATH` on Apple Silicon via `brew install OwO-Workshop/owo/control-panel` (or build `tools/control-panel` from source). Open harness setup via `owo ui harness` or the `control-panel` skill (spelled per your harness's Skill call fact in `$OWO_HOME/harnesses.md`). For OwO Line product configs, local WebViews (`owo ui <product>`), MCP (`owo mcp --service harness`), and default-open `allow` / opt-in Pillar 5 `prompt-user` Micro-Approval Cards, agents use the shipped `owo` skill (`skills/owo/SKILL.md`).
+Harness setup runs in the native plugin. See [harness-setup](skills/harness-setup/SKILL.md) for the installation, doctor and upgrade workflows. The MCP companion ships the service manifest and configuration schema. If an old Homebrew panel still owns these files, unlink that formula before linking the MCP companion.
 
 Check: a new shell has `artifact`, `monitor`, and `caffeine` (resolving to `owo monitor`), `bash "$OWO_HOME/harness/tools/statusline/test.sh"` ends with `all checks passed`, the statusline (if wired) shows in a new session and writes `$OWO_HOME/cache/usage.txt` once a session with plan limits has run, and `bash "$OWO_HOME/harness/tools/artifact/test.sh"` ends with `all checks passed`.
 
@@ -266,14 +266,14 @@ Then, for each non-plugin harness in `$OWO_HOME/harnesses.md`:
 - Re-copy the rules with `__PLUGIN_ROOT__` expanded and extensions appended: `{ sed "s|__PLUGIN_ROOT__|$OWO_HOME/harness|g" "$OWO_HOME/harness/rules/AGENTS.md"; cat "$OWO_HOME/extensions/rules.md"; } > <its global rules file>`.
 - Skill links update on their own. Copies get re-copied. A new skill folder, shipped or your own, gets linked by Harness wiring.
 - Cloned packs in `packs/` check out the updated pinned SHA from `.claude-plugin/marketplace.json`.
-- If the pull changed `tools/monitor/` or `tools/control-panel/`, update them via `brew upgrade owo-monitor control-panel` or rebuild from source (`cargo build --manifest-path "$OWO_HOME/harness/tools/<crate>/Cargo.toml" --release --locked`).
+- If the pull changed `tools/monitor/` or `tools/mcp/`, update them via `brew upgrade owo-monitor owo-harness-mcp` or rebuild from source (`cargo build --manifest-path "$OWO_HOME/harness/tools/<crate>/Cargo.toml" --release --locked`).
 - Before bumping a pack that ships executable hooks (like `ponytail`), inspect what changed in its hooks via `owo harness sync bump` (`EXT-017` in `docs/DESIGN-PLUGIN.md`).
 
 Check: `owo harness doctor` reports healthy for plugin-managed harnesses; for non-plugin harnesses, `{ sed "s|__PLUGIN_ROOT__|$OWO_HOME/harness|g" "$OWO_HOME/harness/rules/AGENTS.md"; cat "$OWO_HOME/extensions/rules.md"; } | diff - <each global rules file>` prints nothing.
 
 ### Migrating from `~/context`
 
-Existing installs at `~/context` keep working with no manual changes: whenever `OWO_HOME` is unset and `~/.owo` does not exist, `tools/lib/owo-home.sh`, `libexec/owo-monitor`, `statusline.py`, and `libexec/control-panel` automatically resolve `$OWO_HOME` to `~/context`.
+Existing installs at `~/context` keep working with no manual changes: whenever `OWO_HOME` is unset and `~/.owo` does not exist, `tools/lib/owo-home.sh`, `libexec/owo-monitor`, `statusline.py`, and `libexec/owo-harness-mcp` automatically resolve `$OWO_HOME` to `~/context`.
 
 To migrate a machine to the default `~/.owo` layout:
 

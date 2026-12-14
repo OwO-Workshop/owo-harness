@@ -135,7 +135,6 @@ check "scripts/ci.sh rejects unknown flags" check_unknown_flag_fails
 check "scripts/ci.sh invokes test-check-unit-graph.sh" grep -qF "templates/repo/test-check-unit-graph.sh" "$ci_script"
 check "scripts/ci.sh runs shellcheck on production scripts" grep -qF "shellcheck -S warning" "$ci_script"
 check "tools/monitor/Cargo.toml denies unwrap_used, expect_used, and panic" check_cargo_clippy_lints "$repo_root/tools/monitor/Cargo.toml"
-check "tools/control-panel/Cargo.toml denies unwrap_used, expect_used, and panic" check_cargo_clippy_lints "$repo_root/tools/control-panel/Cargo.toml"
 
 if [ "$failure_count" -ne 0 ]; then
     echo "FAILED: $failure_count check(s) failed." >&2

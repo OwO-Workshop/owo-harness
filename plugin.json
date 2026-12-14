@@ -16,7 +16,7 @@
     "./skills/clean-slate-audit",
     "./skills/cleanup-comments",
     "./skills/agent-fuzzing",
-    "./skills/control-panel",
+    "./skills/harness-setup",
     "./skills/wipe-agent-context",
     "./skills/owo",
     "./skills/drive-to-clean-slate",

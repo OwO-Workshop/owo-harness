@@ -480,9 +480,9 @@ owo_ui_open() {
             ;;
     esac
     case "$surface" in
-        config | mux | speak | hardware | macros | maker | harness | install | approve | print | room) ;;
+        config | mux | speak | hardware | macros | maker | install | approve | print | room) ;;
         *)
-            printf '%s\n' "owo_ui_open: unknown ui surface (expected config, mux, speak, hardware, macros, maker, harness, install, approve, print, or room)" >&2
+            printf '%s\n' "owo_ui_open: unknown ui surface (expected config, mux, speak, hardware, macros, maker, install, approve, print, or room)" >&2
             return 1
             ;;
     esac

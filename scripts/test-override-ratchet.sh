@@ -11,10 +11,8 @@ trap 'rm -rf -- "$tmp_dir"' EXIT
 
 make_fixture() {
     local root="$1"
-    mkdir -p "$root/tools/monitor/src" "$root/tools/control-panel/web" "$root/scripts" "$root/tools/artifact"
+    mkdir -p "$root/tools/monitor/src" "$root/scripts" "$root/tools/artifact"
     printf 'fn main() {}\n' > "$root/tools/monitor/src/main.rs"
-    printf '// theme\n' > "$root/tools/control-panel/web/theme.js"
-    printf 'body {}\n' > "$root/tools/control-panel/web/shared.css"
     printf '#!/bin/bash\nexec python3 -c '\''\nprint("hi")\n'\''\n' > "$root/scripts/secret-guard.sh"
     printf '#!/bin/bash\nexec python3 lib/git_guard.py\n' > "$root/scripts/git-guard.sh"
     printf '#!/bin/bash\n_parse_toml() {\n  echo ok\n}\n' > "$root/tools/artifact/artifact.sh"
@@ -22,10 +20,6 @@ make_fixture() {
 {
   "monitor_main_path": "tools/monitor/src/main.rs",
   "max_monitor_main_loc": 1,
-  "theme_js_path": "tools/control-panel/web/theme.js",
-  "max_theme_js_loc": 1,
-  "shared_css_path": "tools/control-panel/web/shared.css",
-  "max_shared_css_loc": 1,
   "inline_python_guard_paths": [
     "scripts/secret-guard.sh",
     "scripts/git-guard.sh"
@@ -42,7 +36,7 @@ JSON
 fx_ok="$tmp_dir/ok"
 make_fixture "$fx_ok"
 out="$(python3 "$checker" --repo-root "$fx_ok")"
-printf '%s\n' "$out" | grep -q 'override-ratchet ok: monitor_main=1/1, theme_js=1/1, shared_css=1/1, inline_py_guards=1/1, toml_parsers=1/1'
+printf '%s\n' "$out" | grep -q 'override-ratchet ok: monitor_main=1/1, inline_py_guards=1/1, toml_parsers=1/1'
 
 # 2. Ceiling breach fails closed
 fx_breach="$tmp_dir/breach"

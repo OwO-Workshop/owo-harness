@@ -16,8 +16,7 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 | `mcp/` | OwO Harness service. Registers Harness tools and Monitor telemetry with OwO Control over an outbound `owod.sock` connection. |
 | `artifact/` | Opens an artifact, link or HTML file, on the human's machine, and keeps the list to reopen them |
 | `proof/` | Packages command transcripts, fail-closed checks, and attachments into a strict-CSP-safe FigJam-styled HTML Proof Artifact and opens it via `artifact/` |
-| `control-panel/` | A page in the browser (or OwO Mux webview session, `libexec/control-panel`, opened via `owo ui harness`) that shows this machine's agent setup and takes instructions for the agent; the `control-panel` skill drives it (see `skills/owo/SKILL.md` for OwO Line `owo ui <surface>[/<path>]` local WebViews & Pillar 5 Micro-Approval Cards) |
-| `homebrew/` | Packs `owo-monitor`, `control-panel`, `owo-statusline` and `owo-harness-macros` as prebuilt Apple Silicon tarballs (binaries under `libexec/`, off `$PATH`) with Homebrew formulas for `OwO-Workshop/homebrew-owo`, so they install with no Rust toolchain |
+| `homebrew/` | Packs `owo-monitor`, `owo-harness-mcp`, `owo-statusline` and `owo-harness-macros` as prebuilt Apple Silicon tarballs (binaries under `libexec/`, off `$PATH`) with Homebrew formulas for `OwO-Workshop/homebrew-owo`, so they install with no Rust toolchain |
 | `ticket/` | Mechanical `ticket-runbook` GitHub CLI (`claim`, `step`, `tick`, `block`, `needs-human`, `ensure-labels`) |
 | `ticket-close/` | Closes a runbook ticket at step 13 once steps 1 to 12 are ticked and logged, and removes its step labels |
 
