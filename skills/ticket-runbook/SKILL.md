@@ -101,6 +101,7 @@ Prove on the final diff:
 
 - **Fixes the issue:** regression test passes and fails with the fix reverted (plus real fixture/prod check where possible).
 - **Breaks nothing else:** repo's documented CI checks/linter pass for every touched package/crate; log golden rule 3's blast-radius check.
+- **Tier 5 for OwO v2 (`PROG-104`)** applies to every new or changed product, feature or action, including Small tickets. Attach the revision, fixtures, commands, transcripts and per-entry-point results to the ticket and PR. Keep sign-off pending for missing or unverified actions. Explain any inapplicable surface.
 - **Proof Artifact (`RULE-042`):** on Standard, UI, state-machine, or security tickets, package and open a Proof Artifact via `tools/proof/proof.py` (`tools/proof/README.md`): user-POV SVG/recording + `docs/feature-map.md` for UI; `PROG-010` JSON transcript / `PROG-007` sim summary / formal check for CLIs/daemons/sims; `--expect-fail` negative transcript for security/trust boundaries.
 
 On failure, bounce to step 3 and log `step 6: back to step 3, round <n>` with a `ratchet-candidate:` (or `ratchet: none`) line. After round 3, flag **Needs human** (human reset logs `step 6: rounds reset`).

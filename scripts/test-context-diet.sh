@@ -98,6 +98,16 @@ check "rules/AGENTS.md defaults substantive output to artifacts and auto-opens w
 check "rules/AGENTS.md highlights the 4 test tiers and agent entry points" bash -c '
     grep -q "4 test tiers" "$1" && grep -q "Unit" "$1" && grep -q "Integration" "$1" && grep -q "Sim" "$1" && grep -q "Agent fuzzing" "$1" && grep -q "agent entry points" "$1"
 ' _ "$agents_md"
+check "RULE-030 adds Tier 5 for OwO v2 products" grep -qE 'RULE-030.*OwO v2.*Tier 5.*Control parity' "$agents_md"
+check "PROG-104 defines the OwO Control runtime comparison" bash -c '
+    section=$(sed -n "/^\\*\\*PROG-104 /,/^### /p" "$1")
+    for term in "spec/control-parity" "human" "owo mcp" "owod" "results" "published state" "effects" "timed-out" "declared-only" "missing" "blocked" "verified"; do
+        grep -qF "$term" <<< "$section" || exit 1
+    done
+' _ "$programming_md"
+check "step 6 requires replay evidence before sign-off for OwO v2" bash -c '
+    sed -n "/^### 6\\./,/^### 7\\./p" "$1" | grep -qE "OwO v2.*PROG-104.*ticket and PR.*unverified"
+' _ "$ticket_runbook"
 check "rules/AGENTS.md requires RULE-052 splitting large/multi-part prompts into subagents to protect driver context" bash -c '
     grep -qi "protect the driver.*context" "$1" &&
     grep -qiE "split.*(large|multi-part)" "$1" &&

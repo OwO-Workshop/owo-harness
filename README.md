@@ -103,8 +103,8 @@ For architectural rationale and contracts, see [`docs/DESIGN-PLUGIN.md`](docs/DE
 - `libexec/owo-sync` — explicit one-shot sync, migration, audited bump, doctor, and uninstall engine (invoked via `owo harness sync` / `owo harness doctor`).
 - `plugin.json`, `hooks.json`, `.claude-plugin/`, `.codex-plugin/`, `.agents/`, `.opencode/`, `hooks/` — native plugin manifests and hook wiring.
 - `scripts/` — zero-token hook scripts and offline CI test suites (`test-sync.sh`, `test-plugin.sh`, `test-context-diet.sh`).
-- `rules/AGENTS.md` — the ~4.6 KB core rules every agent loads.
-- `guides/` — on-demand programming (incl. 4 test tiers & agent entry points), voice, workflow, and audits guides.
+- `rules/AGENTS.md` — the core rules (under 4,200 bytes) every agent loads.
+- `guides/` — on-demand programming (4 general test tiers, Tier 5 Control parity for OwO v2, and agent entry points), voice, workflow, and audits guides.
 - `skills/` — standard `agentskills.io` skills (`artifact`, `owo`, `ticket-runbook`, `clean-slate-audit`, `cleanup-comments`, `agent-fuzzing`, `control-panel`, `wipe-agent-context`, `drive-to-clean-slate`, `explainer-video`).
 - `assets/logo.svg` — canonical Figma OwO Harness product icon (synced from `.owo-spec/assets/product-icons/svg/owo-harness.svg`) for the plugin manifest.
 - `docs/DESIGN-PLUGIN.md` — plugin encapsulation architecture, retired rule IDs, and security design doc.
