@@ -58,11 +58,20 @@ This tier proves the whole system holds up on sim adapters, through faults and r
 
 This tier, run by `agent-fuzzing`, proves the system survives someone trying to break it, and runs before every release (PROG-007). An agent with CLI or program access to everything tries to break it, unscripted, through the agent entry points and the seams, targeting the invariants in each unit's `## Invariants` section (PROG-036). A panic or broken invariant is a finding; a returned error isn't. Every real failure becomes a saved case in the lowest tier that reproduces it, so nothing gets found twice.
 
-**PROG-104 - 5. OwO Control parity (OwO v2 only)**
+**PROG-104 - 5. Control Plane**
 
-For each new or changed product, feature or action, follow the [OwO Spec in Core](https://github.com/OwO-Workshop/owo-core/tree/main/spec/control-parity). Inventory each human entry point, including shortcuts and settings. Map each intent to the same owning service through `owod`. Views render published state and send actions through Control.
+Keep tiers 1–4 for every system. Add Tier 5 if and only if the system uses the [control-plane pattern](https://owoworkshop.dev/control-design). Check the architecture. Does the design route operational requests through one shared control interface to the owning services? A missing route in such a system is a parity gap.
 
-Start from equivalent isolated fixtures. Replay each actual gesture or other product entry point, the `owo` CLI and `owo mcp`. Compare results and errors, published state and observable effects. Count one effect per successful mutation, none for reads and no duplicate mutation on rejected or timed-out calls. Check late effects after completion with a deadline. Prove the comparison fails on a divergent observation.
+- Tier 5 applies to a non-OwO system whose dashboard, CLI and agents use a shared control plane to operate services.
+- A standalone CLI that processes a file locally without a control plane uses tiers 1–4.
+
+For every new or changed product, feature or action, inventory each human entry point, including shortcuts and settings. Map each intent to its owner through the control plane. Views render published state and send actions through that same interface.
+
+Replay each actual gesture or other product entry point, CLI command and agent call from equivalent isolated fixtures. Compare results and errors, published state and observable effects at the owner. Count one effect per successful mutation, none for reads or rejected calls, and no duplicate mutation on timed-out calls or retries. Check late effects after completion with a deadline. Prove the comparison fails on a divergent observation.
+
+Where relevant, verify discovery against the current service catalog and compare saved configuration with the revision the owner applied. Simulate an unavailable control plane. Require clients to report the outage, mark cached state stale and stop new calls without a bypass.
+
+For OwO v2, follow the [OwO Spec in Core](https://github.com/OwO-Workshop/owo-core/tree/main/spec/control-parity). Exercise the human entry point, the `owo` CLI and `owo mcp` against the same owning service through `owod`.
 
 Mark a runtime case **verified** only for the tested revision and conditions. Source or manifest evidence alone stays **declared-only** and unverified. Record absent routes and bypasses as **missing**, unavailable tests as **blocked** with the prerequisite, and a **non-action** with the reason no product intent exists.
 
