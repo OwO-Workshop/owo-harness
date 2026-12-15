@@ -11,6 +11,10 @@ Agent-agnostic native plugin harness (~4.6 KB always-on core rules, zero-token g
 
 We dogfood **OwO Harness** to build every repository in `OwO-Workshop`. Host binaries (`libexec/owo-monitor`, `libexec/owo-harness-mcp`, invoked via `owo monitor` and `owo harness`) target **Apple Silicon M-series Macs (`aarch64-apple-darwin`)** with zero network calls and fail-closed defaults, while the rules, guides, skills, and shell tools stay portable and pull-only.
 
+## Ticket ownership
+
+The [ticket helper](tools/ticket/README.md) assigns and verifies new GitHub issues. Clean-slate work defaults to issues and PRs authored by the signed-in user. Each worker claims a ticket on GitHub before work, even when two machines share an account. Update every worker together. Finish or hand off legacy runs first because older clients do not check claims.
+
 ## The OwO Line
 
 Every tool in **[The OwO Line](https://owoworkshop.dev)** works standalone with zero lock-in and shares one visual language, charter, and security contract.

@@ -1,6 +1,6 @@
 ---
 name: clean-slate-audit
-description: "Clean slate audit: bucket every open issue and PR with evidence and plan the path to zero. Use to audit or triage."
+description: "Clean slate audit: bucket authored issues and PRs with evidence and plan the path to zero. Use to audit or triage."
 ---
 
 # Clean slate audit
@@ -15,14 +15,11 @@ The commands are GitHub's; a repo's `docs/agents/issue-tracker.md` and `docs/age
 
 ## 1. Gather
 
-Pull every open issue and PR:
+Survey authored issues and PRs:
 
-```sh
-gh issue list --state open --limit 1000 \
-  --json number,title,labels,assignees,createdAt,updatedAt,closedByPullRequestsReferences,body,comments
-gh pr list --state open --limit 1000 \
-  --json number,title,labels,isDraft,createdAt,updatedAt,headRefName,body,closingIssuesReferences,reviewDecision,mergeable,statusCheckRollup,latestReviews
-```
+Run `tools/ticket/ticket.sh survey` from the plugin root with `--repo owner/repo`. It returns the authenticated login and paginated authored issues and PRs. Use `--include-others` only on explicit instruction to widen scope. Keep the same login and scope through wrap-up. Stop on failed reads. Use `gh issue view` and `gh pr view` for details on the returned numbers. Linked work outside scope is read-only dependency evidence.
+
+Report reassigned items and other runs' claims as blocked. Do not dispatch, merge, close or change them. Recheck before acting.
 
 Read each issue's blockers:
 
@@ -40,7 +37,7 @@ For each item, note:
 
 When checking repo rules for prose-to-code graduation, read `## Ratchet queue` in `guides/audits.md` and gather its three local/git inputs (repo prose, `$OWO_HOME/audits/<project>.md`, and recent `Revert` commits on `main`) plus the repo's active linters, CI workflows, and hooks.
 
-Done when every open item has a scratch row with those fields and the graduation inputs are gathered.
+Done when every in-scope item has a scratch row with those fields and the graduation inputs are gathered.
 
 ## 2. Bucket
 
@@ -68,7 +65,7 @@ Done when every item from step 1 has one bucket and linkable evidence, and the g
 
 Add the report as a new tab in the project's audit artifact (RULE-046 in `guides/audits.md`), in four parts:
 
-1. **Distance:** open issues, open PRs, and the oldest item and its age.
+1. **Distance:** login, scope, in-scope open issues, in-scope open PRs, and the oldest item and its age.
 2. **Items:** one line each - `#N <title> - <bucket> - <evidence>`.
 3. **Order:** the sequence that shrinks the count fastest, noting what unblocks what. It runs: closes, merge-intos, stale PRs and needs-human calls (one human yes or answer each); then PRs ready for review; then finishes and PRs that need changes; then implements - Small, then Standard, then Operational and Research.
 4. **Graduation:** top 1-3 prose-to-code or already-enforced prose deletion suggestions (`RULE-023`, separate from `1. Distance` / `2. Items` so the item count stays exact; write `none` if no candidate qualifies). Every suggestion names all three fields:
@@ -83,6 +80,8 @@ Done when the report's item count matches step 1's, each item has a place in the
 ## 4. Act on a yes
 
 As a subagent, stop after step 3 - the driver runs this step. Wait for the human, then do exactly what they approve for each item - close, comment, label, or hand to `ticket-runbook`.
+
+Repeat the same survey before acting and at wrap-up. Report the scoped counts, any reassigned work and other claims. For a direct issue action claim and verify first, then release after the last write. Workers receiving a ticket claim it themselves.
 
 Merging a PR follows the repo's merge level (RULE-013 in `guides/workflow.md`). Opening a new issue needs its own yes. Then delete the scratch folder (RULE-044).
 
