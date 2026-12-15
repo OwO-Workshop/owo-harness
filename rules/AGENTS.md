@@ -12,8 +12,8 @@
 ## Workflow
 **RULE-003 - Steps in order**: Every code change runs Plan -> Ticket -> Work (repo setup: `RULE-004`, `__PLUGIN_ROOT__/guides/workflow.md`).
 **RULE-005 - 1. Plan**: Grill with `grill-with-docs` or chart with `wayfinder`. Done when you can cut tickets.
-**RULE-006 - 2. Ticket**: File via `ticket.sh file`. Own-author scope (RULE-018). Claim before work.
-**RULE-007 - 3. Work**: One subagent per ticket runs `ticket-runbook` end to end (review + PR). Done when it closes the ticket.
+**RULE-006 - 2. Ticket**: GitHub: `ticket.sh file` (RULE-018) and `claim`. Local markdown: single-actor, no claims.
+**RULE-007 - 3. Work**: One subagent per ticket runs `ticket-runbook` end to end. Done when it closes the ticket.
 **RULE-053 - Plan in waves**: Ticket in dependency-ordered waves; run each wave's tickets as parallel subagents.
 **RULE-009 - The driver**: Main chat is the **driver** (plans, files tickets, dispatches). Subagents research and code.
 **RULE-052 - Split large prompts**: Protect the driver's context. Split large or multi-part prompts into subagents instead of heavy reading, research, or coding in main chat.

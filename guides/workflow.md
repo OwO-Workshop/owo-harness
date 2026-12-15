@@ -40,7 +40,7 @@ Plan and ticket in waves, then work them in parallel. When cutting tickets (`RUL
 
 A **clean slate** is the standing goal of every session. By default it means zero open issues and PRs authored by the authenticated GitHub user. Use `tools/ticket/ticket.sh survey` for audit, dispatch, refill and final counts. Expand only on explicit user instruction. Assignment, a link, a dependency or a review request never expands scope. A reassigned item still counts but is blocked. Report the identity, scope, remaining counts and blockers. Failed reads are unknown, never zero.
 
-Use `tools/ticket/ticket.sh file` to assign new issues to that identity and verify the result. In `drive-to-clean-slate`, each worker claims its ticket exclusively on GitHub, including across machines using the same account. Follow `tools/ticket/README.md` for verification, handoff and recovery. Never mutate another run's work. Merge only under RULE-013.
+Use `tools/ticket/ticket.sh file` to assign new issues to that identity and verify the result. For GitHub issues (and in `drive-to-clean-slate`), each worker claims its ticket exclusively via Git Ref CAS (`refs/owo/claims/<N>`, auto-resolved actor identity, 60m agent TTL, indefinite `--human` claims, and Mode 2 driver `handoff`). Follow `tools/ticket/README.md` for renewal, handoff, and `--force --reason` recovery. Local markdown trackers stay strictly single-actor with zero lockfiles or `git`/`gh` claims. Never mutate another actor's work. Merge only under RULE-013.
 
 ## Multi-agent worktrees
 

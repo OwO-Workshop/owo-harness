@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Closes a ticket-runbook issue once Rollout steps 1-12 are each ticked and
 # logged, or marked n/a, harvests ratchet-candidate and Step-6 bounce lines
-# into $OWO_HOME/audits/<project>.md, then removes its runbook step labels.
+# into $OWO_HOME/audits/<project>.md, removes its runbook step labels, and
+# releases its Git ref claim (refs/owo/claims/<N>).
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -12,12 +13,22 @@ tmp_ratchet=""
 cleanup_tmp() { if [ -n "$tmp_ratchet" ]; then rm -f "$tmp_ratchet"; fi; }
 trap cleanup_tmp EXIT
 
-usage() { echo "usage: ticket-close.sh <issue> [--repo <owner/repo>] [--dry-run]" >&2; exit 2; }
+usage() { echo "usage: ticket-close.sh <issue> [--actor <id>] [--repo <owner/repo>] [--dry-run]" >&2; exit 2; }
 
 [ $# -ge 1 ] || usage
 issue=$1; shift
-case "$issue" in ''|*[!0-9]*) echo "ticket-close: issue must be a number, got '$issue'" >&2; exit 2 ;; esac
-repo_args=(); repo_slug_input=""; dry_run=no
+case "$issue" in
+  */*|*.md|*.MD)
+    echo "ticket-close: '$issue' looks like a local markdown ticket path; close local markdown tickets directly" >&2
+    exit 2
+    ;;
+  ''|0*|*[!0-9]*)
+    echo "ticket-close: issue must be a positive integer, got '$issue'" >&2
+    exit 2
+    ;;
+esac
+
+repo_args=(); repo_slug_input=""; dry_run=no; actor_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo)
@@ -29,10 +40,21 @@ while [ $# -gt 0 ]; do
       repo_args=(-R "$repo_slug_input")
       shift 2
       ;;
+    --actor)
+      [ $# -ge 2 ] || usage
+      actor_args=(--actor "$2")
+      shift 2
+      ;;
     --dry-run) dry_run=yes; shift ;;
     *) usage ;;
   esac
 done
+
+ownership="$script_dir/../ticket/ownership.py"
+claim_repo="{owner}/{repo}"
+if [ -n "$repo_slug_input" ]; then claim_repo=$repo_slug_input; fi
+
+python3 "$ownership" check-tracker --repo "$claim_repo"
 
 resolve_project_slug() {
   local slug="" origin_url="" repo_root=""
@@ -129,10 +151,53 @@ append_ratchet_entries() {
 }
 
 sep='<<<end-of-comment>>>'
-comments=$(gh issue view "$issue" ${repo_args[@]+"${repo_args[@]}"} --json comments --jq ".comments[].body + \"\n$sep\"") \
-  || { echo "ticket-close: couldn't read the comments of #$issue" >&2; exit 2; }
+comments_json=$(gh api --paginate --slurp "repos/${claim_repo}/issues/${issue}/comments") \
+  || { echo "ticket-close: couldn't read the comments of #$issue" >&2; exit 4; }
+comments_py=$(cat <<'PY'
+import json
+import sys
+
+issue, sep = sys.argv[1], sys.argv[2]
+try:
+    raw = json.load(sys.stdin)
+except json.JSONDecodeError as err:
+    sys.stderr.write(f"ticket-close: invalid comments JSON for #{issue}: {err}\n")
+    sys.exit(4)
+
+if not isinstance(raw, list):
+    sys.stderr.write(f"ticket-close: expected JSON list of comments for #{issue}\n")
+    sys.exit(4)
+
+comments = []
+for item in raw:
+    if isinstance(item, list):
+        for entry in item:
+            if not isinstance(entry, dict):
+                sys.stderr.write(f"ticket-close: invalid comment entry for #{issue}\n")
+                sys.exit(4)
+            comments.append(entry)
+    elif isinstance(item, dict):
+        comments.append(item)
+    else:
+        sys.stderr.write(f"ticket-close: invalid comment entry for #{issue}\n")
+        sys.exit(4)
+
+out = []
+for entry in comments:
+    body = entry.get("body")
+    if body is None:
+        body = ""
+    if not isinstance(body, str):
+        sys.stderr.write(f"ticket-close: non-string comment body on #{issue}\n")
+        sys.exit(4)
+    out.append(f"{body}\n{sep}\n")
+sys.stdout.write("".join(out))
+PY
+)
+comments=$(printf '%s' "$comments_json" | python3 -c "$comments_py" "$issue" "$sep") || exit $?
+
 labels=$(gh issue view "$issue" ${repo_args[@]+"${repo_args[@]}"} --json labels --jq '.labels[].name') \
-  || { echo "ticket-close: couldn't read the labels of #$issue" >&2; exit 2; }
+  || { echo "ticket-close: couldn't read the labels of #$issue" >&2; exit 4; }
 
 # One line per reason the issue can't close yet; empty means it can.
 problems=$(printf '%s\n' "$comments" | awk -v sep="$sep" '
@@ -202,21 +267,35 @@ if [ "$dry_run" = yes ]; then
   exit 0
 fi
 
-ownership="$script_dir/../ticket/ownership.py"
-claim_repo="{owner}/{repo}"
-if [ -n "$repo_slug_input" ]; then claim_repo=$repo_slug_input; fi
-python3 "$ownership" verify "$issue" --repo "$claim_repo" >/dev/null
+python3 "$ownership" verify "$issue" --repo "$claim_repo" ${actor_args[@]+"${actor_args[@]}"} >/dev/null
 
 if [ "$ratchet_count" -gt 0 ]; then
   append_ratchet_entries "$OWO_HOME/audits/${project_slug}.md" "$project_slug" "$ratchet_entries" \
     || { echo "ticket-close: couldn't update $OWO_HOME/audits/${project_slug}.md" >&2; exit 2; }
 fi
 
-gh issue close "$issue" ${repo_args[@]+"${repo_args[@]}"} >/dev/null || { echo "ticket-close: couldn't close #$issue" >&2; exit 2; }
-printf '%s\n' "$step_labels" | while IFS= read -r label; do
-  [ -z "$label" ] && continue
-  gh issue edit "$issue" ${repo_args[@]+"${repo_args[@]}"} --remove-label "$label" >/dev/null \
-    || { echo "ticket-close: closed #$issue but couldn't remove $label" >&2; exit 2; }
-done
-python3 "$ownership" release "$issue" --repo "$claim_repo"
+gh issue close "$issue" ${repo_args[@]+"${repo_args[@]}"} >/dev/null \
+  || { echo "ticket-close: couldn't close #$issue" >&2; exit 4; }
+
+label_failed=""
+if [ -n "$step_labels" ]; then
+  while IFS= read -r label; do
+    [ -z "$label" ] && continue
+    if ! gh issue edit "$issue" ${repo_args[@]+"${repo_args[@]}"} --remove-label "$label" >/dev/null; then
+      echo "ticket-close: closed #$issue but couldn't remove $label" >&2
+      label_failed=yes
+    fi
+  done <<< "$step_labels"
+fi
+
+# Always release the Git ref claim after closing, even if label removal partially failed.
+release_rc=0
+python3 "$ownership" release "$issue" --repo "$claim_repo" ${actor_args[@]+"${actor_args[@]}"} >/dev/null || release_rc=$?
+
+if [ -n "$label_failed" ]; then
+  exit 4
+fi
+if [ "$release_rc" -ne 0 ]; then
+  exit "$release_rc"
+fi
 echo "closed #$issue; removed step labels: $removed"

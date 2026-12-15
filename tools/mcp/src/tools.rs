@@ -124,10 +124,20 @@ pub(crate) fn is_privileged_action(
     match action {
         "propose_config_edit"
         | "request_script_action"
-        | "ticket"
         | "proof"
         | "new_ticket"
         | "new_chat" => Ok(true),
+        "ticket" => {
+            let sub = args
+                .get("subcommand")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            match sub {
+                "survey" | "verify" => Ok(false),
+                "who" => Ok(args.get("gc").and_then(Value::as_bool).unwrap_or(false)),
+                _ => Ok(true),
+            }
+        }
         "sync" => Ok(!parse_sync_request(args)?.is_read_only()),
         "artifact" => {
             let sub = args
@@ -558,20 +568,20 @@ impl HarnessContext {
             },
             ServiceToolDef {
                 name: "owo_harness_ticket".to_string(),
-                description: "Run mechanical ticket-runbook operations via tools/ticket/ticket.sh (claim, step, tick, block, needs-human, ensure-labels).".to_string(),
+                description: "Run mechanical ticket-runbook operations via tools/ticket/ticket.sh (survey, claim, handoff, renew, release, verify, who, step, tick, block, needs-human, ensure-labels).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {
                         "subcommand": {
                             "type": "string",
-                            "enum": ["claim", "step", "tick", "block", "needs-human", "ensure-labels"],
+                            "enum": ["survey", "claim", "handoff", "renew", "release", "verify", "who", "step", "tick", "block", "needs-human", "ensure-labels"],
                             "description": "ticket.sh subcommand to execute."
                         },
                         "issue": {
                             "type": "integer",
                             "minimum": 1,
-                            "description": "GitHub issue number (required for all subcommands except ensure-labels)."
+                            "description": "GitHub issue number (required for claim, handoff, renew, release, verify, step, tick, block, needs-human; optional for who)."
                         },
                         "step": {
                             "type": "integer",
@@ -608,6 +618,66 @@ impl HarnessContext {
                             "maximum": 13,
                             "description": "Optional next runbook step 1..13 for tick (--next)."
                         },
+                        "ttl": {
+                            "type": "integer",
+                            "minimum": 5,
+                            "maximum": 480,
+                            "description": "Optional agent lease TTL in minutes 5..480 (--ttl)."
+                        },
+                        "human": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Claim as an indefinite human owner (--human; rejected when OWO_ACTOR_TYPE=agent)."
+                        },
+                        "actor": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "description": "Optional explicit actor identity matching [a-z0-9._@/-] (--actor)."
+                        },
+                        "driver": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "description": "Driver identity for claim or handoff (--driver)."
+                        },
+                        "to": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "description": "Target actor identity for handoff (--to)."
+                        },
+                        "force": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Force takeover on claim or forced release on release (--force; requires force_reason or reason)."
+                        },
+                        "force_reason": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "description": "Single-line rationale for --force claim/release or handoff (--reason)."
+                        },
+                        "adopt_existing": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Allow claim when an open PR or unmerged remote branch exists (--adopt-existing)."
+                        },
+                        "include_others": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Include non-authored issues/PRs in survey (--include-others)."
+                        },
+                        "gc": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Prune closed-issue claim refs during who (--gc)."
+                        },
+                        "json": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Return machine-readable JSON from who (--json)."
+                        },
                         "repo": {
                             "type": "string",
                             "minLength": 3,
@@ -617,7 +687,7 @@ impl HarnessContext {
                         "reason": {
                             "type": "string",
                             "maxLength": 256,
-                            "description": "Optional rationale for Micro-Approval Card when prompt-user is active."
+                            "description": "Optional rationale for Micro-Approval Card (also accepted as --reason for handoff/--force)."
                         }
                     },
                     "required": ["subcommand"],
@@ -908,6 +978,17 @@ impl HarnessContext {
                         "na",
                         "log",
                         "next",
+                        "ttl",
+                        "human",
+                        "actor",
+                        "driver",
+                        "to",
+                        "force",
+                        "force_reason",
+                        "adopt_existing",
+                        "include_others",
+                        "gc",
+                        "json",
                         "repo",
                         "reason",
                     ],
@@ -1437,12 +1518,157 @@ impl HarnessContext {
                 Some(_) => Err(format!("'{key}' must be between 1 and 13")),
             }
         };
+        let parse_ttl = |key: &str| -> Result<Option<u64>, String> {
+            match parse_pos_u64(key)? {
+                None => Ok(None),
+                Some(n) if (5..=480).contains(&n) => Ok(Some(n)),
+                Some(_) => Err(format!("'{key}' must be between 5 and 480")),
+            }
+        };
+        let parse_bool = |key: &str| -> Result<bool, String> {
+            match args.get(key) {
+                None => Ok(false),
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| format!("'{key}' must be a boolean")),
+            }
+        };
+        let parse_actor_opt = |key: &str| -> Result<Option<String>, String> {
+            match args.get(key) {
+                None => Ok(None),
+                Some(v) => {
+                    let s = v
+                        .as_str()
+                        .ok_or_else(|| format!("'{key}' must be a string"))?;
+                    validate_actor_id(key, s)?;
+                    Ok(Some(s.to_string()))
+                }
+            }
+        };
+        let parse_cli_reason = || -> Result<Option<String>, String> {
+            let raw = args.get("force_reason").or_else(|| args.get("reason"));
+            match raw {
+                None => Ok(None),
+                Some(v) => {
+                    let s = v
+                        .as_str()
+                        .ok_or_else(|| "'force_reason' must be a string".to_string())?;
+                    validate_safe_text_arg("reason", s, 256)?;
+                    Ok(Some(s.to_string()))
+                }
+            }
+        };
 
         match subcommand {
+            "survey" => {
+                if parse_bool("include_others")? {
+                    cli_args.push("--include-others".to_string());
+                }
+            }
             "claim" => {
                 let issue = parse_pos_u64("issue")?
                     .ok_or_else(|| "'issue' is required for ticket claim".to_string())?;
                 cli_args.push(issue.to_string());
+                if let Some(ttl) = parse_ttl("ttl")? {
+                    cli_args.push("--ttl".to_string());
+                    cli_args.push(ttl.to_string());
+                }
+                if parse_bool("human")? {
+                    cli_args.push("--human".to_string());
+                }
+                if let Some(actor) = parse_actor_opt("actor")? {
+                    cli_args.push("--actor".to_string());
+                    cli_args.push(actor);
+                }
+                if let Some(driver) = parse_actor_opt("driver")? {
+                    cli_args.push("--driver".to_string());
+                    cli_args.push(driver);
+                }
+                if parse_bool("force")? {
+                    let why = parse_cli_reason()?.ok_or_else(|| {
+                        "'force_reason' or 'reason' is required with 'force'".to_string()
+                    })?;
+                    cli_args.push("--force".to_string());
+                    cli_args.push("--reason".to_string());
+                    cli_args.push(why);
+                }
+                if parse_bool("adopt_existing")? {
+                    cli_args.push("--adopt-existing".to_string());
+                }
+                if parse_bool("include_others")? {
+                    cli_args.push("--include-others".to_string());
+                }
+            }
+            "handoff" => {
+                let issue = parse_pos_u64("issue")?
+                    .ok_or_else(|| "'issue' is required for ticket handoff".to_string())?;
+                let driver = parse_actor_opt("driver")?
+                    .ok_or_else(|| "'driver' is required for ticket handoff".to_string())?;
+                let to = parse_actor_opt("to")?
+                    .ok_or_else(|| "'to' is required for ticket handoff".to_string())?;
+                let why = parse_cli_reason()?
+                    .ok_or_else(|| "'force_reason' or 'reason' is required for ticket handoff".to_string())?;
+                cli_args.push(issue.to_string());
+                cli_args.push("--driver".to_string());
+                cli_args.push(driver);
+                cli_args.push("--to".to_string());
+                cli_args.push(to);
+                cli_args.push("--reason".to_string());
+                cli_args.push(why);
+                if let Some(ttl) = parse_ttl("ttl")? {
+                    cli_args.push("--ttl".to_string());
+                    cli_args.push(ttl.to_string());
+                }
+            }
+            "renew" => {
+                let issue = parse_pos_u64("issue")?
+                    .ok_or_else(|| "'issue' is required for ticket renew".to_string())?;
+                cli_args.push(issue.to_string());
+                if let Some(ttl) = parse_ttl("ttl")? {
+                    cli_args.push("--ttl".to_string());
+                    cli_args.push(ttl.to_string());
+                }
+                if let Some(actor) = parse_actor_opt("actor")? {
+                    cli_args.push("--actor".to_string());
+                    cli_args.push(actor);
+                }
+            }
+            "release" => {
+                let issue = parse_pos_u64("issue")?
+                    .ok_or_else(|| "'issue' is required for ticket release".to_string())?;
+                cli_args.push(issue.to_string());
+                if let Some(actor) = parse_actor_opt("actor")? {
+                    cli_args.push("--actor".to_string());
+                    cli_args.push(actor);
+                }
+                if parse_bool("force")? {
+                    let why = parse_cli_reason()?.ok_or_else(|| {
+                        "'force_reason' or 'reason' is required with 'force'".to_string()
+                    })?;
+                    cli_args.push("--force".to_string());
+                    cli_args.push("--reason".to_string());
+                    cli_args.push(why);
+                }
+            }
+            "verify" => {
+                let issue = parse_pos_u64("issue")?
+                    .ok_or_else(|| "'issue' is required for ticket verify".to_string())?;
+                cli_args.push(issue.to_string());
+                if let Some(actor) = parse_actor_opt("actor")? {
+                    cli_args.push("--actor".to_string());
+                    cli_args.push(actor);
+                }
+            }
+            "who" => {
+                if let Some(issue) = parse_pos_u64("issue")? {
+                    cli_args.push(issue.to_string());
+                }
+                if parse_bool("gc")? {
+                    cli_args.push("--gc".to_string());
+                }
+                if parse_bool("json")? {
+                    cli_args.push("--json".to_string());
+                }
             }
             "step" => {
                 let issue = parse_pos_u64("issue")?
@@ -1451,6 +1677,14 @@ impl HarnessContext {
                     .ok_or_else(|| "'step' is required for ticket step".to_string())?;
                 cli_args.push(issue.to_string());
                 cli_args.push(step.to_string());
+                if let Some(actor) = parse_actor_opt("actor")? {
+                    cli_args.push("--actor".to_string());
+                    cli_args.push(actor);
+                }
+                if let Some(ttl) = parse_ttl("ttl")? {
+                    cli_args.push("--ttl".to_string());
+                    cli_args.push(ttl.to_string());
+                }
             }
             "tick" => {
                 let issue = parse_pos_u64("issue")?
@@ -1479,6 +1713,14 @@ impl HarnessContext {
                     cli_args.push("--next".to_string());
                     cli_args.push(next.to_string());
                 }
+                if let Some(actor) = parse_actor_opt("actor")? {
+                    cli_args.push("--actor".to_string());
+                    cli_args.push(actor);
+                }
+                if let Some(ttl) = parse_ttl("ttl")? {
+                    cli_args.push("--ttl".to_string());
+                    cli_args.push(ttl.to_string());
+                }
             }
             "block" => {
                 let issue = parse_pos_u64("issue")?
@@ -1487,6 +1729,10 @@ impl HarnessContext {
                     .ok_or_else(|| "'blocker' is required for ticket block".to_string())?;
                 cli_args.push(issue.to_string());
                 cli_args.push(blocker.to_string());
+                if let Some(actor) = parse_actor_opt("actor")? {
+                    cli_args.push("--actor".to_string());
+                    cli_args.push(actor);
+                }
             }
             "needs-human" => {
                 let issue = parse_pos_u64("issue")?
@@ -1498,6 +1744,10 @@ impl HarnessContext {
                 validate_safe_text_arg("message", msg, 512)?;
                 cli_args.push(issue.to_string());
                 cli_args.push(msg.to_string());
+                if let Some(actor) = parse_actor_opt("actor")? {
+                    cli_args.push("--actor".to_string());
+                    cli_args.push(actor);
+                }
             }
             "ensure-labels" => {}
             other => {
@@ -2348,6 +2598,37 @@ fn validate_repo_slug(slug: &str) -> Result<(), String> {
     };
     if !valid_part(owner) || !valid_part(repo) {
         return Err("invalid 'repo' slug (expected owner/repo)".to_string());
+    }
+    Ok(())
+}
+
+fn validate_actor_id(field: &str, actor: &str) -> Result<(), String> {
+    if actor.is_empty() || actor.len() > 96 {
+        return Err(format!("'{field}' must be 1..96 characters"));
+    }
+    let lower = actor.to_ascii_lowercase();
+    if lower.starts_with('/')
+        || lower.contains("..")
+        || lower.contains("//")
+        || lower.contains("users/")
+        || lower.contains("home/")
+        || lower.contains("volumes/")
+    {
+        return Err(format!("'{field}' contains forbidden path or traversal"));
+    }
+    let valid = lower
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && lower.bytes().all(|b| {
+            b.is_ascii_lowercase()
+                || b.is_ascii_digit()
+                || matches!(b, b'.' | b'_' | b'@' | b'/' | b'-')
+        });
+    if !valid {
+        return Err(format!(
+            "'{field}' must match [a-z0-9._@/-] starting with alphanumeric"
+        ));
     }
     Ok(())
 }

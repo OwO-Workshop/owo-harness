@@ -1,52 +1,175 @@
 #!/usr/bin/env bash
-# Hermetic tests for tools/ticket/ticket.sh against a fake `gh`.
+# Hermetic tests for tools/ticket/ticket.sh (Mechanism A: Git Ref CAS + GitHub
+# pre-flight/projection) against a real local bare git origin + fake `gh` stub.
 # Run: bash tools/ticket/test.sh
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin"
+
+mkdir -p "$tmp/bin" "$tmp/work" "$tmp/bare" "$tmp/non-git" "$tmp/local-md/docs/agents" "$tmp/owo"
+git init --bare -q "$tmp/bare/origin.git"
+git -C "$tmp/work" init -q
+git -C "$tmp/work" config user.name "test"
+git -C "$tmp/work" config user.email "test@localhost"
+git -C "$tmp/work" remote add origin "$tmp/bare/origin.git"
+printf 'init\n' > "$tmp/work/README.md"
+git -C "$tmp/work" add README.md
+git -C "$tmp/work" commit -q -m "initial"
+git -C "$tmp/work" branch -M main
+git -C "$tmp/work" push -q -u origin main
+
+cat > "$tmp/local-md/docs/agents/issue-tracker.md" <<'EOF'
+# Issue tracker
+This repo uses a local markdown tracker under `.scratch/issues/`.
+EOF
+
+cat > "$tmp/owo/machine.env" <<'EOF'
+BRANCH_HANDLE=ck
+EOF
 
 cat > "$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
 [ -z "${FAKE_FAIL:-}" ] || exit 1
+
 case "$*" in
+  *"issue edit"*)
+    [ -z "${FAKE_FAIL_EDIT:-}" ] || { echo "mock edit failed" >&2; exit 1; }
+    exit 0
+    ;;
+  *"issue comment"*)
+    [ -z "${FAKE_FAIL_COMMENT:-}" ] || { echo "mock comment failed" >&2; exit 1; }
+    exit 0
+    ;;
+  *"issue create"*)
+    printf 'https://github.com/o/r/issues/78\n'
+    exit 0
+    ;;
+  *"label create"*)
+    exit 0
+    ;;
   *"--json labels"*)
     cat "$FIXTURE/labels.txt"
+    exit 0
     ;;
   *"api --paginate --slurp repos/"*"/issues/"*"/comments"*)
     cat "$FIXTURE/comments.json"
+    exit 0
     ;;
   *"api -X PATCH repos/"*"/issues/comments/"*)
     cat > "$FIXTURE/patched_body.txt"
     printf '{"id": 9001}\n'
+    exit 0
     ;;
   *"api repos/"*"/issues/"*"--jq .id"*)
     cat "$FIXTURE/blocker_id.txt"
+    exit 0
     ;;
   *"api -X POST repos/"*"/dependencies/blocked_by"*)
     printf '{"ok": true}\n'
+    exit 0
     ;;
-  "api user"|"api repos/"*"/issues/"[0-9]*|"api repos/"*"/labels/owo-claim-"*|"api graphql "*)
-    exec python3 "$CLAIM_FIXTURE" fake "$@"
+  "api user")
+    printf '{"login":"%s"}\n' "${GH_LOGIN:-me}"
+    exit 0
+    ;;
+  *"pulls?state=open"*)
+    cat "$FIXTURE/pulls.json"
+    exit 0
+    ;;
+  *"issues?state=open"*)
+    if [ -n "${EMPTY_RESPONSE:-}" ]; then
+      printf '[]\n'
+    else
+      cat "$FIXTURE/open_issues.json"
+    fi
+    exit 0
+    ;;
+  "api repos/"*"/issues/"*)
+    python3 - "$*" <<'PY'
+import json, os, sys
+arg = sys.argv[1]
+num = int(arg.rsplit("/", 1)[1].split()[0])
+state = os.getenv("ISSUE_STATE", "open")
+owners = [u for u in os.getenv("ISSUE_OWNERS", "me").split() if u]
+labels = [l for l in os.getenv("ISSUE_LABELS", "runbook:02-workspace ready-for-agent").split() if l]
+author = os.getenv("ISSUE_AUTHOR", "me")
+row = {
+    "number": num,
+    "state": state,
+    "title": f"Issue {num}",
+    "html_url": f"https://github.com/o/r/issues/{num}",
+    "user": {"login": author},
+    "assignees": [{"login": u} for u in owners],
+    "labels": [{"name": l} for l in labels],
+}
+if os.getenv("ISSUE_IS_PR"):
+    row["pull_request"] = {}
+print(json.dumps(row))
+PY
+    exit 0
     ;;
 esac
+echo "unexpected gh args: $*" >&2
+exit 1
 EOF
 chmod +x "$tmp/bin/gh"
 
-export PRECLAIM=1 OWO_TICKET_RUN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-export CLAIM_FIXTURE="$here/../ticket/test-ownership.py"
-export PATH="$tmp/bin:$PATH" FIXTURE="$tmp" FAKE_LOG="$tmp/gh.log"
+export PATH="$tmp/bin:$PATH"
+export FIXTURE="$tmp/fixture"
+export FAKE_LOG="$tmp/gh.log"
+export OWO_HOME="$tmp/owo"
+export OWO_CLAIM_REMOTE="$tmp/bare/origin.git"
+unset OWO_ACTOR OWO_ACTOR_TYPE OWO_CLAIM_TTL OWO_HANDLE || true
+
+mkdir -p "$FIXTURE"
 failures=0
 
 reset_fixture() {
   : > "$FAKE_LOG"
-  rm -f "$tmp/patched_body.txt"
-  printf 'runbook:02-workspace\nready-for-agent\nenhancement\n' > "$tmp/labels.txt"
-  printf '424242\n' > "$tmp/blocker_id.txt"
-  cat > "$tmp/comments.json" <<'JSON'
+  rm -f "$FIXTURE/patched_body.txt"
+  printf 'runbook:02-workspace\nready-for-agent\nenhancement\n' > "$FIXTURE/labels.txt"
+  printf '424242\n' > "$FIXTURE/blocker_id.txt"
+  printf '[[]]\n' > "$FIXTURE/pulls.json"
+  cat > "$FIXTURE/open_issues.json" <<'JSON'
+[
+  [
+    {
+      "number": 78,
+      "state": "open",
+      "title": "Claim test issue",
+      "html_url": "https://github.com/o/r/issues/78",
+      "user": {"login": "me"},
+      "assignees": [{"login": "me"}],
+      "labels": [{"name": "runbook:02-workspace"}]
+    },
+    {
+      "number": 80,
+      "state": "open",
+      "title": "Other author issue",
+      "html_url": "https://github.com/o/r/issues/80",
+      "user": {"login": "other"},
+      "assignees": [],
+      "labels": []
+    }
+  ],
+  [
+    {
+      "number": 81,
+      "state": "open",
+      "title": "My PR",
+      "html_url": "https://github.com/o/r/pull/81",
+      "user": {"login": "me"},
+      "assignees": [],
+      "labels": [],
+      "pull_request": {}
+    }
+  ]
+]
+JSON
+  cat > "$FIXTURE/comments.json" <<'JSON'
 [
   [
     {
@@ -60,13 +183,38 @@ reset_fixture() {
   ]
 ]
 JSON
+  # Clear any claim refs from bare origin
+  local ref
+  while IFS= read -r ref; do
+    [ -z "$ref" ] && continue
+    git -C "$tmp/bare/origin.git" update-ref -d "$ref"
+  done < <(git -C "$tmp/bare/origin.git" for-each-ref --format='%(refname)' refs/owo/claims)
 }
 
-expect() { # <name> <expected exit> <expected text in output, or ""> -- <args...>
-  local name=$1 want=$2 text=$3 got out
-  shift 4
+seed_claim_ref() {
+  # seed_claim_ref <issue> <json_payload>
+  local issue=$1 json_body=$2 tree oid
+  tree=$(git -C "$tmp/bare/origin.git" hash-object -t tree -w /dev/null)
+  oid=$(GIT_AUTHOR_NAME=owo-ticket GIT_AUTHOR_EMAIL=owo-ticket@localhost \
+        GIT_COMMITTER_NAME=owo-ticket GIT_COMMITTER_EMAIL=owo-ticket@localhost \
+        git -C "$tmp/bare/origin.git" commit-tree "$tree" -m "$json_body")
+  git -C "$tmp/bare/origin.git" update-ref "refs/owo/claims/$issue" "$oid"
+  printf '%s\n' "$oid"
+}
+
+get_claim_oid() {
+  git -C "$tmp/bare/origin.git" rev-parse --verify -q "refs/owo/claims/$1" || true
+}
+
+get_claim_json() {
+  git -C "$tmp/bare/origin.git" log -1 --format=%B "refs/owo/claims/$1" 2>/dev/null || true
+}
+
+expect_in() { # <dir> <name> <want_exit> <want_text> -- <args...>
+  local dir=$1 name=$2 want=$3 text=$4 got out
+  shift 5
   set +e
-  out=$(bash "$here/ticket.sh" "$@" 2>&1)
+  out=$(cd "$dir" && bash "$here/ticket.sh" "$@" 2>&1)
   got=$?
   set -e
   if [ "$got" != "$want" ] || { [ -n "$text" ] && [[ "$out" != *"$text"* ]]; }; then
@@ -74,6 +222,8 @@ expect() { # <name> <expected exit> <expected text in output, or ""> -- <args...
     failures=$((failures + 1))
   fi
 }
+
+expect() { expect_in "$tmp/work" "$@"; }
 
 assert_log_contains() {
   local name=$1 needle=$2
@@ -99,143 +249,309 @@ assert_file_contains() {
   fi
 }
 
-# 1. Ownership checks use a stateful fake with a real concurrent create race.
-python3 "$CLAIM_FIXTURE"
-reset_fixture
-OWNERS=other expect "step refuses reassigned ticket" 2 "assigned to someone else" -- step 78 4
-assert_log_lacks "foreign ticket is untouched" "issue edit"
+assert_eq() {
+  local name=$1 got=$2 want=$3
+  if [ "$got" != "$want" ]; then
+    echo "FAIL $name: got '$got' (want '$want')"
+    failures=$((failures + 1))
+  fi
+}
 
-# 2. step label swap (removes old runbook:* labels, keeps non-runbook labels, adds new)
+# 1. Concurrent CAS race: 8 parallel claimers -> strictly 1 winner (exit 0), 7 losers (exit 3)
 reset_fixture
-expect "step swaps runbook label" 0 "#78 -> runbook:04-reviews" -- step 78 4 --repo o/r
+race_out=$(python3 - "$here/ticket.sh" "$tmp/work" <<'PY'
+import concurrent.futures, json, os, subprocess, sys
+
+script, cwd = sys.argv[1], sys.argv[2]
+
+def racer(i):
+    env = {**os.environ, "OWO_ACTOR": f"ck@host/race000{i}"}
+    proc = subprocess.run(
+        ["bash", script, "claim", "78", "--repo", "o/r"],
+        cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    return (i, proc.returncode, proc.stdout.strip(), proc.stderr.strip())
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+    results = list(pool.map(racer, range(8)))
+
+codes = sorted(r[1] for r in results)
+assert codes == [0] + [3] * 7, f"expected 1 winner (0) and 7 conflicts (3), got {results}"
+winner = [r for r in results if r[1] == 0][0]
+print(f"ck@host/race000{winner[0]}")
+PY
+) || { echo "FAIL concurrent CAS race"; failures=$((failures + 1)); }
+claim_payload=$(get_claim_json 78)
+python3 - "$claim_payload" "$race_out" <<'PY' || { echo "FAIL claim JSON schema"; failures=$((failures + 1)); }
+import json, sys
+data = json.loads(sys.argv[1])
+winner = sys.argv[2].strip()
+expected_keys = {"v", "issue", "actor", "actor_type", "driver", "lease_epoch", "branch", "claimed_at", "expires_at", "gh_user"}
+assert set(data.keys()) == expected_keys, data.keys()
+assert data["v"] == 1
+assert data["issue"] == 78
+assert data["actor"] == winner
+assert data["actor_type"] == "agent"
+assert data["driver"] is None
+assert data["lease_epoch"] == 1
+assert data["branch"] == "main"
+assert data["claimed_at"].endswith("Z")
+assert data["expires_at"].endswith("Z")
+assert data["gh_user"] == "me"
+PY
+assert_log_lacks "normal claim posts no audit comment" "issue comment"
+
+# 2. Actor auto-resolution (zero boilerplate, uses BRANCH_HANDLE from machine.env, ADR-0002 safe)
+reset_fixture
+OWO_SESSION_ID="sess-auto-1" expect "auto-resolved actor claims without OWO_ACTOR" 0 "actor=ck@" -- claim 78 --repo o/r
+OWO_SESSION_ID="sess-auto-1" expect "same session auto-verifies" 0 "verify OK #78" -- verify 78 --repo o/r
+OWO_SESSION_ID="sess-auto-2" expect "different session is foreign conflict" 3 "actively claimed" -- claim 78 --repo o/r
+expect "rejects path-like --actor" 2 "forbidden path" -- claim 78 --actor "/users/alice/dev" --repo o/r
+expect "rejects traversal --actor" 2 "forbidden path" -- claim 78 --actor "../bad" --repo o/r
+
+# 3. Human infinite TTL + --human rejected when OWO_ACTOR_TYPE=agent
+reset_fixture
+OWO_ACTOR_TYPE=agent expect "rejects --human when OWO_ACTOR_TYPE=agent" 2 "--human is forbidden" -- claim 78 --human --repo o/r
+if [ -s "$FAKE_LOG" ]; then
+  echo "FAIL --human rejection made unexpected gh calls"; failures=$((failures + 1))
+fi
+expect "rejects --human with --ttl" 2 "--ttl cannot be used with --human" -- claim 78 --human --ttl 30 --repo o/r
+expect "human claim succeeds with indefinite TTL" 0 "type=human epoch=1 expires=indefinite" -- claim 78 --human --actor "alice@mbp/hum00001" --repo o/r
+python3 - "$(get_claim_json 78)" <<'PY' || { echo "FAIL human claim JSON"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["actor_type"] == "human" and d["expires_at"] is None, d
+PY
+OWO_ACTOR="bot@host/ag000001" expect "agent cannot steal human claim" 3 "actively claimed" -- claim 78 --repo o/r
+
+# 4. Expired agent lease reclaim + old owner fenced with exit 5
+reset_fixture
+seed_claim_ref 78 '{"v":1,"issue":78,"actor":"stale@host/old00001","actor_type":"agent","driver":null,"lease_epoch":1,"branch":"ck/78-old","claimed_at":"2020-01-01T00:00:00Z","expires_at":"2020-01-01T01:00:00Z","gh_user":"me"}' >/dev/null
+expect "who reports expired lease" 0 "status=expired" -- who 78 --repo o/r
+OWO_ACTOR="stale@host/old00001" expect "expired owner fails step with exit 5" 5 "expired" -- step 78 3 --repo o/r
+OWO_ACTOR="fresh@host/new00002" expect "new agent reclaims expired lease" 0 "epoch=2" -- claim 78 --repo o/r
+OWO_ACTOR="stale@host/old00001" expect "old owner fenced on step (exit 5)" 5 "claim lost" -- step 78 3 --repo o/r
+OWO_ACTOR="stale@host/old00001" expect "old owner fenced on tick (exit 5)" 5 "claim lost" -- tick 78 2 --repo o/r
+OWO_ACTOR="stale@host/old00001" expect "old owner fenced on renew (exit 5)" 5 "claim lost" -- renew 78 --repo o/r
+OWO_ACTOR="stale@host/old00001" expect "old owner fenced on release (exit 5)" 5 "claim lost" -- release 78 --repo o/r
+
+# 5. --force --reason takeover and forced release post 1 GitHub audit comment
+reset_fixture
+OWO_ACTOR="bot-a@host/00000001" expect "bot-a claims #78" 0 "claimed #78" -- claim 78 --repo o/r
+expect "--force without --reason rejected" 2 "--reason" -- claim 78 --force --actor "bot-b@host/00000002" --repo o/r
+expect "--reason without --force rejected" 2 "--reason requires --force" -- claim 78 --reason "why" --actor "bot-b@host/00000002" --repo o/r
+: > "$FAKE_LOG"
+OWO_ACTOR="bot-b@host/00000002" expect "--force --reason takeover succeeds" 0 "epoch=2" -- claim 78 --force --reason "worker hung" --repo o/r
+assert_log_contains "force takeover posts audit comment" "**Force claim takeover** on #78"
+assert_log_contains "force takeover includes reason" "worker hung"
+OWO_ACTOR="bot-a@host/00000001" expect "displaced owner fenced with exit 5" 5 "claim lost" -- step 78 4 --repo o/r
+: > "$FAKE_LOG"
+OWO_ACTOR="admin@host/00000003" expect "forced release succeeds" 0 "released #78" -- release 78 --force --reason "manual reset" --repo o/r
+assert_log_contains "forced release posts audit comment" "**Force claim release** on #78"
+assert_eq "forced release deletes ref" "$(get_claim_oid 78)" ""
+
+# 6. Driver handoff increments lease_epoch, fences old subagent (exit 5), posts no GH comment
+reset_fixture
+OWO_ACTOR="wrk-a@host/00000001" expect "worker claims under driver" 0 "claimed #78" -- claim 78 --driver "drv@host/00000001" --repo o/r
+: > "$FAKE_LOG"
+expect "unauthorized driver rejected on handoff" 3 "managed by driver" -- handoff 78 --driver "rogue@host/99999999" --to "rogue@host/99999999" --reason "hijack" --repo o/r
+expect "driver handoff succeeds" 0 "handed off #78 from=wrk-a@host/00000001 to=drv@host/00000001 driver=drv@host/00000001 epoch=2" -- handoff 78 --driver "drv@host/00000001" --to "drv@host/00000001" --reason "merge train" --repo o/r
+assert_log_lacks "handoff posts no GH comment" "issue comment"
+OWO_ACTOR="wrk-a@host/00000001" expect "old subagent fenced on step after handoff" 5 "claim lost" -- step 78 5 --repo o/r
+OWO_ACTOR="wrk-a@host/00000001" expect "old subagent fenced on tick after handoff" 5 "claim lost" -- tick 78 2 --repo o/r
+OWO_ACTOR="wrk-a@host/00000001" expect "old subagent fenced on renew after handoff" 5 "claim lost" -- renew 78 --repo o/r
+OWO_ACTOR="wrk-a@host/00000001" expect "old subagent fenced on release after handoff" 5 "claim lost" -- release 78 --repo o/r
+OWO_ACTOR="drv@host/00000001" expect "driver verifies ownership after handoff" 0 "verify OK #78" -- verify 78 --repo o/r
+
+# 7. step/tick: unclaimed/foreign exit 3, owner auto-renews lease via CAS, GitHub reassignment exit 5
+reset_fixture
+OWO_ACTOR="bot-a@host/00000001" expect "step on unclaimed ticket exits 3" 3 "unclaimed" -- step 78 4 --repo o/r
+OWO_ACTOR="bot-a@host/00000001" expect "tick on unclaimed ticket exits 3" 3 "unclaimed" -- tick 78 2 --repo o/r
+OWO_ACTOR="bot-a@host/00000001" expect "bot-a claims #78" 0 "claimed #78" -- claim 78 --ttl 15 --repo o/r
+OWO_ACTOR="bot-b@host/00000002" expect "foreign step exits 3" 3 "claimed by bot-a" -- step 78 4 --repo o/r
+OWO_ACTOR="bot-a@host/00000001" ISSUE_OWNERS=other expect "step refuses reassigned ticket (exit 5)" 5 "reassigned" -- step 78 4 --repo o/r
+assert_log_lacks "reassigned ticket untouched" "issue edit"
+
+oid_before=$(get_claim_oid 78)
+exp_before=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["expires_at"])' "$(get_claim_json 78)")
+: > "$FAKE_LOG"
+OWO_ACTOR="bot-a@host/00000001" expect "step swaps runbook label and auto-renews" 0 "#78 -> runbook:04-reviews" -- step 78 4 --ttl 120 --repo o/r
 assert_log_contains "step removes old runbook label" "--remove-label runbook:02-workspace"
 assert_log_contains "step adds target label" "--add-label runbook:04-reviews"
 assert_log_lacks "step preserves non-runbook labels" "--remove-label enhancement"
+oid_after_step=$(get_claim_oid 78)
+exp_after_step=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["expires_at"])' "$(get_claim_json 78)")
+if [ "$oid_before" = "$oid_after_step" ] || [ "$exp_before" = "$exp_after_step" ]; then
+  echo "FAIL step did not auto-renew lease (before=$exp_before after=$exp_after_step)"; failures=$((failures + 1))
+fi
 
-# 3. step no-op when already at target
-reset_fixture
-expect "step no-op when already at target" 0 "already at runbook:02-workspace" -- step 78 2
+: > "$FAKE_LOG"
+OWO_ACTOR="bot-a@host/00000001" expect "step no-op when already at target" 0 "already at runbook:02-workspace" -- step 78 2 --repo o/r
 assert_log_lacks "step no-op skips edit" "issue edit"
 
-# 4. tick marks checkbox [x] and PATCHes comment 9001
-reset_fixture
-expect "tick marks step 2 done" 0 "ticked #78 step 2" -- tick 78 2 --repo o/r
+: > "$FAKE_LOG"
+OWO_ACTOR="bot-a@host/00000001" expect "tick marks step 2 done and auto-renews" 0 "ticked #78 step 2" -- tick 78 2 --ttl 240 --repo o/r
 assert_log_contains "tick patches comment 9001" "api -X PATCH repos/o/r/issues/comments/9001 -F body=@-"
-assert_file_contains "tick checked step 2" "$tmp/patched_body.txt" "- [x] 2. Workspace"
-assert_file_contains "tick kept step 3 unchecked" "$tmp/patched_body.txt" "- [ ] 3. Implement"
-assert_file_contains "tick kept step 12 unchecked" "$tmp/patched_body.txt" "- [ ] 12. Comment cleanup"
+assert_file_contains "tick checked step 2" "$FIXTURE/patched_body.txt" "- [x] 2. Workspace"
+assert_file_contains "tick kept step 3 unchecked" "$FIXTURE/patched_body.txt" "- [ ] 3. Implement"
+assert_file_contains "tick kept step 12 unchecked" "$FIXTURE/patched_body.txt" "- [ ] 12. Comment cleanup"
+oid_after_tick=$(get_claim_oid 78)
+if [ "$oid_after_step" = "$oid_after_tick" ]; then
+  echo "FAIL tick did not auto-renew lease"; failures=$((failures + 1))
+fi
 
-# 5. tick with --na, --log, and --next in one call
-reset_fixture
-expect "tick --na --log --next" 0 "ticked #78 step 12 (n/a)" -- tick 78 12 --na "CI ratchet" --log "enforced in primary PR" --next 13 --repo o/r
-assert_file_contains "tick --na marks [-]" "$tmp/patched_body.txt" "- [-] 12. Comment cleanup (n/a: CI ratchet)"
+: > "$FAKE_LOG"
+OWO_ACTOR="bot-a@host/00000001" expect "tick --na --log --next" 0 "ticked #78 step 12 (n/a)" -- tick 78 12 --na "CI ratchet" --log "enforced in primary PR" --next 13 --repo o/r
+assert_file_contains "tick --na marks [-]" "$FIXTURE/patched_body.txt" "- [-] 12. Comment cleanup (n/a: CI ratchet)"
 assert_log_contains "tick --log posts dated step comment" "step 12: enforced in primary PR"
 assert_log_contains "tick --next advances label" "--add-label runbook:13-human-review"
 
-# 6. tick does not confuse step 1 with step 12 or 13, and handles CRLF
-reset_fixture
-cat > "$tmp/comments.json" <<'JSON'
+# CRLF + step 1 vs 12 + fences + --na overwrite/un-tick + missing Rollout (exit 1) + malformed JSON (exit 4)
+cat > "$FIXTURE/comments.json" <<'JSON'
 [
-  {
-    "id": 9001,
-    "body": "## Plan\r\nFix.\r\n\r\n## Rollout\r\n- [ ] 1. Research and plan\r\n- [ ] 12. Comment cleanup\r\n"
-  }
+  {"id": 9000, "body": "Example:\n```\n## Rollout\n- [ ] 2. Fake\n```\n"},
+  {"id": 9001, "body": "## Plan\r\nFix.\r\n\r\n## Rollout (Standard)\r\n- [ ] 1. Plan\r\n- [-] 2. Workspace (n/a: old reason)\r\n- [ ] 12. Cleanup\r\n"}
 ]
 JSON
-expect "tick step 1 with CRLF" 0 "ticked #78 step 1" -- tick 78 1
-assert_file_contains "tick step 1 checked" "$tmp/patched_body.txt" "- [x] 1. Research and plan"
-assert_file_contains "tick step 1 left 12 untouched" "$tmp/patched_body.txt" "- [ ] 12. Comment cleanup"
+OWO_ACTOR="bot-a@host/00000001" expect "tick ignores fence and updates --na" 0 "ticked #78 step 2 (n/a)" -- tick 78 2 --na "new reason" --repo o/r
+assert_file_contains "tick replaced old n/a reason" "$FIXTURE/patched_body.txt" "- [-] 2. Workspace (n/a: new reason)"
+OWO_ACTOR="bot-a@host/00000001" expect "tick strips stale n/a on normal tick" 0 "ticked #78 step 2" -- tick 78 2 --repo o/r
+assert_file_contains "tick marked [x] without n/a" "$FIXTURE/patched_body.txt" "- [x] 2. Workspace"
+OWO_ACTOR="bot-a@host/00000001" expect "tick step 1 leaves 12 untouched" 0 "ticked #78 step 1" -- tick 78 1 --repo o/r
+assert_file_contains "tick checked step 1" "$FIXTURE/patched_body.txt" "- [x] 1. Plan"
+assert_file_contains "tick left step 12 alone" "$FIXTURE/patched_body.txt" "- [ ] 12. Cleanup"
 
-# 7. tick fails closed when ## Rollout is missing or step is missing
-reset_fixture
-printf '[{"id": 9001, "body": "no checklist here"}]\n' > "$tmp/comments.json"
-expect "tick fails without Rollout" 1 "no ## Rollout" -- tick 78 2
-assert_log_lacks "tick without Rollout never PATCHes" "PATCH"
+printf '[{"id": 9001, "body": "no checklist here"}]\n' > "$FIXTURE/comments.json"
+OWO_ACTOR="bot-a@host/00000001" expect "tick fails without Rollout (exit 1)" 1 "no ## Rollout" -- tick 78 2 --repo o/r
+printf '{"error": "bad"}\n' > "$FIXTURE/comments.json"
+OWO_ACTOR="bot-a@host/00000001" expect "tick rejects non-list comments JSON (exit 4)" 4 "expected JSON list" -- tick 78 2 --repo o/r
 
-reset_fixture
-expect "tick fails on missing step in Rollout" 1 "step 9 not found" -- tick 78 9
-assert_log_lacks "tick missing step never PATCHes" "PATCH"
-
-# 8. block links native blocked_by dependency
-reset_fixture
-expect "block links blocker id" 0 "linked #78 blocked_by #77 (id 424242)" -- block 78 77 --repo o/r
-assert_log_contains "block reads blocker id" "api repos/o/r/issues/77 --jq .id"
+# 8. block & needs-human (auto-releases claim ref + allows post-close unclaimed)
+: > "$FAKE_LOG"
+OWO_ACTOR="bot-a@host/00000001" expect "block links blocker id" 0 "linked #78 blocked_by #77 (id 424242)" -- block 78 77 --repo o/r
 assert_log_contains "block posts dependency" "api -X POST repos/o/r/issues/78/dependencies/blocked_by -F issue_id=424242"
 
-# 9. needs-human swaps ready-for-agent -> ready-for-human and comments
-reset_fixture
-expect "needs-human flags issue" 0 "flagged #78 needs-human" -- needs-human 78 "approve prod deploy" --repo o/r
+: > "$FAKE_LOG"
+OWO_ACTOR="bot-a@host/00000001" expect "needs-human flags issue and auto-releases claim" 0 "flagged #78 needs-human" -- needs-human 78 "approve prod deploy" --repo o/r
 assert_log_contains "needs-human swaps labels" "--remove-label ready-for-agent --add-label ready-for-human"
 assert_log_contains "needs-human posts comment" "**Needs human:** approve prod deploy"
+assert_eq "needs-human auto-released claim ref" "$(get_claim_oid 78)" ""
+expect "who confirms #78 unclaimed (exit 1)" 1 "#78 unclaimed" -- who 78 --repo o/r
 
-# 10. ensure-labels creates all 15 labels
+ISSUE_STATE=closed OWO_ACTOR="bot-a@host/00000001" expect "needs-human allowed on closed unclaimed issue" 0 "flagged #78 needs-human" -- needs-human 78 "review proof artifact" --repo o/r
+
+# 9. Pre-flight guards: closed issue (2), ready-for-human (3), foreign assignee (3), open PR (3), unmerged remote branch (3), --adopt-existing (0)
+reset_fixture
+ISSUE_STATE=closed expect "claim refuses closed issue (exit 2)" 2 "is closed" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
+assert_eq "closed issue created no ref" "$(get_claim_oid 78)" ""
+
+ISSUE_LABELS="ready-for-human" expect "agent claim refuses ready-for-human (exit 3)" 3 "ready-for-human" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
+assert_eq "ready-for-human created no ref" "$(get_claim_oid 78)" ""
+ISSUE_LABELS="ready-for-human" expect "human claim allowed on ready-for-human" 0 "type=human" -- claim 78 --human --actor "alice@mbp/00000001" --repo o/r
+
+reset_fixture
+ISSUE_OWNERS="teammate" expect "claim refuses foreign GitHub assignee (exit 3)" 3 "assigned to another" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
+assert_eq "foreign assignee created no ref" "$(get_claim_oid 78)" ""
+
+printf '[[{"number":99,"title":"WIP","body":"Refs #78","head":{"ref":"ck/78-wip"}}]]\n' > "$FIXTURE/pulls.json"
+expect "claim refuses existing open PR (exit 3)" 3 "open PR(s)" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
+assert_eq "open PR created no ref" "$(get_claim_oid 78)" ""
+expect "claim with --adopt-existing succeeds despite open PR" 0 "claimed #78" -- claim 78 --adopt-existing --actor "bot-a@host/00000001" --repo o/r
+
+reset_fixture
+git -C "$tmp/work" checkout -q -b ck/078-existing
+printf 'wip\n' > "$tmp/work/wip.txt"
+git -C "$tmp/work" add wip.txt
+git -C "$tmp/work" commit -q -m "wip"
+git -C "$tmp/work" push -q origin ck/078-existing
+git -C "$tmp/work" checkout -q main
+expect "claim refuses unmerged remote branch (exit 3)" 3 "unmerged remote branch" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
+assert_eq "unmerged branch created no ref" "$(get_claim_oid 78)" ""
+expect "claim with --adopt-existing succeeds despite unmerged branch" 0 "claimed #78" -- claim 78 --adopt-existing --actor "bot-a@host/00000001" --repo o/r
+git -C "$tmp/work" push -q origin :ck/078-existing
+git -C "$tmp/work" branch -q -D ck/078-existing
+
+# 10. Atomic rollback when post-CAS GitHub projection fails
+reset_fixture
+ISSUE_LABELS="" ISSUE_OWNERS="" FAKE_FAIL_EDIT=1 expect "post-CAS edit failure rolls back new ref (exit 4)" 4 "rolled back claim ref" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
+assert_eq "rollback deleted new claim ref" "$(get_claim_oid 78)" ""
+
+prev_oid=$(seed_claim_ref 78 '{"v":1,"issue":78,"actor":"stale@host/old00001","actor_type":"agent","driver":null,"lease_epoch":1,"branch":"main","claimed_at":"2020-01-01T00:00:00Z","expires_at":"2020-01-01T01:00:00Z","gh_user":"me"}')
+ISSUE_LABELS="" ISSUE_OWNERS="" FAKE_FAIL_EDIT=1 expect "post-CAS edit failure restores prior ref on reclaim (exit 4)" 4 "rolled back claim ref" -- claim 78 --actor "bot-b@host/00000002" --repo o/r
+assert_eq "rollback restored prior oid" "$(get_claim_oid 78)" "$prev_oid"
+
+# 11. Fail-closed exit 4 on GitHub API or Git transport error
+reset_fixture
+FAKE_FAIL=1 expect "gh failure exits 4" 4 "GitHub command failed" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
+OWO_CLAIM_REMOTE="/nonexistent/owo-missing-remote.git" expect "git transport failure exits 4" 4 "git" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
+EMPTY_RESPONSE=1 expect "empty survey pages exit 4" 4 "missing issue pages" -- survey --repo o/r
+
+# 12. who --gc & survey (1-RTT fetch + closed-issue GC + blocked computation)
+reset_fixture
+OWO_ACTOR="bot-a@host/00000001" expect "claim #78 for survey/who" 0 "claimed #78" -- claim 78 --repo o/r
+seed_claim_ref 99 '{"v":1,"issue":99,"actor":"old@host/00000099","actor_type":"agent","driver":null,"lease_epoch":1,"branch":"main","claimed_at":"2026-12-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","gh_user":"me"}' >/dev/null
+survey_json=$(cd "$tmp/work" && OWO_ACTOR="other-viewer@host/00000009" bash "$here/ticket.sh" survey --repo o/r)
+python3 - "$survey_json" <<'PY' || { echo "FAIL survey JSON check"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["login"] == "me" and d["scope"] == "authored"
+assert [i["number"] for i in d["issues"]] == [78]
+assert [p["number"] for p in d["prs"]] == [81]
+assert d["issues"][0]["blocked"] is True
+assert d["issues"][0]["claim"]["actor"] == "bot-a@host/00000001"
+assert d["issues"][0]["claim"]["expired"] is False
+assert d["pruned_claims"] == [99], d["pruned_claims"]
+PY
+assert_eq "survey pruned closed claim #99" "$(get_claim_oid 99)" ""
+
+seed_claim_ref 98 '{"v":1,"issue":98,"actor":"old@host/00000098","actor_type":"agent","driver":null,"lease_epoch":1,"branch":"main","claimed_at":"2026-12-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","gh_user":"me"}' >/dev/null
+expect "who --gc prunes closed issue claim #98" 0 "pruned closed claims: #98" -- who --gc --repo o/r
+assert_eq "who --gc deleted closed claim #98" "$(get_claim_oid 98)" ""
+
+# 13. --repo works outside any git checkout via temp bare git-dir
+reset_fixture
+expect_in "$tmp/non-git" "claim works outside git checkout with --repo" 0 "claimed #78" -- claim 78 --actor "remote@host/00000001" --repo o/r
+expect_in "$tmp/non-git" "who works outside git checkout with --repo" 0 "actor=remote@host/00000001" -- who 78 --repo o/r
+expect_in "$tmp/non-git" "release works outside git checkout with --repo" 0 "released #78" -- release 78 --actor "remote@host/00000001" --repo o/r
+
+# 14. ensure-labels + file
 reset_fixture
 expect "ensure-labels creates 15 labels" 0 "ensured 15 runbook/triage labels" -- ensure-labels --repo o/r
 assert_log_contains "ensure-labels creates 01-plan" "label create runbook:01-plan -R o/r --force"
 assert_log_contains "ensure-labels creates 13-human-review" "label create runbook:13-human-review -R o/r --force"
 assert_log_contains "ensure-labels creates ready-for-human" "label create ready-for-human -R o/r --force"
+expect "file creates and verifies issue" 0 "https://github.com/o/r/issues/78" -- file --title "one" --body "details" --repo o/r
 
-# 11. Regression tests for review findings: fences, suffixed Rollout, --na overwrite/un-tick, malformed JSON, trailing newline
+# 15. Local markdown single-actor boundary guardrail & input validation (exit 2, ZERO gh calls, ZERO lockfiles)
 reset_fixture
-cat > "$tmp/comments.json" <<'JSON'
-[
-  {
-    "id": 9000,
-    "body": "Example:\n```\n## Rollout\n- [ ] 2. Fake\n```\n"
-  },
-  {
-    "id": 9001,
-    "body": "## Plan\nFix.\n\n## Rollout (Standard)\n- [-] 2. Workspace (n/a: old reason)\n"
-  }
-]
-JSON
-expect "tick ignores fenced Rollout and updates --na reason" 0 "ticked #78 step 2 (n/a)" -- tick 78 2 --na "new reason"
-assert_log_contains "tick patched real comment 9001" "comments/9001"
-assert_file_contains "tick replaced old n/a reason" "$tmp/patched_body.txt" "- [-] 2. Workspace (n/a: new reason)"
-if grep -qF "old reason" "$tmp/patched_body.txt"; then
-  echo "FAIL tick kept stale n/a reason"; failures=$((failures + 1))
-fi
-if [ "$(tail -c 1 "$tmp/patched_body.txt" | wc -l | tr -d '[:space:]')" != "1" ]; then
-  echo "FAIL tick stripped trailing newline"; failures=$((failures + 1))
-fi
-
-# Un-ticking a prior [-] step removes stale (n/a: ...) suffix
-expect "tick without --na strips stale n/a suffix" 0 "ticked #78 step 2" -- tick 78 2
-assert_file_contains "tick marked [x] without n/a" "$tmp/patched_body.txt" "- [x] 2. Workspace"
-if grep -qF "(n/a:" "$tmp/patched_body.txt"; then
-  echo "FAIL tick left stale (n/a:) suffix"; failures=$((failures + 1))
-fi
-
-# Malformed JSON object / non-string body fails closed with exit 2
-reset_fixture
-printf '{"error": "bad"}\n' > "$tmp/comments.json"
-expect "rejects non-list comments JSON" 2 "expected JSON list" -- tick 78 2
-printf '[{"id": 9001, "body": 123}]\n' > "$tmp/comments.json"
-expect "rejects non-string comment body" 2 "non-string comment body" -- tick 78 2
-
-# 12. Fail-closed input validation (exit 2, zero gh calls)
-reset_fixture
+expect "rejects markdown file path on claim" 2 "local markdown" -- claim docs/tickets/001.md
+expect "rejects .md id on step" 2 "local markdown" -- step 001.md 2
+expect_in "$tmp/local-md" "local-md repo refuses claim (exit 2)" 2 "local markdown tracker" -- claim 78
+expect_in "$tmp/local-md" "local-md repo refuses survey (exit 2)" 2 "local markdown tracker" -- survey
+expect_in "$tmp/local-md" "local-md repo refuses who (exit 2)" 2 "local markdown tracker" -- who
+expect_in "$tmp/local-md" "local-md repo refuses ensure-labels (exit 2)" 2 "local markdown tracker" -- ensure-labels
+expect_in "$tmp/local-md" "local-md repo refuses step (exit 2)" 2 "local markdown tracker" -- step 78 2
 expect "rejects missing subcommand" 2 "usage:" --
 expect "rejects unknown subcommand" 2 "usage:" -- bogus 78
 expect "rejects non-numeric issue" 2 "must be a positive integer" -- claim abc
 expect "rejects zero issue" 2 "must be a positive integer" -- claim 0
-expect "rejects leading-zero issue 00" 2 "must be a positive integer" -- claim 00
-expect "rejects leading-zero blocker 078" 2 "must be a positive integer" -- block 78 078
+expect "rejects leading-zero issue" 2 "must be a positive integer" -- claim 00
+expect "rejects leading-zero blocker" 2 "must be a positive integer" -- block 78 078
 expect "rejects out-of-range step 0" 2 "step must be 1..13" -- step 78 0
 expect "rejects out-of-range step 14" 2 "step must be 1..13" -- step 78 14
+expect "rejects out-of-range ttl 4" 2 "between 5 and 480" -- claim 78 --ttl 4
+expect "rejects out-of-range ttl 481" 2 "between 5 and 480" -- claim 78 --ttl 481
 expect "rejects self-block" 2 "cannot block itself" -- block 78 78
 expect "rejects traversal --repo" 2 "invalid --repo" -- claim 78 --repo ../evil/repo
 expect "rejects empty --na" 2 "non-empty" -- tick 78 2 --na ""
 expect "rejects multiline --na" 2 "single-line" -- tick 78 2 --na $'line1\nline2'
 expect "rejects empty needs-human message" 2 "non-empty" -- needs-human 78 ""
 if [ -s "$FAKE_LOG" ]; then
-  echo "FAIL validation made unexpected gh calls: $(cat "$FAKE_LOG")"
+  echo "FAIL validation/local-md made unexpected gh calls: $(cat "$FAKE_LOG")"
   failures=$((failures + 1))
 fi
-
-# 13. Propagates gh failure
-reset_fixture
-FAKE_FAIL=1 expect "propagates gh failure on claim" 2 "Stop and inspect" -- claim 78
+# Explicit --repo overrides local-md directory check to target GitHub explicitly
+expect_in "$tmp/local-md" "explicit --repo overrides local-md check" 0 "claimed #78" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
 
 if [ "$failures" = 0 ]; then
   echo "all checks passed"

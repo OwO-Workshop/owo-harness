@@ -749,9 +749,15 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
         );
     }
 
-    // 5. Real ticket (all 6 subcommands).
+    // 5. Real ticket (all 12 Mechanism A + runbook subcommands).
     for (sub, payload) in [
-        ("claim", json!({ "subcommand": "claim", "issue": 137, "repo": "OwO-Workshop/owo-harness" })),
+        ("survey", json!({ "subcommand": "survey", "include_others": true })),
+        ("claim", json!({ "subcommand": "claim", "issue": 137, "ttl": 60, "actor": "ck@host/a1b2c3d4", "repo": "OwO-Workshop/owo-harness" })),
+        ("handoff", json!({ "subcommand": "handoff", "issue": 137, "driver": "ck@host/drv00001", "to": "ck@host/wrk00002", "force_reason": "merge train" })),
+        ("renew", json!({ "subcommand": "renew", "issue": 137, "ttl": 90 })),
+        ("release", json!({ "subcommand": "release", "issue": 137 })),
+        ("verify", json!({ "subcommand": "verify", "issue": 137 })),
+        ("who", json!({ "subcommand": "who", "issue": 137, "json": true })),
         ("step", json!({ "subcommand": "step", "issue": 137, "step": 3 })),
         ("tick", json!({ "subcommand": "tick", "issue": 137, "step": 3, "log": "done", "next": 4 })),
         ("block", json!({ "subcommand": "block", "issue": 137, "blocker": 136 })),
@@ -1012,6 +1018,20 @@ fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_pan
         ctx.execute_tool(
             "owo_harness_ticket",
             &json!({ "subcommand": "step", "issue": 1, "step": 99 }),
+        )
+        .is_err()
+    );
+    assert!(
+        ctx.execute_tool(
+            "owo_harness_ticket",
+            &json!({ "subcommand": "claim", "issue": 1, "actor": "../evil" }),
+        )
+        .is_err()
+    );
+    assert!(
+        ctx.execute_tool(
+            "owo_harness_ticket",
+            &json!({ "subcommand": "claim", "issue": 1, "force": true }),
         )
         .is_err()
     );
