@@ -202,6 +202,11 @@ if [ "$dry_run" = yes ]; then
   exit 0
 fi
 
+ownership="$script_dir/../ticket/ownership.py"
+claim_repo="{owner}/{repo}"
+if [ -n "$repo_slug_input" ]; then claim_repo=$repo_slug_input; fi
+python3 "$ownership" verify "$issue" --repo "$claim_repo" >/dev/null
+
 if [ "$ratchet_count" -gt 0 ]; then
   append_ratchet_entries "$OWO_HOME/audits/${project_slug}.md" "$project_slug" "$ratchet_entries" \
     || { echo "ticket-close: couldn't update $OWO_HOME/audits/${project_slug}.md" >&2; exit 2; }
@@ -213,4 +218,5 @@ printf '%s\n' "$step_labels" | while IFS= read -r label; do
   gh issue edit "$issue" ${repo_args[@]+"${repo_args[@]}"} --remove-label "$label" >/dev/null \
     || { echo "ticket-close: closed #$issue but couldn't remove $label" >&2; exit 2; }
 done
+python3 "$ownership" release "$issue" --repo "$claim_repo"
 echo "closed #$issue; removed step labels: $removed"

@@ -13,9 +13,14 @@ echo "$*" >> "$FAKE_LOG"
 case "$*" in
   *"--json comments"*) cat "$FIXTURE/comments.txt" ;;
   *"--json labels"*) cat "$FIXTURE/labels.txt" ;;
+  "api user"|"api repos/"*"/issues/"[0-9]*|"api repos/"*"/labels/owo-claim-"*|"api graphql "*)
+    exec python3 "$CLAIM_FIXTURE" fake "$@"
+    ;;
 esac
 EOF
 chmod +x "$tmp/bin/gh"
+export PRECLAIM=1 OWO_TICKET_RUN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+export CLAIM_FIXTURE="$here/../ticket/test-ownership.py"
 export PATH="$tmp/bin:$PATH" FIXTURE="$tmp" FAKE_LOG="$tmp/gh.log" OWO_HOME="$tmp/owo"
 sep='<<<end-of-comment>>>'
 failures=0
@@ -58,6 +63,7 @@ closed() { grep -q "issue close" "$FAKE_LOG"; }
 fixture
 expect "all done closes" 0 "closed #7" -- 7 --repo o/r
 closed || { echo "FAIL all done closes: no close call"; failures=$((failures + 1)); }
+grep -q -- "deleteLabel" "$FAKE_LOG" || { echo "FAIL claim not released"; failures=$((failures + 1)); }
 grep -q -- "--remove-label runbook:13-human-review" "$FAKE_LOG" || { echo "FAIL label not removed"; failures=$((failures + 1)); }
 grep -q -- "--remove-label bug" "$FAKE_LOG" && { echo "FAIL removed a non-runbook label"; failures=$((failures + 1)); }
 
@@ -78,6 +84,10 @@ expect "checkboxes outside Rollout ignored" 0 "closed #7" -- 7
 fixture
 printf '%s\n' "$sep" > "$tmp/comments.txt"
 expect "no Rollout refuses" 1 "no Rollout checklist" -- 7
+
+fixture
+OWNERS=other expect "close refuses reassignment" 2 "assigned to someone else" -- 7
+closed && { echo "FAIL closed after reassignment"; failures=$((failures + 1)); }
 
 fixture
 expect "dry run doesn't close" 0 "would close #7" -- 7 --dry-run

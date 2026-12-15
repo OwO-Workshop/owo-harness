@@ -38,7 +38,9 @@ Plan and ticket in waves, then work them in parallel. When cutting tickets (`RUL
 
 **RULE-018 - Clean slate**
 
-A **clean slate** is a repo with no open PRs and no open issues. It is the standing goal of every session: always work toward it - open work piles up into messy code. `drive-to-clean-slate` drives a repo there. Triage, work or close old tickets before you open new ones. Merge each PR once its reviews and checks pass, as far as the merge level allows (RULE-013).
+A **clean slate** is the standing goal of every session. By default it means zero open issues and PRs authored by the authenticated GitHub user. Use `tools/ticket/ticket.sh survey` for audit, dispatch, refill and final counts. Expand only on explicit user instruction. Assignment, a link, a dependency or a review request never expands scope. A reassigned item still counts but is blocked. Report the identity, scope, remaining counts and blockers. Failed reads are unknown, never zero.
+
+Use `tools/ticket/ticket.sh file` to assign new issues to that identity and verify the result. In `drive-to-clean-slate`, each worker claims its ticket exclusively on GitHub, including across machines using the same account. Follow `tools/ticket/README.md` for verification, handoff and recovery. Never mutate another run's work. Merge only under RULE-013.
 
 ## Multi-agent worktrees
 

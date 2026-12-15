@@ -16,7 +16,9 @@ A ticket is a GitHub issue or a local markdown tracker file (issue number, URL, 
 
 Read with `gh issue view <n> --comments`. Run mechanical `gh` updates through `tools/ticket/ticket.sh` (see `tools/ticket/README.md` for flags and exit codes):
 
-- **Claim:** `tools/ticket/ticket.sh claim <n>` before any other write.
+- **File:** use `tools/ticket/ticket.sh file --title "..." --body "..."`. Confirm the verified assignee. If creation is uncertain inspect GitHub before retrying.
+- **Claim:** follow RULE-018. Set a fresh `OWO_TICKET_RUN` per worker with `ticket.sh run-id`, then `tools/ticket/ticket.sh claim <n>` before any other write. Keep the same run ID through close. A foreign author needs explicit scope expansion. A foreign assignee or competing claim always blocks work.
+- **Verify:** run `ticket.sh verify <n>` before writes outside the helpers, including PR changes and merge. Stop on failure. For a handoff or abandoned claim follow `tools/ticket/README.md`. Never share a run ID. Local trackers keep their existing workflow.
 - **Plan & Rollout:** one comment starting `## Plan` and ending with `## Rollout` (steps 1–13). Edit it in place as the plan evolves.
 - **Tick, log & advance:** `tools/ticket/ticket.sh tick <n> <step> --log "<what happened>" --next <next-step>` (add `--na "<reason>"` for `- [-]` steps; use `step <n> <step>` to swap labels alone; run `ensure-labels` if any `runbook:*` or triage label is missing).
 - **Open questions:** separate comment starting `**Open question:**`.

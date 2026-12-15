@@ -23,7 +23,11 @@ STEP_LABELS=(
 usage() {
   cat >&2 <<'EOF'
 usage:
-  ticket.sh claim <issue> [--repo <owner/repo>]
+  ticket.sh survey [--include-others] [--repo <owner/repo>]
+  ticket.sh file --title <title> --body <body> [--repo <owner/repo>]
+  ticket.sh run-id
+  ticket.sh claim <issue> [--include-others] [--repo <owner/repo>]
+  ticket.sh verify|release <issue> [--repo <owner/repo>]
   ticket.sh step <issue> <1..13> [--repo <owner/repo>]
   ticket.sh tick <issue> <1..13> [--na <reason>] [--log <message>] [--next <1..13>] [--repo <owner/repo>]
   ticket.sh block <issue> <blocker> [--repo <owner/repo>]
@@ -99,14 +103,9 @@ swap_step_label() {
   echo "#$issue -> $target"
 }
 
-cmd_claim() {
-  [ $# -ge 1 ] || usage
-  local issue=$1; shift
-  validate_issue "$issue"
-  parse_repo_flag "$@"
-  gh issue edit "$issue" ${repo_args[@]+"${repo_args[@]}"} --add-assignee @me --add-label runbook:01-plan >/dev/null \
-    || { echo "ticket: couldn't claim #$issue" >&2; exit 2; }
-  echo "claimed #$issue (runbook:01-plan)"
+ownership="$(cd "$(dirname "$0")" && pwd)/ownership.py"
+verify_claim() {
+  python3 "$ownership" verify "$1" --repo "$repo_api" >/dev/null
 }
 
 cmd_step() {
@@ -115,6 +114,7 @@ cmd_step() {
   validate_issue "$issue"
   step_label "$step" >/dev/null
   parse_repo_flag "$@"
+  verify_claim "$issue"
   swap_step_label "$issue" "$step"
 }
 
@@ -150,6 +150,7 @@ cmd_tick() {
     esac
   done
 
+  verify_claim "$issue"
   local comments_json
   comments_json=$(gh api --paginate --slurp "repos/${repo_api}/issues/${issue}/comments") \
     || { echo "ticket: couldn't read comments of #$issue" >&2; exit 2; }
@@ -290,6 +291,7 @@ cmd_block() {
     exit 2
   fi
   parse_repo_flag "$@"
+  verify_claim "$issue"
   local blocker_id
   blocker_id=$(gh api "repos/${repo_api}/issues/${blocker}" --jq .id) \
     || { echo "ticket: couldn't resolve database id for #$blocker" >&2; exit 2; }
@@ -307,6 +309,7 @@ cmd_needs_human() {
   validate_issue "$issue"
   [ -n "$message" ] || { echo "ticket: needs-human requires a non-empty message" >&2; exit 2; }
   parse_repo_flag "$@"
+  verify_claim "$issue"
   local labels edit_args=(--add-label ready-for-human)
   labels=$(gh issue view "$issue" ${repo_args[@]+"${repo_args[@]}"} --json labels --jq '.labels[].name') \
     || { echo "ticket: couldn't read labels of #$issue" >&2; exit 2; }
@@ -333,7 +336,7 @@ cmd_ensure_labels() {
 [ $# -ge 1 ] || usage
 subcmd=$1; shift
 case "$subcmd" in
-  claim) cmd_claim "$@" ;;
+  run-id|survey|file|claim|verify|release) exec python3 "$ownership" "$subcmd" "$@" ;;
   step) cmd_step "$@" ;;
   tick) cmd_tick "$@" ;;
   block) cmd_block "$@" ;;

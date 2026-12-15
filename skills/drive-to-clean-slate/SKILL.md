@@ -1,11 +1,11 @@
 ---
 name: drive-to-clean-slate
-description: "Drive to clean slate: run open tickets and PRs in parallel subagent waves to zero. Use to work a backlog or open queue."
+description: "Drive to clean slate: run authored tickets and PRs in parallel subagent waves to zero. Use to work a backlog or open queue."
 ---
 
 # Drive to clean slate
 
-The push behind RULE-018 (`guides/workflow.md`): a **clean slate**, no open issues and no open PRs, is the standing goal. This skill drives the repo there and keeps driving. Work the repo the arguments name, or the current one.
+The push behind RULE-018 (`guides/workflow.md`): a **clean slate**, no open issues or PRs authored by the current GitHub user, is the standing goal. This skill drives the repo there and keeps driving. Work the repo the arguments name, or the current one.
 
 You are the **driver** (RULE-009, RULE-052): you survey, dispatch non-colliding ready tickets continuously, serialize merges when needed, and re-survey as each slot clears. Subagents execute every ticket. Stop only at a clean slate or when the user says stop.
 
@@ -15,19 +15,18 @@ You are the **driver** (RULE-009, RULE-052): you survey, dispatch non-colliding 
 
 ## 1. Survey
 
-```sh
-gh issue list --state open --limit 500 --json number,title,labels
-gh pr list --state open --limit 500 --json number,title,headRefName,closingIssuesReferences
-```
+Run `tools/ticket/ticket.sh survey` from the plugin root with `--repo owner/repo`. It returns the authenticated login and paginated authored issues and PRs. Use `--include-others` only on explicit instruction to widen scope. Keep the same login and scope through wrap-up. Stop on failed reads. Use `gh issue view` and `gh pr view` for details on the returned numbers. Linked work outside scope is read-only dependency evidence.
 
-Classify every open issue and PR:
+Report reassigned items and other runs' claims as blocked. Do not dispatch, merge, close or change them. Recheck before acting.
+
+Classify each in-scope issue and PR:
 
 - **Ready:** every blocker closed and not currently assigned to an active subagent.
 - **Active:** currently running in a subagent worktree (track its branch and owned file set).
 - **Blocked:** waiting on an open blocker.
 - **Parked:** a step is reserved for a human by user instruction, `RULE-013`, or deploy authority (`guides/workflow.md`).
 
-An open PR with no ticket gets one filed first (`RULE-006`), then enters the survey.
+An eligible PR with no ticket gets one filed via `ticket.sh file` first (`RULE-006`), then enters the survey.
 
 ## 2. Select dispatchable tickets
 
@@ -37,7 +36,7 @@ Select every **Ready** ticket whose owned file set has zero overlap with any **A
 
 In one message, start one subagent per newly selected ticket in parallel (`RULE-007`). Each brief holds:
 
-- the ticket number, with instructions to run `ticket-runbook` end to end, resolve open questions itself (`RULE-011`), and follow the repo's merge and deploy authority (`RULE-013` in `guides/workflow.md`);
+- the ticket number, requiring a fresh per-worker run ID and exclusive `ticket.sh claim` before writes, with instructions to run `ticket-runbook` end to end, resolve open questions itself (`RULE-011`), and follow the repo's merge and deploy authority (`RULE-013` in `guides/workflow.md`);
 - its own worktree and scratch path `<scratchpad>/<NN-slug>/` (`RULE-034`);
 - every other **Active** agent, its branch, and its owned files;
 - the step 8 merge-train handoff (`skills/ticket-runbook/SKILL.md`): on repos with a GitHub Merge Queue, enqueue directly; on parallel repos without a Merge Queue (Mode 2), stop at PR-ready (step 7 open + checks green + step 4 reviews complete) and hand off to the driver for serialized merge;
@@ -47,12 +46,12 @@ In one message, start one subagent per newly selected ticket in parallel (`RULE-
 
 Process each subagent completion immediately — keep dispatching around slow tickets instead of waiting for a full wave barrier (`RULE-053`):
 
-1. **PR-ready handoff (Mode 2):** rebase/update and merge the PR serially per `RULE-013` (return merge conflicts to the owning subagent), then let teardown/close finish.
+1. **PR-ready handoff (Mode 2):** recheck PR author and assignees, have the worker verify the active claim, then rebase/update and merge the PR serially per `RULE-013` (return merge conflicts to the owning subagent), then let teardown/close finish.
 2. **Release slot:** once a ticket is merged/closed or parked, remove its worktree and owned file set from **Active**.
 3. **Re-survey & refill:** immediately re-run steps 1–3 so newly unblocked or non-colliding tickets (including any tickets filed mid-run) dispatch as soon as their slot opens.
 
 ## Done when
 
-Both step 1 lists are empty: a clean slate. Cite the two empty command outputs.
+Repeat the same survey. Cite the login, scope and both zero counts for a clean slate. Report blocked or claimed items separately with reasons. Never count those as resolved.
 
-If only parked items remain, report them in an artifact (RULE-041): each item, its gate, and the one action that clears it. Resume from step 1 as each gate clears.
+If only blocked or parked items remain, report them in an artifact (RULE-041): each item, its gate, and the one action that clears it. Resume from step 1 as each gate clears.

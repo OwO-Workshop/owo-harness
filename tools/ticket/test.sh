@@ -29,10 +29,15 @@ case "$*" in
   *"api -X POST repos/"*"/dependencies/blocked_by"*)
     printf '{"ok": true}\n'
     ;;
+  "api user"|"api repos/"*"/issues/"[0-9]*|"api repos/"*"/labels/owo-claim-"*|"api graphql "*)
+    exec python3 "$CLAIM_FIXTURE" fake "$@"
+    ;;
 esac
 EOF
 chmod +x "$tmp/bin/gh"
 
+export PRECLAIM=1 OWO_TICKET_RUN=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+export CLAIM_FIXTURE="$here/../ticket/test-ownership.py"
 export PATH="$tmp/bin:$PATH" FIXTURE="$tmp" FAKE_LOG="$tmp/gh.log"
 failures=0
 
@@ -94,10 +99,11 @@ assert_file_contains() {
   fi
 }
 
-# 1. claim
+# 1. Ownership checks use a stateful fake with a real concurrent create race.
+python3 "$CLAIM_FIXTURE"
 reset_fixture
-expect "claim assigns @me and adds runbook:01-plan" 0 "claimed #78 (runbook:01-plan)" -- claim 78 --repo o/r
-assert_log_contains "claim gh args" "issue edit 78 -R o/r --add-assignee @me --add-label runbook:01-plan"
+OWNERS=other expect "step refuses reassigned ticket" 2 "assigned to someone else" -- step 78 4
+assert_log_lacks "foreign ticket is untouched" "issue edit"
 
 # 2. step label swap (removes old runbook:* labels, keeps non-runbook labels, adds new)
 reset_fixture
@@ -229,7 +235,7 @@ fi
 
 # 13. Propagates gh failure
 reset_fixture
-FAKE_FAIL=1 expect "propagates gh failure on claim" 2 "couldn't claim" -- claim 78
+FAKE_FAIL=1 expect "propagates gh failure on claim" 2 "Stop and inspect" -- claim 78
 
 if [ "$failures" = 0 ]; then
   echo "all checks passed"
