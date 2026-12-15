@@ -36,7 +36,7 @@ Select every **Ready** ticket whose owned file set has zero overlap with any **A
 
 In one message, start one subagent per newly selected ticket in parallel (`RULE-007`). Each brief holds:
 
-- the ticket number, requiring a fresh per-worker run ID and exclusive `ticket.sh claim` before writes, with instructions to run `ticket-runbook` end to end, resolve open questions itself (`RULE-011`), and follow the repo's merge and deploy authority (`RULE-013` in `guides/workflow.md`);
+- the ticket number, requiring exclusive `ticket.sh claim <n> --driver <driver-actor>` before writes (actor identity auto-resolves; `step`/`tick` auto-renew the lease), with instructions to run `ticket-runbook` end to end, resolve open questions itself (`RULE-011`), and follow the repo's merge and deploy authority (`RULE-013` in `guides/workflow.md`);
 - its own worktree and scratch path `<scratchpad>/<NN-slug>/` (`RULE-034`);
 - every other **Active** agent, its branch, and its owned files;
 - the step 8 merge-train handoff (`skills/ticket-runbook/SKILL.md`): on repos with a GitHub Merge Queue, enqueue directly; on parallel repos without a Merge Queue (Mode 2), stop at PR-ready (step 7 open + checks green + step 4 reviews complete) and hand off to the driver for serialized merge;
@@ -46,7 +46,7 @@ In one message, start one subagent per newly selected ticket in parallel (`RULE-
 
 Process each subagent completion immediately — keep dispatching around slow tickets instead of waiting for a full wave barrier (`RULE-053`):
 
-1. **PR-ready handoff (Mode 2):** recheck PR author and assignees, have the worker verify the active claim, then rebase/update and merge the PR serially per `RULE-013` (return merge conflicts to the owning subagent), then let teardown/close finish.
+1. **PR-ready handoff (Mode 2):** recheck PR author and assignees, transfer ownership via `ticket.sh handoff <n> --driver <driver-actor> --to <driver-actor> --reason "merge train"` (incrementing `lease_epoch` to fence the subagent), rebase/update and merge the PR serially per `RULE-013` (hand back to the subagent on merge conflicts), then complete teardown/close (`ticket-close.sh` auto-releases `refs/owo/claims/<n>`).
 2. **Release slot:** once a ticket is merged/closed or parked, remove its worktree and owned file set from **Active**.
 3. **Re-survey & refill:** immediately re-run steps 1–3 so newly unblocked or non-colliding tickets (including any tickets filed mid-run) dispatch as soon as their slot opens.
 

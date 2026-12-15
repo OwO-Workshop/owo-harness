@@ -1,39 +1,58 @@
 # ticket
 
-Mechanical GitHub issue CLI for `ticket-runbook` (`PROG-098`), paired with `tools/ticket-close/ticket-close.sh` for Step 13 closing.
+Mechanical GitHub issue CLI for `ticket-runbook` (`PROG-098`), paired with `tools/ticket-close/ticket-close.sh` for Step 13 closing. Uses **Git Ref CAS (`refs/owo/claims/<N>`)** + GitHub pre-flight & projection for multi-actor claiming with zero per-shell setup boilerplate.
 
 ## Usage
 
 ```sh
 tools/ticket/ticket.sh survey [--include-others] [--repo <owner/repo>]
 tools/ticket/ticket.sh file --title <title> --body <body> [--repo <owner/repo>]
-export OWO_TICKET_RUN="$(tools/ticket/ticket.sh run-id)"
-tools/ticket/ticket.sh claim <issue> [--include-others] [--repo <owner/repo>]
-tools/ticket/ticket.sh verify <issue> [--repo <owner/repo>]
-tools/ticket/ticket.sh release <issue> [--repo <owner/repo>]
-tools/ticket/ticket.sh step <issue> <1..13> [--repo <owner/repo>]
-tools/ticket/ticket.sh tick <issue> <1..13> [--na <reason>] [--log <message>] [--next <1..13>] [--repo <owner/repo>]
-tools/ticket/ticket.sh block <issue> <blocker> [--repo <owner/repo>]
-tools/ticket/ticket.sh needs-human <issue> <message> [--repo <owner/repo>]
+tools/ticket/ticket.sh claim <issue> [--ttl <5..480>] [--human] [--actor <id>] [--driver <id>] [--force --reason <why>] [--adopt-existing] [--repo <owner/repo>]
+tools/ticket/ticket.sh handoff <issue> --driver <id> --to <actor> --reason <why> [--ttl <5..480>] [--repo <owner/repo>]
+tools/ticket/ticket.sh renew <issue> [--ttl <5..480>] [--actor <id>] [--repo <owner/repo>]
+tools/ticket/ticket.sh release <issue> [--actor <id>] [--force --reason <why>] [--repo <owner/repo>]
+tools/ticket/ticket.sh verify <issue> [--actor <id>] [--repo <owner/repo>]
+tools/ticket/ticket.sh who [<issue>] [--gc] [--json] [--repo <owner/repo>]
+tools/ticket/ticket.sh step <issue> <1..13> [--actor <id>] [--ttl <5..480>] [--repo <owner/repo>]
+tools/ticket/ticket.sh tick <issue> <1..13> [--na <reason>] [--log <message>] [--next <1..13>] [--actor <id>] [--ttl <5..480>] [--repo <owner/repo>]
+tools/ticket/ticket.sh block <issue> <blocker> [--actor <id>] [--repo <owner/repo>]
+tools/ticket/ticket.sh needs-human <issue> <message> [--actor <id>] [--repo <owner/repo>]
 tools/ticket/ticket.sh ensure-labels [--repo <owner/repo>]
 ```
 
-- `survey` returns JSON for open issues and PRs authored by the authenticated login. Blocked items still count. Use `--include-others` only for explicit broader scope. Inspect dependencies and linked PRs separately.
-- `file` assigns that login and checks both author and sole assignee. On failure look for a created issue before retrying.
-- Start one fresh run ID per worker and keep it private through close. Never inherit another worker's ID. `claim` requires an open issue with no foreign assignee, even with broader scope. GitHub creates the unique repository label `owo-claim-N` without overwrite. Its description stores the login and a digest of the run ID. Only the winner attaches the label, assigns itself, adds the first step if needed and verifies the result. Requires issue and label write access.
-- `verify` checks the authenticated login, sole assignee and claim. Step, tick, block, needs-human and close check automatically. Recheck before any outside write. Stop and report any failure, including uncertain GitHub results.
-- Closing releases the label. For handoff stop writes, log the handoff and run `release`. The next worker claims with a fresh ID after any human reassignment. Release uses the label's immutable node ID to avoid deleting a successor. Never release while a write is pending.
-- A crash or partial claim can leave a repository label even without an issue attachment. Check the repository labels before retrying. Claims never expire. With the original run ID, release after verifying work stopped. If lost, a maintainer must confirm the worker stopped, record the recovery and remove that specific label before a new claim. Never forcibly overwrite it.
-- `step` swaps existing `runbook:*` labels to the canonical label for step `1..13`, leaving non-runbook labels untouched.
-- `tick` updates step `1..13` in the issue's `## Rollout` checklist to `[x]` (or `[-]` with `--na <reason>`), optionally posts `YYYY-MM-DD step N: <message>` (`--log`), and optionally advances the step label (`--next`).
-- `block` links `<issue>` as `blocked_by` `<blocker>` via GitHub's native dependency API.
-- `needs-human` swaps `ready-for-agent` to `ready-for-human` and posts `**Needs human:** <message>`.
-- `ensure-labels` creates all 13 `runbook:*` labels and `ready-for-agent` / `ready-for-human` with `--force`.
-- Exit codes: `0` success, `1` missing `## Rollout` or step line, `2` invalid arguments or failed `gh` call.
+## How Git Ref CAS claiming works
+
+- **Atomic ref lease:** Each claimed GitHub issue stores a compact JSON payload in an empty-tree commit at `refs/owo/claims/<N>`:
+  `{"v":1,"issue":N,"actor":"...","actor_type":"agent|human","driver":null,"lease_epoch":1,"branch":"...","claimed_at":"...Z","expires_at":"...Z|null","gh_user":"..."}`.
+  - Create-if-absent: `git push --force-with-lease=refs/owo/claims/<N>: origin <oid>:refs/owo/claims/<N>`.
+  - Reclaim expired, renew, handoff, or forced takeover: `git push --force-with-lease=refs/owo/claims/<N>:<observed_oid> origin <new_oid>:refs/owo/claims/<N>` with `-p <observed_oid>` so fenced actors remain detectable.
+  - Release: `git push --force-with-lease=refs/owo/claims/<N>:<my_oid> origin :refs/owo/claims/<N>`.
+  - Works outside a matching checkout with `--repo <owner/repo>` via a temporary bare `--git-dir` and `gh auth git-credential`.
+- **Actor identity & TTLs:** Auto-resolves `actor` from `--actor` -> `OWO_ACTOR` -> `<handle>@<host>/<sess8>` (`OWO_HANDLE` -> `BRANCH_HANDLE` in `$OWO_HOME/machine.env` -> `$USER`; lowercase `[a-z0-9._@/-]`, never raw home paths). Agent leases default to `60` minutes (`--ttl 5..480` or `OWO_CLAIM_TTL`). Human claims (`--human`) have `expires_at: null` (indefinite, never auto-expired); `--human` is rejected when `OWO_ACTOR_TYPE=agent`.
+- **Pre-flight & atomic rollback:** `claim` checks that `#<N>` is an open GitHub issue, not labeled `ready-for-human`, not assigned to another GitHub login, and has no open PR or unmerged remote branch matching `^[^/]+/0*<N>(-|$)` (unless `--adopt-existing`). If post-CAS GitHub projection (`gh issue edit` / audit comment) fails, `refs/owo/claims/<N>` rolls back via CAS before exiting `4`.
+- **Handoff, renewal & auto-release:**
+  - `handoff` transfers ownership (e.g., Mode 2 merge train), increments `lease_epoch`, and fences the previous subagent (`exit 5`).
+  - `step` and `tick` verify ownership first (`exit 5` if lost/fenced, `exit 3` if unclaimed/foreign) and auto-renew the lease via CAS.
+  - `needs-human` swaps `ready-for-agent` -> `ready-for-human`, posts `**Needs human:** <message>`, and auto-releases `refs/owo/claims/<N>` (also permits flagging an already-closed unclaimed issue at step 13).
+  - `ticket-close.sh` verifies ownership, closes the issue, removes `runbook:*` labels, and always auto-releases `refs/owo/claims/<N>` even if label removal partially fails.
+  - Visible GitHub audit comments are posted **only** on `--force --reason` takeover or forced release.
+- **`who` & `survey`:** `who` fetches `refs/owo/claims/*` in 1 RTT, reports active/expired claims, and prunes closed-issue refs with `--gc`. `survey` returns JSON for open issues and PRs authored by the authenticated login (or all with `--include-others`), joins active claims, and prunes closed-issue claim refs.
+- **Local markdown single-actor boundary:** Rejects file paths / non-integer IDs and refuses when `docs/agents/issue-tracker.md` declares a local markdown tracker (unless `--repo <owner/repo>` explicitly targets GitHub) with `exit 2` and zero `git`/`gh` calls. Local markdown trackers remain single-actor with zero lockfiles.
+
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Success |
+| `1` | Missing `## Rollout` / step line (`tick`), or unclaimed (`who <n>`) |
+| `2` | Invalid arguments, closed issue / PR-not-issue, `--human` under `OWO_ACTOR_TYPE=agent`, or local-markdown tracker |
+| `3` | Claim conflict (active foreign owner, human-owned, `ready-for-human`, foreign assignee, open PR / unmerged remote branch, or unclaimed on `verify`/`step`/`tick`/`block`) |
+| `4` | Fail-closed GitHub API or Git transport error |
+| `5` | Claim lost (fencing violation after handoff/takeover, expired lease, concurrent CAS change, or GitHub reassignment) |
 
 ## Build, install, uninstall
 
-Nothing to build or install: runs directly from the plugin root or `$OWO_HOME/harness/tools/ticket/ticket.sh`. Needs `gh` (authenticated) and `python3`. Uninstall with the plugin or clone.
+Nothing to build or install: runs directly from the plugin root or `$OWO_HOME/harness/tools/ticket/ticket.sh`. Needs `gh` (authenticated), `git`, and `python3`. Uninstall with the plugin or clone.
 
 ## Check
 
@@ -41,4 +60,4 @@ Nothing to build or install: runs directly from the plugin root or `$OWO_HOME/ha
 bash tools/ticket/test.sh
 ```
 
-Prints `all checks passed`. Runs against a fake `gh`, touching no repo.
+Prints `all checks passed`. Runs against a real local bare Git origin and a fake `gh` stub, touching no remote repo.
