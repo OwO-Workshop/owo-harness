@@ -344,14 +344,13 @@ pub(crate) fn should_skip_keep_awake<F>(
 where
     F: FnOnce() -> bool,
 {
-    skip_in_mux && !is_ssh && term_program == Some("OwOMux") && probe_mux_keep_alive()
+    skip_in_mux && !is_ssh && term_program == Some("OwO-Mux") && probe_mux_keep_alive()
 }
 
-
-/// Queries `owo-mux ctl keep-alive status` and returns `true` only when keep-alive is active.
+/// Queries `owo mux status` over `owod.sock` and returns `true` only when Mux caffeine is active.
 pub(crate) fn probe_mux_keep_alive_active() -> bool {
-    let Ok(output) = Command::new("owo-mux")
-        .args(["ctl", "keep-alive", "status"])
+    let Ok(output) = Command::new(resolve_owo_cli_bin())
+        .args(["mux", "status"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
@@ -362,12 +361,16 @@ pub(crate) fn probe_mux_keep_alive_active() -> bool {
         && parse_mux_keep_alive_enabled(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// Returns `true` iff `json` is a JSON object whose top-level `"enabled"` field is boolean `true`.
+/// Returns `true` iff `json` reports active Mux keep-alive (`caffeine.active == true` in v2
+/// `owo mux status`, or top-level `enabled == true` when `caffeine` is absent).
 fn parse_mux_keep_alive_enabled(json: &str) -> bool {
-    matches!(
-        parse_json(json),
-        Some(JsonValue::Object(ref fields)) if matches!(obj_get(fields, "enabled"), Some(JsonValue::Bool(true)))
-    )
+    let Some(JsonValue::Object(ref fields)) = parse_json(json) else {
+        return false;
+    };
+    if let Some(caffeine) = obj_get(fields, "caffeine") {
+        return matches!(caffeine, JsonValue::Object(cf) if matches!(obj_get(cf, "active"), Some(JsonValue::Bool(true))));
+    }
+    matches!(obj_get(fields, "enabled"), Some(JsonValue::Bool(true)))
 }
 
 /// Formats the keep-awake footer segment for `state`.
@@ -1072,56 +1075,34 @@ UNQUOTED_VALUE=ignored
     #[allow(clippy::panic)]
     fn decides_when_to_skip_keep_awake_in_owo_mux() {
         let mut probed = false;
-        assert!(should_skip_keep_awake(Some("OwOMux"), true, false, || {
-            probed = true;
-            true
-        }));
+        assert!(should_skip_keep_awake(Some("OwO-Mux"), true, false, || { probed = true; true }));
         assert!(probed);
-
-        assert!(!should_skip_keep_awake(Some("OwOMux"), true, false, || false));
-
-        // Outside OwO Mux, over SSH, or when disabled in config, never even spawn owo-mux.
-        assert!(!should_skip_keep_awake(Some("Apple_Terminal"), true, false, || {
-            panic!("probe must not run outside OwOMux");
-        }));
-        assert!(!should_skip_keep_awake(None, true, false, || {
-            panic!("probe must not run when TERM_PROGRAM is unset");
-        }));
-        assert!(!should_skip_keep_awake(Some("OwOMux"), false, false, || {
-            panic!("probe must not run when skip_keep_awake_in_mux is false");
-        }));
-        assert!(!should_skip_keep_awake(Some("OwOMux"), true, true, || {
-            panic!("probe must not run over SSH");
-        }));
+        assert!(!should_skip_keep_awake(Some("OwO-Mux"), true, false, || false));
+        // Legacy unhyphenated value, other terminals, SSH, or disabled config must never probe.
+        assert!(!should_skip_keep_awake(Some("OwOMux"), true, false, || panic!("retired OwOMux")));
+        assert!(!should_skip_keep_awake(Some("Apple_Terminal"), true, false, || panic!("outside Mux")));
+        assert!(!should_skip_keep_awake(None, true, false, || panic!("unset TERM_PROGRAM")));
+        assert!(!should_skip_keep_awake(Some("OwO-Mux"), false, false, || panic!("disabled")));
+        assert!(!should_skip_keep_awake(Some("OwO-Mux"), true, true, || panic!("over SSH")));
     }
 
     #[test]
     fn parses_mux_keep_alive_status_json() {
-        assert!(parse_mux_keep_alive_enabled(
-            r#"{"enabled":true,"popover_open":false,"error":null}"#
-        ));
-        assert!(parse_mux_keep_alive_enabled(
-            "{\n  \"popover_open\": false,\n  \"enabled\" : true \n}"
-        ));
-        assert!(!parse_mux_keep_alive_enabled(
-            r#"{"enabled":false,"popover_open":false}"#
-        ));
-        assert!(!parse_mux_keep_alive_enabled(
-            r#"{"error":{"code":"server_unavailable","message":"not running"}}"#
-        ));
-        assert!(!parse_mux_keep_alive_enabled(
-            r#"{"nested":{"enabled":true},"enabled":false}"#
-        ));
-        assert!(!parse_mux_keep_alive_enabled(
-            r#"{"headline":"\"enabled\":true","popover_open":false}"#
-        ));
+        assert!(parse_mux_keep_alive_enabled(r#"{"service_id":"mux","caffeine":{"mode":"always","active":true,"window":true,"error":null}}"#));
+        assert!(!parse_mux_keep_alive_enabled(r#"{"service_id":"mux","caffeine":{"mode":"off","active":false,"window":true,"error":null}}"#));
+        assert!(!parse_mux_keep_alive_enabled(r#"{"caffeine":{"active":"true"}}"#));
+        assert!(!parse_mux_keep_alive_enabled(r#"{"caffeine":true,"enabled":true}"#));
+        assert!(parse_mux_keep_alive_enabled(r#"{"enabled":true,"popover_open":false,"error":null}"#));
+        assert!(parse_mux_keep_alive_enabled("{\n  \"popover_open\": false,\n  \"enabled\" : true \n}"));
+        assert!(!parse_mux_keep_alive_enabled(r#"{"enabled":false,"popover_open":false}"#));
+        assert!(!parse_mux_keep_alive_enabled(r#"{"error":{"code":"server_unavailable","message":"not running"}}"#));
+        assert!(!parse_mux_keep_alive_enabled(r#"{"nested":{"enabled":true},"enabled":false}"#));
+        assert!(!parse_mux_keep_alive_enabled(r#"{"headline":"\"enabled\":true","popover_open":false}"#));
         assert!(!parse_mux_keep_alive_enabled(r#"{"enabled":"true"}"#));
         assert!(!parse_mux_keep_alive_enabled(r#"{"enabled":trueish}"#));
         assert!(!parse_mux_keep_alive_enabled(r#"{"e\nabled":true}"#));
         assert!(!parse_mux_keep_alive_enabled(r#"{"enabled":true"#));
-        assert!(parse_mux_keep_alive_enabled(
-            r#"{"headline":"☕ awake — active","enabled":true}"#
-        ));
+        assert!(parse_mux_keep_alive_enabled(r#"{"headline":"☕ awake — active","enabled":true}"#));
         assert!(!parse_mux_keep_alive_enabled("not json"));
     }
 

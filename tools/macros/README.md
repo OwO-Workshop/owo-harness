@@ -2,7 +2,7 @@
 
 One key, one script. Each macro opens the right folder in a new terminal and starts the agent there, already briefed.
 
-Bind them to spare keys and the whole Workflow in `$OWO_HOME/harness/rules/AGENTS.md` starts from a key press. Prefers OwO Mux over `control.sock`, falling back to macOS AppleScript terminals (iTerm2, Ghostty, Terminal).
+Bind them to spare keys and the whole Workflow in `$OWO_HOME/harness/rules/AGENTS.md` starts from a key press. Prefers OwO v2 PTYd over `owod.sock`, falling back to macOS AppleScript terminals (iTerm2, Ghostty, Terminal).
 
 Each is also a shell command, `new-ticket` and `new-chat`, from `$OWO_HOME/harness/tools/aliases/aliases.sh`. Typed in a terminal, it asks its question right there.
 
@@ -23,9 +23,9 @@ No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/owo/owo-harness-m
 
 Needs a terminal (OwO Mux, iTerm2, Ghostty 1.3+ or Terminal) and an agent CLI on your PATH.
 
-When launched from a hotkey, `open_in_terminal` tries a live **OwO Mux** session first (`owo mux sessions create --cwd <dir> --program <shell> --arg -lic --arg <command>` via `owo-ctl/v1`), checking standard macOS install paths when the hotkey has a minimal `PATH`, verifying that the control socket (`$OWO_MUX_SOCKET`, `~/Library/Application Support/owo/owod.sock`, or `~/Library/Application Support/owo/mux/control.sock`) is a user-only (no group/other permissions), non-symlink Unix socket inside a safe directory, and skipping it over SSH. If OwO Mux is not running or exits non-zero, it falls back cleanly to iTerm2 -> Ghostty 1.3+ -> Terminal.
+When launched from a hotkey, `open_in_terminal` tries a live **OwO v2** PTY session first (`owo ptyd session_create --json ...` over `owod.sock`), locating `owo` via `owo_bin()` (`$OWO_HOME/global/releases/current/{bin/,}owo`, `~/.local/bin/owo`, `PATH`), verifying that `owod.sock` (`$OWO_CTL_SOCK`, `$OWO_RUNTIME_DIR/owod.sock`, or `$OWO_HOME/global/run/owod.sock`) is a user-only (`0600`), non-symlink Unix socket inside a safe `0700` directory, and skipping it over SSH. If `owod`/`ptyd` is not running or exits non-zero, it falls back cleanly to iTerm2 -> Ghostty 1.3+ -> Terminal.
 
-Set `OWO_MACROS_TERMINAL` to override terminal selection: `auto` (default, prefers OwO Mux with fallback), `owo-mux` (prefers OwO Mux with fallback), `iterm`, `ghostty`, or `terminal`. Set `OWO_MUX_BIN` to point at a specific `owo-mux` executable (or empty to disable OwO Mux lookup).
+Set `OWO_MACROS_TERMINAL` to override terminal selection: `auto` (default, prefers OwO PTYd with fallback), `owo-mux` (prefers OwO PTYd with fallback), `iterm`, `ghostty`, or `terminal`. Set `OWO_BIN` to point at a specific `owo` executable (or empty to disable `owo` lookup).
 
 1. **Machine settings.** The macros source `$OWO_HOME/machine.env`. The install wizard asks for `WORKSPACE_FOLDER`, and INSTALL.md's Machine settings step writes the rest:
 
@@ -49,7 +49,7 @@ Set `OWO_MACROS_TERMINAL` to override terminal selection: `auto` (default, prefe
 
    Done when `ls -A "$WORKSPACE_FOLDER/tickets/Template"` shows that rules file, `.gitignore` and `docs/agents/`.
 
-3. **Bind the keys.** Any hotkey launcher that runs a shell command works - point it at the script's path, e.g. `$OWO_HOME/harness/tools/macros/new-ticket.sh`. With macOS Shortcuts: a Run Shell Script action with that path, Add Keyboard Shortcut in its details, and once, Shortcuts > Settings > Advanced > Allow Running Scripts. When falling back to iTerm2, Ghostty, or Terminal, the first press asks if the launcher may control your terminal - allow it (OwO Mux uses its local `control.sock` directly with no AppleScript prompt). Where a launcher already runs older copies of these scripts, repointing its paths is the whole job.
+3. **Bind the keys.** Any hotkey launcher that runs a shell command works - point it at the script's path, e.g. `$OWO_HOME/harness/tools/macros/new-ticket.sh`. With macOS Shortcuts: a Run Shell Script action with that path, Add Keyboard Shortcut in its details, and once, Shortcuts > Settings > Advanced > Allow Running Scripts. When falling back to iTerm2, Ghostty, or Terminal, the first press asks if the launcher may control your terminal - allow it (OwO v2 uses its local `owod.sock` directly with no AppleScript prompt). Where a launcher already runs older copies of these scripts, repointing its paths is the whole job.
 
 Done when pressing the `new-chat.sh` key opens a terminal asking "What are we talking about?", and after the answer and an Enter at the confirm line the agent starts in `$WORKSPACE_FOLDER/chats/<Name>/`.
 

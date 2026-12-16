@@ -236,6 +236,29 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     path.components().collect()
 }
 
+/// Resolves the `owo` CLI binary checking `$OWO_BIN`, `$OWO_HOME/global/releases/current/{bin/,}owo`,
+/// `~/.local/bin/owo`, and falling back to `"owo"` on `PATH`.
+pub(crate) fn resolve_owo_cli_bin() -> PathBuf {
+    if let Some(explicit) = env::var_os("OWO_BIN").filter(|v| !v.is_empty()) {
+        return PathBuf::from(explicit);
+    }
+    if let Some(owo_home) = resolve_owo_home(None) {
+        for rel in ["global/releases/current/bin/owo", "global/releases/current/owo"] {
+            let candidate = owo_home.join(rel);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    if let Some(home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let local_bin = PathBuf::from(home).join(".local/bin/owo");
+        if local_bin.is_file() {
+            return local_bin;
+        }
+    }
+    PathBuf::from("owo")
+}
+
 /// Loads `$OWO_HOME/machine.env`, falling back to defaults when the file is absent or unreadable.
 pub(crate) fn load_machine_config(owo_home: Option<&Path>) -> MachineConfig {
     let Some(home) = owo_home else {

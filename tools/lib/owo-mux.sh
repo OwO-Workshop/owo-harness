@@ -1,6 +1,15 @@
 #!/bin/bash
-# Shared fail-closed OwO Mux CLI and control socket helpers (RULE-027).
-# Compatible with macOS Bash 3.2, Linux Bash, and Zsh.
+# Shared fail-closed OwO v2 Control (`owod.sock`) socket trust checks and CLI helpers (RULE-027).
+# Compatible with macOS Bash 3.2, Linux Bash, and Zsh (never uses zsh's $path variable).
+
+# Strips trailing slashes from a path while preserving root "/".
+_owo_mux_strip_slashes() {
+    local candidate="$1"
+    while [ "${#candidate}" -gt 1 ] && [ "${candidate%"/"}" != "$candidate" ]; do
+        candidate="${candidate%/}"
+    done
+    printf '%s' "$candidate"
+}
 
 # Prints a path's octal mode bits, without following a final symlink; prints nothing when stat fails.
 # BSD stat needs %Mp for the setuid/setgid/sticky digit; %Lp alone drops it and breaks the sticky-ancestor check.
@@ -13,36 +22,62 @@ _owo_mux_file_uid() {
     stat -c '%u' -- "$1" 2>/dev/null || stat -f '%u' -- "$1" 2>/dev/null || true
 }
 
-# Resolves the owo-mux binary: explicit OWO_MUX_BIN override, PATH lookup, OwO Mux.app bundle, or legacy install paths
-# (preferring OwO Mux.app/Contents/MacOS/owo-mux when owo-mux is retired from PATH).
-# Returns 1 when none is found, or when OWO_MUX_BIN is set but is not an executable file.
-owo_mux_bin() {
-    if [ "${OWO_MUX_BIN+set}" = "set" ]; then
-        if [ -n "$OWO_MUX_BIN" ] && [ -f "$OWO_MUX_BIN" ] && [ -x "$OWO_MUX_BIN" ]; then
-            printf '%s' "$OWO_MUX_BIN"
+# Resolves the v2 `owo` CLI binary: OWO_BIN -> $OWO_HOME/global/releases/current/{bin/,}owo -> ~/.local/bin/owo -> PATH.
+# Returns 1 when none is found, or when OWO_BIN is set but is not an executable file.
+owo_bin() {
+    if [ "${OWO_BIN+set}" = "set" ]; then
+        if [ -n "$OWO_BIN" ] && [ -f "$OWO_BIN" ] && [ -x "$OWO_BIN" ]; then
+            printf '%s' "$OWO_BIN"
             return 0
         fi
         return 1
     fi
-    local resolved
-    resolved="$(command -v owo-mux 2>/dev/null || true)"
-    if [ -n "$resolved" ] && [ -f "$resolved" ] && [ -x "$resolved" ]; then
-        printf '%s' "$resolved"
-        return 0
+    local owo_root="" candidate=""
+    if [ -n "${OWO_HOME:-}" ]; then
+        owo_root="$(_owo_mux_strip_slashes "$OWO_HOME")"
+    elif [ -n "${HOME:-}" ]; then
+        local home_dir
+        home_dir="$(_owo_mux_strip_slashes "$HOME")"
+        [ "$home_dir" = "/" ] && home_dir=""
+        owo_root="$home_dir/.owo"
     fi
-    set --
+    if [ -n "$owo_root" ]; then
+        [ "$owo_root" = "/" ] && owo_root=""
+        for candidate in \
+            "$owo_root/global/releases/current/bin/owo" \
+            "$owo_root/global/releases/current/owo"; do
+            if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+                printf '%s' "$candidate"
+                return 0
+            fi
+        done
+    fi
     if [ -n "${HOME:-}" ]; then
-        set -- \
-            "$HOME/Applications/OwO Mux.app/Contents/MacOS/owo-mux" \
-            "$HOME/.local/bin/owo-mux" \
-            "$HOME/.cargo/bin/owo-mux"
+        local home_prefix
+        home_prefix="$(_owo_mux_strip_slashes "$HOME")"
+        [ "$home_prefix" = "/" ] && home_prefix=""
+        candidate="$home_prefix/.local/bin/owo"
+        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
     fi
-    set -- "$@" \
-        "/Applications/OwO Mux.app/Contents/MacOS/owo-mux" \
-        "/opt/homebrew/bin/owo-mux" \
-        "/usr/local/bin/owo-mux"
-    local candidate
-    for candidate in "$@"; do
+    local rest="${PATH:-}" dir=""
+    while [ -n "$rest" ]; do
+        case "$rest" in
+            *:*)
+                dir="${rest%%:*}"
+                rest="${rest#*:}"
+                ;;
+            *)
+                dir="$rest"
+                rest=""
+                ;;
+        esac
+        [ -n "$dir" ] || dir="."
+        dir="$(_owo_mux_strip_slashes "$dir")"
+        [ "$dir" = "/" ] && dir=""
+        candidate="$dir/owo"
         if [ -f "$candidate" ] && [ -x "$candidate" ]; then
             printf '%s' "$candidate"
             return 0
@@ -51,26 +86,39 @@ owo_mux_bin() {
     return 1
 }
 
-# Prints the active OwO Mux Unix control socket path: OWO_MUX_SOCKET override or canonical
-# ~/Library/Application Support/owo/mux/control.sock.
-# Returns 1 when neither OWO_MUX_SOCKET nor HOME is set.
-owo_mux_socket_path() {
-    if [ -n "${OWO_MUX_SOCKET:-}" ]; then
-        printf '%s' "$OWO_MUX_SOCKET"
+# Prints the canonical v2 `owod.sock` path: $OWO_CTL_SOCK -> $OWO_RUNTIME_DIR/owod.sock ->
+# $OWO_HOME/global/run/owod.sock (default ~/.owo/global/run/owod.sock).
+# Returns 1 when none of OWO_CTL_SOCK, OWO_RUNTIME_DIR, OWO_HOME, or HOME is set.
+owo_ctl_socket_path() {
+    if [ -n "${OWO_CTL_SOCK:-}" ]; then
+        printf '%s' "$OWO_CTL_SOCK"
         return 0
     fi
-    if [ -z "${HOME:-}" ]; then
+    if [ -n "${OWO_RUNTIME_DIR:-}" ]; then
+        local rt_dir
+        rt_dir="$(_owo_mux_strip_slashes "$OWO_RUNTIME_DIR")"
+        [ "$rt_dir" = "/" ] && rt_dir=""
+        printf '%s' "$rt_dir/owod.sock"
+        return 0
+    fi
+    local owo_root=""
+    if [ -n "${OWO_HOME:-}" ]; then
+        owo_root="$(_owo_mux_strip_slashes "$OWO_HOME")"
+    elif [ -n "${HOME:-}" ]; then
+        local home_dir
+        home_dir="$(_owo_mux_strip_slashes "$HOME")"
+        [ "$home_dir" = "/" ] && home_dir=""
+        owo_root="$home_dir/.owo"
+    else
         return 1
     fi
-    local home_dir="$HOME"
-    while [ "${#home_dir}" -gt 1 ] && [ "${home_dir%"/"}" != "$home_dir" ]; do
-        home_dir="${home_dir%/}"
-    done
-    local prefix=""
-    if [ "$home_dir" != "/" ]; then
-        prefix="$home_dir"
-    fi
-    printf '%s' "$prefix/Library/Application Support/owo/mux/control.sock"
+    [ "$owo_root" = "/" ] && owo_root=""
+    printf '%s' "$owo_root/global/run/owod.sock"
+}
+
+# Compatibility alias for owo_ctl_socket_path.
+owo_mux_socket_path() {
+    owo_ctl_socket_path
 }
 
 # True when a socket path is absolute, has no trailing slash, control character, `.` or `..` segment.
@@ -93,31 +141,34 @@ _owo_mux_path_syntax_is_safe() {
     return 0
 }
 
-# True when the argument is a decimal integer above zero with no leading zero.
-_owo_mux_is_positive_int() {
-    case "${1:-}" in
-        '' | 0* | *[!0123456789]*) return 1 ;;
+# True when the argument is a valid v2 service identifier matching ^[a-z0-9][a-z0-9-]{0,31}$.
+_owo_ctl_is_valid_service_id() {
+    local svc="${1:-}"
+    [ -n "$svc" ] && [ "${#svc}" -le 32 ] || return 1
+    case "$svc" in
+        -*) return 1 ;;
+        *[!a-z0-9-]*) return 1 ;;
     esac
     return 0
 }
 
-# True when the argument is a session id owo-mux accepts: `<n>` or `session-<n>`, n a positive integer.
-_owo_mux_is_valid_session_id() {
-    local session_id="${1:-}"
-    case "$session_id" in
-        session-*) _owo_mux_is_positive_int "${session_id#session-}" ;;
-        *) _owo_mux_is_positive_int "$session_id" ;;
+# True when the argument is a valid dotted config or state key ([A-Za-z0-9._-], no leading/trailing dot).
+_owo_ctl_is_valid_key() {
+    local key="${1:-}"
+    [ -n "$key" ] && [ "${#key}" -le 128 ] || return 1
+    case "$key" in
+        .* | *. | *..* | *[!A-Za-z0-9._-]*) return 1 ;;
     esac
+    return 0
 }
 
 # True when the path passes _owo_mux_path_syntax_is_safe and is a non-symlink Unix domain socket the
 # caller owns with no group/other bits, inside a caller-owned, non-symlink directory that is not
 # group/other-writable, under ancestors that are root-owned symlinks, not writable by others, or sticky.
 # Fails closed: any stat it cannot read rejects the path.
-owo_mux_socket_is_safe() {
+owo_ctl_socket_is_safe() {
     local socket_path="${1:-}"
     _owo_mux_path_syntax_is_safe "$socket_path" || return 1
-    # Check non-symlink before stat-following tests (-S, -O).
     [ ! -L "$socket_path" ] || return 1
     [ -S "$socket_path" ] || return 1
     [ -O "$socket_path" ] || return 1
@@ -133,7 +184,6 @@ owo_mux_socket_is_safe() {
     sock_mode="$(_owo_mux_file_mode "$socket_path")"
     case "$parent_mode" in '' | *[!0-7]*) return 1 ;; esac
     case "$sock_mode" in '' | *[!0-7]*) return 1 ;; esac
-    # Use explicit base-8 literals (8#...) so permission masks stay octal in both Bash and Zsh.
     if [ $(( (8#$parent_mode) & 8#22 )) -ne 0 ]; then
         return 1
     fi
@@ -141,7 +191,6 @@ owo_mux_socket_is_safe() {
         return 1
     fi
 
-    # Another user who can rename an ancestor (writable, not sticky) or own its symlink can swap in their own socket.
     local ancestor anc_uid anc_mode
     ancestor="$(dirname -- "$parent_dir")"
     while [ "$ancestor" != "/" ] && [ -n "$ancestor" ]; do
@@ -160,353 +209,230 @@ owo_mux_socket_is_safe() {
     return 0
 }
 
-# True when a local (non-SSH) session has both the owo-mux CLI and a verified local control socket.
-can_use_owo_mux() {
+# Compatibility alias for owo_ctl_socket_is_safe.
+owo_mux_socket_is_safe() {
+    owo_ctl_socket_is_safe "$@"
+}
+
+# True when a local (non-SSH) session has both the v2 `owo` CLI and a verified local `owod.sock`.
+can_use_owo_ctl() {
     if [ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]; then
         return 1
     fi
-    owo_mux_bin >/dev/null || return 1
+    owo_bin >/dev/null || return 1
     local socket_path
-    socket_path="$(owo_mux_socket_path)" || return 1
-    owo_mux_socket_is_safe "$socket_path"
+    socket_path="$(owo_ctl_socket_path)" || return 1
+    owo_ctl_socket_is_safe "$socket_path"
 }
 
-# Runs `owo-mux ctl --socket <path> session <args>` and passes through its output and exit status.
-# Returns 0 with no output when inside SSH, owo-mux is not installed, or the socket does not exist.
-# Returns 1 with a stderr line, never calling owo-mux, when the socket path or socket is unsafe.
-_owo_mux_ctl_session() {
+# Compatibility alias for can_use_owo_ctl.
+can_use_owo_mux() {
+    can_use_owo_ctl
+}
+
+# Runs `owo <args...>` against a verified `owod.sock`, failing closed on missing CLI or unsafe socket.
+_owo_ctl_exec() {
+    local caller="$1"
+    shift
+    local cli_bin socket_path
+    cli_bin="$(owo_bin)" || {
+        printf '%s\n' "$caller: owo CLI not found (expected \$OWO_HOME/global/releases/current/bin/owo, ~/.local/bin/owo, or PATH)" >&2
+        return 1
+    }
+    socket_path="$(owo_ctl_socket_path)" || {
+        printf '%s\n' "$caller: cannot resolve owod.sock (set OWO_CTL_SOCK, OWO_HOME, or HOME)" >&2
+        return 1
+    }
+    if ! _owo_mux_path_syntax_is_safe "$socket_path"; then
+        printf '%s\n' "$caller: unsafe control socket path" >&2
+        return 1
+    fi
+    if [ -e "$socket_path" ] || [ -L "$socket_path" ]; then
+        if ! owo_ctl_socket_is_safe "$socket_path"; then
+            printf '%s\n' "$caller: refusing unsafe control socket: $socket_path" >&2
+            return 1
+        fi
+    fi
+    OWO_CTL_SOCK="$socket_path" "$cli_bin" "$@"
+}
+
+# Discovers live OwO v2 services and AbilityManifests (`owo --discover [service_id]`).
+owo_ctl_discover() {
+    if [ "$#" -gt 1 ]; then
+        printf '%s\n' "owo_ctl_discover: usage: owo_ctl_discover [service_id]" >&2
+        return 1
+    fi
+    if [ "$#" -eq 1 ]; then
+        if ! _owo_ctl_is_valid_service_id "$1"; then
+            printf '%s\n' "owo_ctl_discover: invalid service_id '$1'" >&2
+            return 1
+        fi
+        _owo_ctl_exec owo_ctl_discover --discover "$1"
+    else
+        _owo_ctl_exec owo_ctl_discover --discover
+    fi
+}
+
+# Reads published StateTable entries for a service (`owo --state <service_id> [key]`).
+owo_ctl_state() {
+    if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+        printf '%s\n' "owo_ctl_state: usage: owo_ctl_state <service_id> [key]" >&2
+        return 1
+    fi
+    if ! _owo_ctl_is_valid_service_id "$1"; then
+        printf '%s\n' "owo_ctl_state: invalid service_id '$1'" >&2
+        return 1
+    fi
+    if [ "$#" -eq 2 ]; then
+        if ! _owo_ctl_is_valid_key "$2"; then
+            printf '%s\n' "owo_ctl_state: invalid state key '$2'" >&2
+            return 1
+        fi
+        _owo_ctl_exec owo_ctl_state --state "$1" "$2"
+    else
+        _owo_ctl_exec owo_ctl_state --state "$1"
+    fi
+}
+
+# Reads current v2 config or a single key over `owod.sock` (`owo config get [key]`).
+owo_ctl_config_get() {
+    if [ "$#" -gt 1 ]; then
+        printf '%s\n' "owo_ctl_config_get: usage: owo_ctl_config_get [key]" >&2
+        return 1
+    fi
+    if [ "$#" -eq 1 ]; then
+        if ! _owo_ctl_is_valid_key "$1"; then
+            printf '%s\n' "owo_ctl_config_get: invalid config key '$1'" >&2
+            return 1
+        fi
+        _owo_ctl_exec owo_ctl_config_get config get "$1"
+    else
+        _owo_ctl_exec owo_ctl_config_get config get
+    fi
+}
+
+# Writes one or more `key=value` config keys atomically over `owod.sock` (`owo config set key=value...`).
+owo_ctl_config_set() {
+    if [ "$#" -lt 1 ]; then
+        printf '%s\n' "owo_ctl_config_set: usage: owo_ctl_config_set key=value [key=value ...]" >&2
+        return 1
+    fi
+    local pair key
+    for pair in "$@"; do
+        case "$pair" in
+            *=*)
+                key="${pair%%=*}"
+                if ! _owo_ctl_is_valid_key "$key"; then
+                    printf '%s\n' "owo_ctl_config_set: invalid config key '$key'" >&2
+                    return 1
+                fi
+                ;;
+            *)
+                printf '%s\n' "owo_ctl_config_set: expected key=value, got '$pair'" >&2
+                return 1
+                ;;
+        esac
+    done
+    _owo_ctl_exec owo_ctl_config_set config set "$@"
+}
+
+# Runs offline-safe `owo doctor [--fix] [--strict]` health checks.
+owo_ctl_doctor() {
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --fix | --strict) ;;
+            *)
+                printf '%s\n' "owo_ctl_doctor: unknown option '$arg' (expected --fix or --strict)" >&2
+                return 1
+                ;;
+        esac
+    done
+    local cli_bin
+    cli_bin="$(owo_bin)" || {
+        printf '%s\n' "owo_ctl_doctor: owo CLI not found" >&2
+        return 1
+    }
+    "$cli_bin" doctor "$@"
+}
+
+# Runs offline-safe `owo daemon <install|start|stop|restart|status>`.
+owo_ctl_daemon() {
+    if [ "$#" -ne 1 ]; then
+        printf '%s\n' "owo_ctl_daemon: usage: owo_ctl_daemon <install|start|stop|restart|status>" >&2
+        return 1
+    fi
+    case "$1" in
+        install | start | stop | restart | status) ;;
+        *)
+            printf '%s\n' "owo_ctl_daemon: invalid action '$1' (expected install, start, stop, restart, or status)" >&2
+            return 1
+            ;;
+    esac
+    local cli_bin
+    cli_bin="$(owo_bin)" || {
+        printf '%s\n' "owo_ctl_daemon: owo CLI not found" >&2
+        return 1
+    }
+    "$cli_bin" daemon "$1"
+}
+
+# Creates a new PTY session via v2 `owo ptyd session_create --json ...` over a verified local `owod.sock`.
+# Usage: owo_ptyd_session_create --cwd <dir> --program <prog> [--title <title>] [--arg <arg>]...
+# Returns 0 silently when over SSH, `owo` is absent, or `owod.sock` does not exist; fails closed on bad args or unsafe socket.
+owo_ptyd_session_create() {
+    local work_dir="" program="" title="Macro Session"
+    local args_json="[]"
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --cwd)
+                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_ptyd_session_create: --cwd requires a non-empty value" >&2; return 1; }
+                work_dir="$2"
+                shift 2
+                ;;
+            --program)
+                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_ptyd_session_create: --program requires a non-empty value" >&2; return 1; }
+                program="$2"
+                shift 2
+                ;;
+            --title)
+                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_ptyd_session_create: --title requires a non-empty value" >&2; return 1; }
+                title="$2"
+                shift 2
+                ;;
+            --arg)
+                [ "$#" -ge 2 ] || { printf '%s\n' "owo_ptyd_session_create: --arg requires a value" >&2; return 1; }
+                args_json="$(python3 -c 'import json,sys; arr=json.loads(sys.argv[1]); arr.append(sys.argv[2]); print(json.dumps(arr))' "$args_json" "$2")" || return 1
+                shift 2
+                ;;
+            *)
+                printf '%s\n' "owo_ptyd_session_create: unknown argument: $1" >&2
+                return 1
+                ;;
+        esac
+    done
+    if [ -z "$work_dir" ] || [ -z "$program" ]; then
+        printf '%s\n' "owo_ptyd_session_create: --cwd and --program are required" >&2
+        return 1
+    fi
     if [ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]; then
         return 0
     fi
-    local mux_bin socket_path
-    mux_bin="$(owo_mux_bin)" || return 0
-    socket_path="$(owo_mux_socket_path)" || return 0
+    local cli_bin socket_path
+    cli_bin="$(owo_bin)" || return 0
+    socket_path="$(owo_ctl_socket_path)" || return 0
     if ! _owo_mux_path_syntax_is_safe "$socket_path"; then
-        printf '%s\n' "owo-mux: unsafe control socket path" >&2
+        printf '%s\n' "owo_ptyd_session_create: unsafe control socket path" >&2
         return 1
     fi
     if [ ! -e "$socket_path" ] && [ ! -L "$socket_path" ]; then
         return 0
     fi
-    if ! owo_mux_socket_is_safe "$socket_path"; then
-        printf '%s\n' "owo-mux: refusing unsafe control socket: $socket_path" >&2
+    if ! owo_ctl_socket_is_safe "$socket_path"; then
+        printf '%s\n' "owo_ptyd_session_create: refusing unsafe control socket: $socket_path" >&2
         return 1
     fi
-    "$mux_bin" ctl --socket "$socket_path" session "$@"
-}
-
-# Parses `--id <session_id>` for helper <caller> and runs session <subcmd> --id <session_id>.
-# Returns 1 with a stderr line naming <caller>, never calling owo-mux, on any other or invalid argument.
-_owo_mux_ctl_session_by_id() {
-    local caller="$1"
-    local subcmd="$2"
-    shift 2
-    local session_id=""
-    while [ "$#" -gt 0 ]; do
-        case "$1" in
-            --id)
-                [ "$#" -ge 2 ] || { printf '%s\n' "$caller: --id requires a value" >&2; return 1; }
-                session_id="$2"
-                shift 2
-                ;;
-            *)
-                printf '%s\n' "$caller: unknown argument: $1" >&2
-                return 1
-                ;;
-        esac
-    done
-    if ! _owo_mux_is_valid_session_id "$session_id"; then
-        printf '%s\n' "$caller: --id must be a positive integer or session-<n>" >&2
-        return 1
-    fi
-    _owo_mux_ctl_session "$subcmd" --id "$session_id"
-}
-
-# Registers or adopts a Docked External App Session and prints its JSON result (`{ "session_id": <u64> }`).
-# Usage: owo_mux_register_app --title <title> [--bundle-id <id>] [--app-name <name>] [--pid <pid>] [--folder <folder>] [--adopt-session <id>]
-# Needs one of --bundle-id, --app-name, --pid. Returns 1 before calling owo-mux on a missing, empty or invalid value.
-owo_mux_register_app() {
-    local app_title="" bundle_id="" app_name="" app_pid="" app_folder="" adopt_session=""
-    while [ "$#" -gt 0 ]; do
-        case "$1" in
-            --title)
-                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --title requires a non-empty value" >&2; return 1; }
-                app_title="$2"
-                shift 2
-                ;;
-            --bundle-id)
-                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --bundle-id requires a non-empty value" >&2; return 1; }
-                bundle_id="$2"
-                shift 2
-                ;;
-            --app-name)
-                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --app-name requires a non-empty value" >&2; return 1; }
-                app_name="$2"
-                shift 2
-                ;;
-            --pid)
-                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --pid requires a non-empty value" >&2; return 1; }
-                app_pid="$2"
-                shift 2
-                ;;
-            --folder)
-                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --folder requires a non-empty value" >&2; return 1; }
-                app_folder="$2"
-                shift 2
-                ;;
-            --adopt-session)
-                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_mux_register_app: --adopt-session requires a non-empty value" >&2; return 1; }
-                adopt_session="$2"
-                shift 2
-                ;;
-            *)
-                printf '%s\n' "owo_mux_register_app: unknown argument: $1" >&2
-                return 1
-                ;;
-        esac
-    done
-    if [ -z "$app_title" ]; then
-        printf '%s\n' "owo_mux_register_app: --title is required and must be non-empty" >&2
-        return 1
-    fi
-    if [ -z "$bundle_id" ] && [ -z "$app_name" ] && [ -z "$app_pid" ]; then
-        printf '%s\n' "owo_mux_register_app: at least one of --bundle-id, --app-name, or --pid is required" >&2
-        return 1
-    fi
-    if [ -n "$app_pid" ] && ! _owo_mux_is_positive_int "$app_pid"; then
-        printf '%s\n' "owo_mux_register_app: --pid must be a positive integer" >&2
-        return 1
-    fi
-    if [ -n "$adopt_session" ] && ! _owo_mux_is_valid_session_id "$adopt_session"; then
-        printf '%s\n' "owo_mux_register_app: --adopt-session must be a positive integer or session-<n>" >&2
-        return 1
-    fi
-    set -- register-app --title "$app_title"
-    if [ -n "$bundle_id" ]; then
-        set -- "$@" --bundle-id "$bundle_id"
-    fi
-    if [ -n "$app_name" ]; then
-        set -- "$@" --app-name "$app_name"
-    fi
-    if [ -n "$app_pid" ]; then
-        set -- "$@" --pid "$app_pid"
-    fi
-    if [ -n "$app_folder" ]; then
-        set -- "$@" --folder "$app_folder"
-    fi
-    if [ -n "$adopt_session" ]; then
-        set -- "$@" --adopt-session "$adopt_session"
-    fi
-    _owo_mux_ctl_session "$@"
-}
-
-# Updates a session's 4-state sidebar status (`running`, `needs_attention`, `error`, `stopped`) and optional subtitle.
-# Usage: owo_mux_set_status --id <session_id> --status <running|needs_attention|error|stopped> [--subtitle <text>]
-# Returns 1 before calling owo-mux on an invalid id or status, even when OwO Mux is absent.
-owo_mux_set_status() {
-    local session_id="" app_status="" app_subtitle="" has_subtitle=0
-    while [ "$#" -gt 0 ]; do
-        case "$1" in
-            --id)
-                [ "$#" -ge 2 ] || { printf '%s\n' "owo_mux_set_status: --id requires a value" >&2; return 1; }
-                session_id="$2"
-                shift 2
-                ;;
-            --status)
-                [ "$#" -ge 2 ] || { printf '%s\n' "owo_mux_set_status: --status requires a value" >&2; return 1; }
-                app_status="$2"
-                shift 2
-                ;;
-            --subtitle)
-                [ "$#" -ge 2 ] || { printf '%s\n' "owo_mux_set_status: --subtitle requires a value" >&2; return 1; }
-                app_subtitle="$2"
-                has_subtitle=1
-                shift 2
-                ;;
-            *)
-                printf '%s\n' "owo_mux_set_status: unknown argument: $1" >&2
-                return 1
-                ;;
-        esac
-    done
-    if ! _owo_mux_is_valid_session_id "$session_id"; then
-        printf '%s\n' "owo_mux_set_status: --id must be a positive integer or session-<n>" >&2
-        return 1
-    fi
-    case "$app_status" in
-        running | needs_attention | error | stopped) ;;
-        *)
-            printf '%s\n' "owo_mux_set_status: invalid --status '$app_status' (expected running, needs_attention, error, or stopped)" >&2
-            return 1
-            ;;
-    esac
-    set -- set-status --id "$session_id" --status "$app_status"
-    if [ "$has_subtitle" -eq 1 ]; then
-        set -- "$@" --subtitle "$app_subtitle"
-    fi
-    _owo_mux_ctl_session "$@"
-}
-
-# Prints the current Center-Stage rect JSON payload for an External App Session.
-# Usage: owo_mux_stage_rect --id <session_id>
-owo_mux_stage_rect() {
-    _owo_mux_ctl_session_by_id owo_mux_stage_rect stage-rect "$@"
-}
-
-# Releases a docked External App Session (restoring an adopted PTY tab or closing a standalone app session).
-# Usage: owo_mux_release_app --id <session_id>
-owo_mux_release_app() {
-    _owo_mux_ctl_session_by_id owo_mux_release_app release-app "$@"
-}
-
-# Resolves the owo CLI binary: explicit OWO_BIN override, PATH lookup, or standard macOS install locations.
-# Returns 1 when none is found, or when OWO_BIN is set but is not an executable file.
-owo_bin() {
-    if [ "${OWO_BIN+set}" = "set" ]; then
-        if [ -n "$OWO_BIN" ] && [ -f "$OWO_BIN" ] && [ -x "$OWO_BIN" ]; then
-            printf '%s' "$OWO_BIN"
-            return 0
-        fi
-        return 1
-    fi
-    local resolved
-    resolved="$(command -v owo 2>/dev/null || true)"
-    if [ -n "$resolved" ] && [ -f "$resolved" ] && [ -x "$resolved" ]; then
-        printf '%s' "$resolved"
-        return 0
-    fi
-    local candidate
-    if [ -n "${HOME:-}" ]; then
-        for candidate in \
-            "$HOME/.local/bin/owo" \
-            "$HOME/.cargo/bin/owo"; do
-            if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-                printf '%s' "$candidate"
-                return 0
-            fi
-        done
-    fi
-    for candidate in \
-        "/opt/homebrew/bin/owo" \
-        "/usr/local/bin/owo"; do
-        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-            printf '%s' "$candidate"
-            return 0
-        fi
-    done
-    return 1
-}
-
-# True when the argument is a valid owo ui deep-link subpath: '/'-separated non-empty segments of
-# [A-Za-z0-9_-], no segment starting with '-', at most 128 bytes.
-_owo_ui_is_valid_subpath() {
-    local subpath="${1:-}"
-    if [ -z "$subpath" ] || [ "${#subpath}" -gt 128 ]; then
-        return 1
-    fi
-    case "$subpath" in
-        /* | */ | *//* | *[!0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_/-]*) return 1 ;;
-    esac
-    case "/$subpath" in
-        */-*) return 1 ;;
-    esac
-    return 0
-}
-
-# Opens a headless owo ui surface (as an OwO Mux webview session when Mux is live, else a hardened loopback browser tab).
-# Usage: owo_ui_open <surface>[/<path>] [--detach] [--json] [--browser] [--no-open] [--idle-timeout-secs <n>]
-# Fails closed (returns 1 with stderr) on invalid surface, subpath, flags, or missing owo binary.
-owo_ui_open() {
-    local target="" opt_detach=0 opt_json=0 opt_browser=0 opt_no_open=0 idle_timeout=""
-    while [ "$#" -gt 0 ]; do
-        case "$1" in
-            --detach)
-                opt_detach=1
-                shift
-                ;;
-            --json)
-                opt_json=1
-                shift
-                ;;
-            --browser)
-                opt_browser=1
-                shift
-                ;;
-            --no-open)
-                opt_no_open=1
-                shift
-                ;;
-            --idle-timeout-secs)
-                [ "$#" -ge 2 ] || { printf '%s\n' "owo_ui_open: --idle-timeout-secs requires a positive integer" >&2; return 1; }
-                if ! _owo_mux_is_positive_int "$2"; then
-                    printf '%s\n' "owo_ui_open: --idle-timeout-secs must be a positive integer" >&2
-                    return 1
-                fi
-                idle_timeout="$2"
-                shift 2
-                ;;
-            -*)
-                printf '%s\n' "owo_ui_open: unknown option" >&2
-                return 1
-                ;;
-            "")
-                printf '%s\n' "owo_ui_open: <surface>[/<path>] must not be empty" >&2
-                return 1
-                ;;
-            *)
-                if [ -n "$target" ]; then
-                    printf '%s\n' "owo_ui_open: unexpected extra argument" >&2
-                    return 1
-                fi
-                target="$1"
-                shift
-                ;;
-        esac
-    done
-    if [ -z "$target" ]; then
-        printf '%s\n' "owo_ui_open: <surface>[/<path>] is required" >&2
-        return 1
-    fi
-    local surface subpath has_subpath=0
-    case "$target" in
-        */*)
-            surface="${target%%/*}"
-            subpath="${target#*/}"
-            has_subpath=1
-            ;;
-        *)
-            surface="$target"
-            subpath=""
-            ;;
-    esac
-    case "$surface" in
-        config | mux | speak | hardware | macros | maker | install | approve | print | room) ;;
-        *)
-            printf '%s\n' "owo_ui_open: unknown ui surface (expected config, mux, speak, hardware, macros, maker, install, approve, print, or room)" >&2
-            return 1
-            ;;
-    esac
-    if [ "$has_subpath" -eq 1 ] && ! _owo_ui_is_valid_subpath "$subpath"; then
-        printf '%s\n' "owo_ui_open: invalid ui subpath (expected '/'-separated segments of [A-Za-z0-9_-], max 128 bytes)" >&2
-        return 1
-    fi
-    local cli_bin
-    cli_bin="$(owo_bin)" || { printf '%s\n' "owo_ui_open: owo CLI not found (install OwO-Workshop/owo-control)" >&2; return 1; }
-    set -- ui "$target"
-    if [ "$opt_browser" -eq 1 ]; then
-        set -- "$@" --browser
-    fi
-    if [ "$opt_detach" -eq 1 ]; then
-        set -- "$@" --detach
-    fi
-    if [ "$opt_no_open" -eq 1 ]; then
-        set -- "$@" --no-open
-    fi
-    if [ "$opt_json" -eq 1 ]; then
-        set -- "$@" --json
-    fi
-    if [ -n "$idle_timeout" ]; then
-        set -- "$@" --idle-timeout-secs "$idle_timeout"
-    fi
-    "$cli_bin" "$@"
+    local payload
+    payload="$(python3 -c 'import json,sys; print(json.dumps({"title":sys.argv[1],"cwd":sys.argv[2],"program":sys.argv[3],"args":json.loads(sys.argv[4])}))' "$title" "$work_dir" "$program" "$args_json")" || return 1
+    OWO_CTL_SOCK="$socket_path" "$cli_bin" ptyd session_create --json "$payload"
 }

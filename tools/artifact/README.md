@@ -32,7 +32,7 @@ A **remote session** is one with no screen of its own: an SSH session (`SSH_CONN
 
 | Session | URL | HTML file |
 |---|---|---|
-| Local with `owo` on PATH | opens with `open` or `xdg-open` | `owo ptyd artifact_open --json '{"path":"/absolute/report.html"}'` through OwO Control |
+| Local with `owo` (via `owo_bin`) | opens with `open` or `xdg-open` | `owo ptyd artifact_open --json '{"path":"/absolute/report.html"}'` through OwO Control, falling back to OS browser when `owod`/`ptyd` is offline |
 | Local without `owo` or with `opener = "browser"` | system browser | system browser |
 | Remote | prints a clickable URL | prints `artifact pull <host>` without launching a viewer |
 | Remote, in a remote editor's terminal (`VSCODE_IPC_HOOK_CLI` and `BROWSER` set) | its `BROWSER` helper opens it on the laptop, and the block prints | as Remote |
@@ -47,7 +47,7 @@ What a script can't do: open anything on the human's laptop from a remote sessio
 
 ## Settings
 
-`artifact.sh` reads declarative settings from `owo config export-env` (when `owo` is installed, parsed safely as allowlisted `KEY=VALUE` lines without `eval`) and `~/.config/owo/harness.toml` (`schemas/v1/harness.schema.json`, `schema_version = 1`, failing closed on symlinked or group-/world-writable files). Precedence: explicit runtime env > `owo config export-env` > `harness.toml` > defaults.
+`artifact.sh` locates `owo` via `owo_bin()` (`$OWO_HOME/global/releases/current/bin/owo`, `$OWO_HOME/global/releases/current/owo`, `~/.local/bin/owo`, `PATH`) and reads declarative settings from `owo config get` (when `owod` is live, parsed safely as JSON without `eval`) and `~/.config/owo/harness.toml` (`schemas/v1/harness.schema.json`, `schema_version = 1`, failing closed on symlinked or group-/world-writable files). Precedence: explicit runtime env > `owo config get` > `harness.toml` > defaults.
 
 - **`[artifact]` keys in `harness.toml`**: `opener` (`default` | `owo-mux` | `browser`), `history_dir` (default `${OWO_HOME}/artifacts`), `dedup_window_secs` (`0..=300`, default `30`), `strict_csp` (`true` | `false`, default `true` — rejects external network resource fetches in local HTML while allowing `<a href>` links).
 
@@ -60,9 +60,9 @@ What a script can't do: open anything on the human's laptop from a remote sessio
 | `OWO_ARTIFACT_DEDUP_WINDOW_SECS` | `30` | runtime override for `[artifact].dedup_window_secs` (`0..=300`) |
 | `OWO_ARTIFACT_STRICT_CSP` | `true` | runtime override for `[artifact].strict_csp` (`true` or `false`) |
 
-Local HTML uses the same owner as `owo_ptyd_artifact_open` in MCP. The legacy `owo-mux` setting now uses Control in any terminal. The helper ignores private Mux socket settings. If your installed Core predates `ptyd.artifact_open`, set `OWO_ARTIFACT_OPENER=browser` until you upgrade.
+Local HTML uses the same owner as `owo_ptyd_artifact_open` in MCP. The legacy `owo-mux` setting now uses Control in any terminal. When `owod` or `ptyd` is offline/unavailable, the helper falls back cleanly to the OS browser (`open` / `xdg-open`).
 
-After a dispatch error or timeout, check for a viewer before retrying. The helper prints a recovery command and returns an error. A repeated hook within the deduplication window reports the unconfirmed result without another dispatch. Run `artifact latest` to explicitly reopen.
+After an uncertain timeout, invalid reply, or security error, check for a viewer before retrying. The helper prints a recovery command and returns an error without launching a duplicate viewer. A repeated hook within the deduplication window reports the unconfirmed result without another dispatch. Run `artifact latest` to explicitly reopen.
 
 ## Install
 

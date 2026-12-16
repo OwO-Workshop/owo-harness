@@ -1,6 +1,6 @@
 #!/bin/bash
 # The code every macro shares - each macro sources it, it's never run on its own
-# Prefers OwO Mux over control.sock, with macOS AppleScript terminal fallbacks
+# Prefers OwO v2 PTYd sessions over owod.sock, with macOS AppleScript terminal fallbacks
 
 _owo_script="${BASH_SOURCE[0]}"
 while [ -L "$_owo_script" ]; do
@@ -61,13 +61,11 @@ has_app() {
     [ -d "/Applications/$1.app" ] || [ -d "$HOME/Applications/$1.app" ]
 }
 
-# Launches a shell command in a new OwO Mux session over control.sock when live.
+# Launches a shell command in a new OwO PTY session via v2 `owo ptyd session_create` over `owod.sock` when live.
 open_in_owo_mux() {
     local command_line="$1"
-    can_use_owo_mux || return 1
-    local mux_bin socket_path work_dir login_shell
-    mux_bin="$(owo_mux_bin)" || return 1
-    socket_path="$(owo_mux_socket_path)" || return 1
+    can_use_owo_ctl || return 1
+    local work_dir login_shell
     work_dir="${PWD:-${HOME:-/}}"
     login_shell="${SHELL:-}"
     if [ -n "$login_shell" ] && [ -x "$login_shell" ]; then
@@ -85,7 +83,7 @@ open_in_owo_mux() {
             login_shell="/bin/bash"
         fi
     fi
-    "$mux_bin" ctl --socket "$socket_path" sessions create \
+    owo_ptyd_session_create \
         --cwd "$work_dir" \
         --program "$login_shell" \
         --arg "-lic" \
@@ -131,7 +129,7 @@ APPLESCRIPT
 }
 
 # Opens a new terminal session and runs a command in your own shell with your full PATH.
-# Prefers a live OwO Mux session over control.sock, then falls back to iTerm2 -> Ghostty 1.3+ -> Terminal.
+# Prefers a live OwO v2 `owod.sock` (`owo ptyd session_create`), then falls back to iTerm2 -> Ghostty 1.3+ -> Terminal.
 # OWO_MACROS_TERMINAL overrides selection: auto (default), owo-mux, iterm, ghostty, or terminal.
 open_in_terminal() {
     local command_line="$1"

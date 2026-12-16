@@ -64,27 +64,59 @@ pub fn validate_socket_path(path: &Path) -> Result<(), CtlError> {
     Ok(())
 }
 
-/// Deterministic `owod.sock` path resolution per `SPEC.md` §2.1:
+/// Default `$HOME`-relative OwO root directory name (`~/.owo`).
+const DEFAULT_OWO_HOME_DIR: &str = ".owo";
+
+/// Global state subdirectory under `$OWO_HOME` (`$OWO_HOME/global`).
+const DEFAULT_GLOBAL_DIR: &str = "global";
+
+/// Runtime socket subdirectory under `$OWO_HOME/global` (`$OWO_HOME/global/run`).
+const DEFAULT_RUN_DIR: &str = "run";
+
+/// Environment variable overriding the OwO root directory (`$OWO_HOME`).
+const ENV_OWO_HOME: &str = "OWO_HOME";
+
+/// Deterministic `owod.sock` path resolution matching OwO Line v2:
 /// 1. `$OWO_CTL_SOCK` (validated, must be `<= 103` B).
-/// 2. `$OWO_RUNTIME_DIR/owod.sock` (default `~/Library/Application Support/owo/owod.sock`) if `<= 103` B.
-/// 3. `<confstr(_CS_DARWIN_USER_TEMP_DIR)>/owo/owod.sock` fallback on macOS.
+/// 2. `$OWO_RUNTIME_DIR/owod.sock` if set and `<= 103` B.
+/// 3. `$OWO_HOME/global/run/owod.sock` (default `~/.owo/global/run/owod.sock`) if `<= 103` B.
+/// 4. `<confstr(_CS_DARWIN_USER_TEMP_DIR)>/owo/owod.sock` fallback on macOS.
 pub fn resolve_socket_path() -> Result<PathBuf, CtlError> {
     let env_sock = std::env::var_os("OWO_CTL_SOCK").map(PathBuf::from);
     let env_runtime = std::env::var_os("OWO_RUNTIME_DIR").map(PathBuf::from);
+    let env_owo_home = std::env::var_os(ENV_OWO_HOME).map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let darwin_tmp = darwin_user_temp_dir();
-    resolve_socket_path_with(
+    resolve_socket_path_with_home(
         env_sock.as_deref(),
         env_runtime.as_deref(),
+        env_owo_home.as_deref(),
         home.as_deref(),
         darwin_tmp.as_deref(),
     )
 }
 
-/// Pure, testable socket path resolver backing [`resolve_socket_path`].
+/// Pure, testable socket path resolver backing [`resolve_socket_path`] (without `$OWO_HOME` override).
 pub fn resolve_socket_path_with(
     env_ctl_sock: Option<&Path>,
     env_runtime_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+    darwin_user_temp_dir: Option<&Path>,
+) -> Result<PathBuf, CtlError> {
+    resolve_socket_path_with_home(
+        env_ctl_sock,
+        env_runtime_dir,
+        None,
+        home_dir,
+        darwin_user_temp_dir,
+    )
+}
+
+/// Pure, testable socket path resolver supporting `$OWO_HOME/global/run/owod.sock`.
+pub fn resolve_socket_path_with_home(
+    env_ctl_sock: Option<&Path>,
+    env_runtime_dir: Option<&Path>,
+    env_owo_home: Option<&Path>,
     home_dir: Option<&Path>,
     darwin_user_temp_dir: Option<&Path>,
 ) -> Result<PathBuf, CtlError> {
@@ -100,10 +132,17 @@ pub fn resolve_socket_path_with(
     {
         Some(rt.join(DEFAULT_SOCKET_NAME))
     } else {
-        home_dir.map(|h| {
-            h.join("Library")
-                .join("Application Support")
-                .join("owo")
+        let owo_home = env_owo_home
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                home_dir
+                    .filter(|h| !h.as_os_str().is_empty())
+                    .map(|h| h.join(DEFAULT_OWO_HOME_DIR))
+            });
+        owo_home.map(|root| {
+            root.join(DEFAULT_GLOBAL_DIR)
+                .join(DEFAULT_RUN_DIR)
                 .join(DEFAULT_SOCKET_NAME)
         })
     };

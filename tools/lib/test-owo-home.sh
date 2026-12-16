@@ -184,6 +184,52 @@ check "owo_home_rel_to_home rejects duplicate slashes" [ "$exit_code" -ne 0 ]
 actual="$(run_case "$home_fresh" "__UNSET__" 'printf "%s" "$PATH"')"
 check_eq "sourcing preserves PATH intact" "$PATH" "$actual"
 
+# 13. Shared owo_bin() lookup: OWO_BIN -> $OWO_HOME/global/releases/current/{bin/,}owo -> ~/.local/bin/owo -> PATH
+bin_home="$scratch_folder/owo-bin-home"
+bin_owo_home="$bin_home/.owo"
+bin_rel_dir="$bin_owo_home/global/releases/current"
+bin_path_dir="$scratch_folder/owo-bin-path"
+mkdir -p "$bin_rel_dir/bin" "$bin_home/.local/bin" "$bin_path_dir"
+
+for candidate in \
+    "$bin_rel_dir/bin/owo" \
+    "$bin_rel_dir/owo" \
+    "$bin_home/.local/bin/owo" \
+    "$bin_path_dir/owo"; do
+    printf '#!/bin/sh\nexit 0\n' > "$candidate"
+    chmod +x "$candidate"
+done
+
+actual="$(env -i HOME="$bin_home" OWO_BIN="$bin_path_dir/owo" PATH="/usr/bin:/bin" "$shell_bin" -c "set -eu; source \"$lib_path\"; owo_bin")"
+check_eq "owo_bin honors explicit OWO_BIN override" "$bin_path_dir/owo" "$actual"
+
+set +e
+env -i HOME="$bin_home" OWO_BIN="" PATH="$bin_path_dir:/usr/bin:/bin" "$shell_bin" -c "set -eu; source \"$lib_path\"; owo_bin" >/dev/null 2>&1
+rc=$?
+set -e
+check "owo_bin fails closed when OWO_BIN is explicitly empty" [ "$rc" -ne 0 ]
+
+actual="$(env -i HOME="$bin_home" PATH="$bin_path_dir:/usr/bin:/bin" "$shell_bin" -c "set -eu; source \"$lib_path\"; owo_bin")"
+check_eq "owo_bin prefers \$OWO_HOME/global/releases/current/bin/owo" "$bin_rel_dir/bin/owo" "$actual"
+
+rm -f "$bin_rel_dir/bin/owo"
+actual="$(env -i HOME="$bin_home" PATH="$bin_path_dir:/usr/bin:/bin" "$shell_bin" -c "set -eu; source \"$lib_path\"; owo_bin")"
+check_eq "owo_bin falls back to \$OWO_HOME/global/releases/current/owo" "$bin_rel_dir/owo" "$actual"
+
+rm -f "$bin_rel_dir/owo"
+actual="$(env -i HOME="$bin_home" PATH="/usr/bin:/bin" "$shell_bin" -c "set -eu; source \"$lib_path\"; owo_bin")"
+check_eq "owo_bin finds ~/.local/bin/owo under minimal PATH" "$bin_home/.local/bin/owo" "$actual"
+
+rm -f "$bin_home/.local/bin/owo"
+actual="$(env -i HOME="$bin_home" PATH="$bin_path_dir:/usr/bin:/bin" "$shell_bin" -c "set -eu; source \"$lib_path\"; owo() { echo fake; }; owo_bin")"
+check_eq "owo_bin resolves PATH and ignores shell function named owo" "$bin_path_dir/owo" "$actual"
+
+set +e
+actual="$(env -i HOME="$bin_home" PATH="/usr/bin:/bin" "$shell_bin" -c "set -eu; source \"$lib_path\"; owo_bin" 2>/dev/null)"
+rc=$?
+set -e
+check "owo_bin exits non-zero when no owo binary exists" [ "$rc" -ne 0 ]
+
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
     exit 1

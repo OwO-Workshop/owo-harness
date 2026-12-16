@@ -219,7 +219,10 @@ browser_log="$scratch_folder/browser-opened.log"
 cat > "$mux_bin/owo" <<'EOF'
 #!/bin/bash
 set -euo pipefail
-if [ "$1" = config ]; then exit 0; fi
+if [ "$1" = config ]; then
+    [ "${2:-}" = "get" ] || exit 99
+    exit 1
+fi
 [ "$#" = 4 ] && [ "$1 $2 $3" = 'ptyd artifact_open --json' ] || exit 9
 python3 - "$4" >> "$FAKE_OWO_MUX_LOG" <<'JSON'
 import json, os, sys
@@ -230,6 +233,8 @@ JSON
 case "${FAILURE:-}" in
     timeout) echo 'TIMEOUT' >&2; exit 124 ;;
     unavailable) echo 'SERVICE_UNAVAILABLE' >&2; exit 1 ;;
+    offline) printf 'Error: RPC call failed.\nCause: connect owod.sock: No such file or directory\nFix: Verify `owod` is running.\n' >&2; exit 1 ;;
+    peerauth) printf 'Error: RPC call failed.\nCause: PeerAuth: uid mismatch\nFix: Check socket ownership.\n' >&2; exit 1 ;;
     invalid) echo '{"opened":false}'; exit 0 ;;
 esac
 python3 -c 'import json,sys; print(json.dumps(dict(opened=True, **json.loads(sys.argv[1]))))' "$4"
@@ -242,7 +247,7 @@ run_mux_local() {
         FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" "$@"
 }
 
-output="$(run_mux_local TERM_PROGRAM=OwOMux bash "$script_path" open "Mux Report" "$scratch_folder/page.html" 2>&1)"
+output="$(run_mux_local TERM_PROGRAM=OwO-Mux bash "$script_path" open "Mux Report" "$scratch_folder/page.html" 2>&1)"
 check "local HTML routes via Control" [ "$(cat "$mux_ctl_log" 2>/dev/null || true)" = "$mux_artifact_folder/mux-report.html" ]
 check "Control owns the viewer" [ ! -s "$browser_log" ]
 check "canonical block" contains "$output" "📄 Artifact - Mux Report"
@@ -252,13 +257,14 @@ run_mux_local TERM_PROGRAM=iTerm.app bash "$script_path" latest >/dev/null
 check "explicit reopen works outside Mux" [ "$(wc -l < "$mux_ctl_log")" -eq 2 ]
 
 rm -f "$mux_ctl_log" "$browser_log" "$opened_record"
-run_mux_local TERM_PROGRAM=OwOMux ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Opener Override" "$scratch_folder/page.html" >/dev/null
+run_mux_local TERM_PROGRAM=OwO-Mux ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Opener Override" "$scratch_folder/page.html" >/dev/null
 check "custom opener receives stored path" [ "$(cat "$opened_record")" = "$mux_artifact_folder/opener-override.html" ]
 run_mux_local bash "$script_path" open "Mux URL" "https://example.com/mux-url" >/dev/null
 check "URLs and explicit openers skip Control" [ ! -s "$mux_ctl_log" ]
 check "URL uses OS browser" [ "$(cat "$browser_log")" = "https://example.com/mux-url" ]
 
-for failure in timeout unavailable invalid; do
+# Uncertain failures (timeout, invalid reply, peer-auth security error) stay fail-closed with zero browser launch.
+for failure in timeout invalid peerauth; do
     rm -f "$mux_ctl_log" "$browser_log"
     status=0
     output="$(run_mux_local FAILURE="$failure" bash "$script_path" open "$failure" "$scratch_folder/page.html" 2>&1)" || status=$?
@@ -270,6 +276,40 @@ for failure in timeout unavailable invalid; do
     check "$failure dispatches once" [ "$(wc -l < "$mux_ctl_log")" -eq 1 ]
     check "$failure never launches a second viewer" [ ! -s "$browser_log" ]
 done
+
+# Offline owod/ptyd falls back cleanly to OS browser open.
+for offline_case in unavailable offline; do
+    rm -f "$mux_ctl_log" "$browser_log"
+    status=0
+    output="$(run_mux_local FAILURE="$offline_case" bash "$script_path" open "Fallback $offline_case" "$scratch_folder/page.html" 2>&1)" || status=$?
+    check "$offline_case falls back cleanly with exit 0" [ "$status" -eq 0 ]
+    check "$offline_case prints canonical block" contains "$output" "📄 Artifact - Fallback $offline_case"
+    check "$offline_case opens in OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/fallback-$offline_case.html" ]
+    run_mux_local FAILURE="$offline_case" bash "$script_path" open "Fallback $offline_case" "$scratch_folder/page.html" >/dev/null 2>&1
+    check "$offline_case quiet repeat deduplicates after browser fallback" [ "$(wc -l < "$browser_log" | tr -d ' ')" -eq 1 ]
+done
+
+# Non-login shell owo_bin discovery: $OWO_HOME/global/releases/current/{bin/,}owo and ~/.local/bin/owo without PATH.
+rel_home="$scratch_folder/rel-bin-home"
+mkdir -p "$rel_home/.owo/global/releases/current/bin" "$rel_home/.local/bin"
+cp "$mux_bin/owo" "$rel_home/.owo/global/releases/current/bin/owo"
+chmod +x "$rel_home/.owo/global/releases/current/bin/owo"
+rm -f "$mux_ctl_log" "$browser_log"
+env -i HOME="$rel_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "Release Bin" "$scratch_folder/page.html" >/dev/null
+check "artifact.sh discovers \$OWO_HOME/global/releases/current/bin/owo without PATH" [ "$(cat "$mux_ctl_log" 2>/dev/null || true)" = "$rel_home/.owo/artifacts/release-bin.html" ]
+
+rm -f "$rel_home/.owo/global/releases/current/bin/owo" "$mux_ctl_log" "$browser_log"
+cp "$mux_bin/owo" "$rel_home/.owo/global/releases/current/owo"
+chmod +x "$rel_home/.owo/global/releases/current/owo"
+env -i HOME="$rel_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "Release Root" "$scratch_folder/page.html" >/dev/null
+check "artifact.sh discovers \$OWO_HOME/global/releases/current/owo without PATH" [ "$(cat "$mux_ctl_log" 2>/dev/null || true)" = "$rel_home/.owo/artifacts/release-root.html" ]
+
+rm -f "$rel_home/.owo/global/releases/current/owo" "$mux_ctl_log" "$browser_log"
+cp "$mux_bin/owo" "$rel_home/.local/bin/owo"
+chmod +x "$rel_home/.local/bin/owo"
+env -i HOME="$rel_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "Local Bin" "$scratch_folder/page.html" >/dev/null
+check "artifact.sh discovers ~/.local/bin/owo without PATH" [ "$(cat "$mux_ctl_log" 2>/dev/null || true)" = "$rel_home/.owo/artifacts/local-bin.html" ]
+rm -f "$rel_home/.local/bin/owo"
 
 rel_work="$scratch_folder/rel-owo-work"
 mkdir -p "$rel_work"
@@ -283,22 +323,22 @@ check "relative OWO_HOME resolves with quotes and legacy socket ignored" [ "$(ca
 
 # CDPATH does not break invoking artifact.sh via relative path
 check "artifact.sh runs cleanly via relative path when CDPATH is set" \
-    bash -c 'set -euo pipefail; cd "$1" && CDPATH=".:$2" HOME="$3" PATH="$4" DISPLAY=:0 ARTIFACT_OPENER="$5" bash tools/artifact/artifact.sh list >/dev/null' \
-    _ "$(cd "$(dirname "$script_path")/../.." && pwd)" "$scratch_folder" "$fake_home" "$fake_bin:$PATH" "$fake_bin/fake-opener"
+    bash -c 'set -euo pipefail; cd "$1" && env -i CDPATH=".:$2" HOME="$3" PATH="$4" DISPLAY=:0 ARTIFACT_OPENER="$5" bash tools/artifact/artifact.sh list >/dev/null' \
+    _ "$(cd "$(dirname "$script_path")/../.." && pwd)" "$scratch_folder" "$fake_home" "$fake_bin:$clean_sys_path" "$fake_bin/fake-opener"
 
-# Active SSH session (SSH_CONNECTION / SSH_TTY) never touches local GUI socket even with leaked TERM_PROGRAM=OwOMux or OWO_MUX_SOCKET
+# Active SSH session (SSH_CONNECTION / SSH_TTY) never touches local GUI socket even with leaked TERM_PROGRAM=OwO-Mux or OWO_MUX_SOCKET
 rm -f "$mux_ctl_log" "$browser_log"
-output="$(env -i HOME="$mux_home" PATH="$mux_bin:$fake_bin:$PATH" SSH_CONNECTION='10.0.0.2 50000 10.0.0.1 22' ARTIFACT_SSH_HOST=devbox TERM_PROGRAM=OwOMux OWO_MUX_SOCKET="$mux_custom_sock" FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "SSH Leak" "$scratch_folder/page.html" 2>&1)"
-check "SSH_CONNECTION with leaked TERM_PROGRAM=OwOMux never invokes Control" [ ! -s "$mux_ctl_log" ]
+output="$(env -i HOME="$mux_home" PATH="$mux_bin:$fake_bin:$PATH" SSH_CONNECTION='10.0.0.2 50000 10.0.0.1 22' ARTIFACT_SSH_HOST=devbox TERM_PROGRAM=OwO-Mux OWO_MUX_SOCKET="$mux_custom_sock" FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "SSH Leak" "$scratch_folder/page.html" 2>&1)"
+check "SSH_CONNECTION with leaked TERM_PROGRAM=OwO-Mux never invokes Control" [ ! -s "$mux_ctl_log" ]
 check "SSH_CONNECTION never launches OS browser" [ ! -s "$browser_log" ]
 check "SSH_CONNECTION falls back cleanly to artifact pull block" [ "$output" = "$(printf '📄 Artifact - SSH Leak\n   artifact pull devbox')" ]
 
 rm -f "$mux_ctl_log" "$browser_log"
-output="$(env -i HOME="$mux_home" PATH="$mux_bin:$fake_bin:$PATH" SSH_TTY=/dev/ttys001 ARTIFACT_SSH_HOST=devbox TERM_PROGRAM=OwOMux FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "SSH TTY Leak" "$scratch_folder/page.html" 2>&1)"
-check "SSH_TTY with leaked TERM_PROGRAM=OwOMux never invokes Control" [ ! -s "$mux_ctl_log" ]
+output="$(env -i HOME="$mux_home" PATH="$mux_bin:$fake_bin:$PATH" SSH_TTY=/dev/ttys001 ARTIFACT_SSH_HOST=devbox TERM_PROGRAM=OwO-Mux FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "SSH TTY Leak" "$scratch_folder/page.html" 2>&1)"
+check "SSH_TTY with leaked TERM_PROGRAM=OwO-Mux never invokes Control" [ ! -s "$mux_ctl_log" ]
 check "SSH_TTY falls back cleanly to artifact pull block" [ "$output" = "$(printf '📄 Artifact - SSH TTY Leak\n   artifact pull devbox')" ]
 
-# harness.toml & owo config export-env integration (schemas/v1/harness.schema.json)
+# harness.toml & owo config get integration (schemas/v1/harness.schema.json)
 cfg_home="$scratch_folder/cfg-home"
 mkdir -p "$cfg_home/.config/owo"
 chmod 0700 "$cfg_home/.config/owo"
@@ -448,42 +488,46 @@ env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPE
 check "invalid history_dir falls back to default ~/.owo/artifacts" cmp -s "$scratch_folder/page.html" "$cfg_home/.owo/artifacts/invalid-values.html"
 check "out-of-range dedup_window_secs falls back to default 30s" [ "$(wc -l < "$opened_record" | tr -d ' ')" -eq 1 ]
 
-# owo config export-env stub: overrides harness.toml, and explicit runtime env overrides export-env
-owo_bin="$scratch_folder/owo-bin"
-mkdir -p "$owo_bin"
-cat > "$owo_bin/owo" <<'EOF'
+# owo config get stub: overrides harness.toml, explicit runtime env overrides config get, and never calls retired export-env
+owo_bin_dir="$scratch_folder/owo-bin"
+mkdir -p "$owo_bin_dir"
+cat > "$owo_bin_dir/owo" <<'EOF'
 #!/bin/bash
 set -euo pipefail
 if [ "${1:-}" = "config" ] && [ "${2:-}" = "export-env" ]; then
+    echo "retired owo config export-env must not be called" >&2
+    exit 99
+fi
+if [ "${1:-}" = "config" ] && [ "${2:-}" = "get" ]; then
     if [ "${FAKE_OWO_FAIL:-0}" = "1" ]; then
         echo "owo: config error" >&2
         exit 1
     fi
-    printf '%s\n' "$FAKE_OWO_EXPORT"
+    printf '%s\n' "$FAKE_OWO_CONFIG_JSON"
     exit 0
 fi
 exit 1
 EOF
-chmod +x "$owo_bin/owo"
+chmod +x "$owo_bin_dir/owo"
 
 export_owo_dir="$scratch_folder/export-owo"
 export_hist_dir="$scratch_folder/export-history"
 rm -f "$opened_record"
-fake_export="$(printf 'OWO_HOME=%s\nOWO_ARTIFACT_HISTORY_DIR=%s\nOWO_ARTIFACT_DEDUP_WINDOW_SECS=0\nOWO_ARTIFACT_STRICT_CSP=false\nOWO_ARTIFACT_OPENER=browser\n' "$export_owo_dir" "$export_hist_dir")"
-env -i HOME="$cfg_home" PATH="$owo_bin:$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" FAKE_OWO_EXPORT="$fake_export" bash "$script_path" open "From Export" "$ext_html" > /dev/null 2>&1
-env -i HOME="$cfg_home" PATH="$owo_bin:$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" FAKE_OWO_EXPORT="$fake_export" bash "$script_path" open "From Export" "$ext_html" > /dev/null 2>&1
-check "owo config export-env history_dir and strict_csp=false apply" cmp -s "$ext_html" "$export_hist_dir/from-export.html"
-check "owo config export-env dedup_window_secs=0 applies" [ "$(wc -l < "$opened_record" | tr -d ' ')" -eq 2 ]
+fake_cfg_json="$(python3 -c 'import json,sys; print(json.dumps({"config_rev":1,"config":{"workspace.owo_home":sys.argv[1],"artifact.history_dir":sys.argv[2],"artifact.dedup_window_secs":0,"artifact.strict_csp":False,"artifact.opener":"browser"}}))' "$export_owo_dir" "$export_hist_dir")"
+env -i HOME="$cfg_home" PATH="$owo_bin_dir:$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" FAKE_OWO_CONFIG_JSON="$fake_cfg_json" bash "$script_path" open "From Config" "$ext_html" > /dev/null 2>&1
+env -i HOME="$cfg_home" PATH="$owo_bin_dir:$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" FAKE_OWO_CONFIG_JSON="$fake_cfg_json" bash "$script_path" open "From Config" "$ext_html" > /dev/null 2>&1
+check "owo config get history_dir and strict_csp=false apply" cmp -s "$ext_html" "$export_hist_dir/from-config.html"
+check "owo config get dedup_window_secs=0 applies" [ "$(wc -l < "$opened_record" | tr -d ' ')" -eq 2 ]
 
-# Explicit runtime env overrides owo config export-env
+# Explicit runtime env overrides owo config get
 explicit_hist_dir="$scratch_folder/explicit-history"
 rm -f "$opened_record"
-env -i HOME="$cfg_home" OWO_ARTIFACT_HISTORY_DIR="$explicit_hist_dir" OWO_ARTIFACT_DEDUP_WINDOW_SECS=30 PATH="$owo_bin:$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" FAKE_OWO_EXPORT="$fake_export" bash "$script_path" open "Env Wins" "$ext_html" > /dev/null 2>&1
-env -i HOME="$cfg_home" OWO_ARTIFACT_HISTORY_DIR="$explicit_hist_dir" OWO_ARTIFACT_DEDUP_WINDOW_SECS=30 PATH="$owo_bin:$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" FAKE_OWO_EXPORT="$fake_export" bash "$script_path" open "Env Wins" "$ext_html" > /dev/null 2>&1
-check "explicit OWO_ARTIFACT_HISTORY_DIR overrides export-env" cmp -s "$ext_html" "$explicit_hist_dir/env-wins.html"
-check "explicit OWO_ARTIFACT_DEDUP_WINDOW_SECS overrides export-env" [ "$(wc -l < "$opened_record" | tr -d ' ')" -eq 1 ]
+env -i HOME="$cfg_home" OWO_ARTIFACT_HISTORY_DIR="$explicit_hist_dir" OWO_ARTIFACT_DEDUP_WINDOW_SECS=30 PATH="$owo_bin_dir:$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" FAKE_OWO_CONFIG_JSON="$fake_cfg_json" bash "$script_path" open "Env Wins" "$ext_html" > /dev/null 2>&1
+env -i HOME="$cfg_home" OWO_ARTIFACT_HISTORY_DIR="$explicit_hist_dir" OWO_ARTIFACT_DEDUP_WINDOW_SECS=30 PATH="$owo_bin_dir:$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" FAKE_OWO_CONFIG_JSON="$fake_cfg_json" bash "$script_path" open "Env Wins" "$ext_html" > /dev/null 2>&1
+check "explicit OWO_ARTIFACT_HISTORY_DIR overrides owo config get" cmp -s "$ext_html" "$explicit_hist_dir/env-wins.html"
+check "explicit OWO_ARTIFACT_DEDUP_WINDOW_SECS overrides owo config get" [ "$(wc -l < "$opened_record" | tr -d ' ')" -eq 1 ]
 
-# Failing owo config export-env falls back cleanly to harness.toml
+# Failing owo config get falls back cleanly to harness.toml
 cat > "$cfg_toml" <<'EOF'
 schema_version = 1
 [artifact]
@@ -491,8 +535,8 @@ history_dir = "~/fallback-hist"
 EOF
 chmod 0600 "$cfg_toml"
 rm -f "$opened_record"
-env -i HOME="$cfg_home" PATH="$owo_bin:$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" FAKE_OWO_FAIL=1 bash "$script_path" open "Fallback Ok" "$scratch_folder/page.html" > /dev/null 2>&1
-check "failing owo config export-env falls back cleanly to harness.toml" cmp -s "$scratch_folder/page.html" "$cfg_home/fallback-hist/fallback-ok.html"
+env -i HOME="$cfg_home" PATH="$owo_bin_dir:$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" FAKE_OWO_FAIL=1 bash "$script_path" open "Fallback Ok" "$scratch_folder/page.html" > /dev/null 2>&1
+check "failing owo config get falls back cleanly to harness.toml" cmp -s "$scratch_folder/page.html" "$cfg_home/fallback-hist/fallback-ok.html"
 
 # Review regression tests: [[array_of_tables]] isolation, auto_execute_in_zone_b, dedup overflow, OWO_ARTIFACT_OPENER env, strict_csp edge cases, pull staging
 cat > "$cfg_toml" <<'EOF'
@@ -535,10 +579,10 @@ env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPE
 env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Dedup Overflow" "$scratch_folder/page.html" > /dev/null 2>&1
 check "64-bit overflowing dedup_window_secs falls back to default 30s" [ "$(wc -l < "$opened_record" | tr -d ' ')" -eq 1 ]
 
-# OWO_ARTIFACT_OPENER runtime env overrides owo config export-env
+# OWO_ARTIFACT_OPENER runtime env overrides owo config get
 rm -f "$mux_ctl_log" "$browser_log"
-env -i HOME="$mux_home" PATH="$owo_bin:$mux_bin:$fake_bin:$clean_sys_path" DISPLAY=:0 TERM_PROGRAM=OwOMux OWO_ARTIFACT_OPENER=browser FAKE_OWO_EXPORT="OWO_ARTIFACT_OPENER=owo-mux" FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "Env Opener" "$scratch_folder/page.html" > /dev/null 2>&1
-check "OWO_ARTIFACT_OPENER=browser runtime env overrides export-env" [ ! -s "$mux_ctl_log" ]
+env -i HOME="$mux_home" PATH="$owo_bin_dir:$mux_bin:$fake_bin:$clean_sys_path" DISPLAY=:0 TERM_PROGRAM=OwO-Mux OWO_ARTIFACT_OPENER=browser FAKE_OWO_CONFIG_JSON='{"config_rev":1,"config":{"artifact.opener":"owo-mux"}}' FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "Env Opener" "$scratch_folder/page.html" > /dev/null 2>&1
+check "OWO_ARTIFACT_OPENER=browser runtime env overrides owo config get" [ ! -s "$mux_ctl_log" ]
 check "OWO_ARTIFACT_OPENER=browser launches OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/env-opener.html" ]
 
 # strict_csp catches multi-line <link> and srcset, allows data-src= and query-param src=

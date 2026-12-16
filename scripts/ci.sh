@@ -172,9 +172,8 @@ run_check() {
 
     section "Aliases bash tests"
     bash -n tools/aliases/aliases.sh
-    bash -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && alias new-chat >/dev/null && alias new-ticket >/dev/null && alias caffeine | grep -q "owo monitor" && alias monitor | grep -q "owo monitor" && ! alias system-tui >/dev/null 2>&1 && test -n "$OWO_HOME"'
-    bash -c 'tmp_bin="$(mktemp -d)" && trap "rm -rf -- \"$tmp_bin\"" EXIT && printf "#!/bin/sh\nexit 0\n" > "$tmp_bin/owo" && chmod +x "$tmp_bin/owo" && PATH="$tmp_bin:$PATH" source tools/aliases/aliases.sh && alias new-chat | grep -q "owo harness new_chat" && alias new-ticket | grep -q "owo harness new_ticket" && alias artifact | grep -q "owo harness artifact"'
-    bash -c 'PATH="/usr/bin:/bin" source tools/aliases/aliases.sh && alias new-chat | grep -q "tools/macros/new-chat.sh" && alias new-ticket | grep -q "tools/macros/new-ticket.sh" && alias artifact | grep -q "tools/artifact/artifact.sh"'
+    bash -c 'tmp_home="$(mktemp -d)" && trap "rm -rf -- \"$tmp_home\"" EXIT && mkdir -p "$tmp_home/.owo/global/releases/current/bin" && printf "#!/bin/sh\nexit 0\n" > "$tmp_home/.owo/global/releases/current/bin/owo" && chmod +x "$tmp_home/.owo/global/releases/current/bin/owo" && env -i HOME="$tmp_home" PATH="/usr/bin:/bin" bash -c "source tools/aliases/aliases.sh && alias caffeine | grep -q \"mux caffeine\" && alias monitor | grep -q \"harness monitor_snapshot\" && alias new-chat | grep -q \"harness new_chat\" && alias new-ticket | grep -q \"harness new_ticket\" && alias artifact | grep -q \"harness artifact\" && ! alias system-tui >/dev/null 2>&1 && test -n \"\$OWO_HOME\""'
+    bash -c 'tmp_home="$(mktemp -d)" && trap "rm -rf -- \"$tmp_home\"" EXIT && env -i HOME="$tmp_home" PATH="/usr/bin:/bin" bash -c "source tools/aliases/aliases.sh && alias caffeine | grep -q \"owo-monitor\" && alias monitor | grep -q \"owo-monitor\" && alias new-chat | grep -q \"tools/macros/new-chat.sh\" && alias new-ticket | grep -q \"tools/macros/new-ticket.sh\" && alias artifact | grep -q \"tools/artifact/artifact.sh\""'
 
     section "OWO_HOME, OwO Mux, OwO Log, and aliases zsh tests"
     if command -v zsh >/dev/null 2>&1; then
@@ -183,8 +182,8 @@ run_check() {
         zsh tools/lib/test-owo-mux.sh
         zsh tools/lib/test-owo-log.sh
         zsh -c 'source tools/lib/owo-home.sh && test -n "$OWO_HOME"'
-        zsh -c 'source tools/aliases/aliases.sh && alias artifact >/dev/null && alias new-chat >/dev/null && alias new-ticket >/dev/null && alias caffeine | grep -q "owo monitor" && alias monitor | grep -q "owo monitor" && ! alias system-tui >/dev/null 2>&1 && test -n "$OWO_HOME"'
-        zsh -c 'source tools/aliases/aliases.zsh && alias artifact >/dev/null && alias new-chat >/dev/null && alias new-ticket >/dev/null && alias caffeine | grep -q "owo monitor" && alias monitor | grep -q "owo monitor" && ! alias system-tui >/dev/null 2>&1 && test -n "$OWO_HOME"'
+        zsh -c 'tmp_home="$(mktemp -d)" && trap "rm -rf -- \"$tmp_home\"" EXIT && mkdir -p "$tmp_home/.local/bin" && printf "#!/bin/sh\nexit 0\n" > "$tmp_home/.local/bin/owo" && chmod +x "$tmp_home/.local/bin/owo" && env -i HOME="$tmp_home" PATH="/usr/bin:/bin" zsh -c "source tools/aliases/aliases.sh && alias artifact | grep -q \"harness artifact\" && alias new-chat | grep -q \"harness new_chat\" && alias new-ticket | grep -q \"harness new_ticket\" && alias caffeine | grep -q \"mux caffeine\" && alias monitor | grep -q \"harness monitor_snapshot\" && ! alias system-tui >/dev/null 2>&1 && test -n \"\$OWO_HOME\""'
+        zsh -c 'tmp_home="$(mktemp -d)" && trap "rm -rf -- \"$tmp_home\"" EXIT && env -i HOME="$tmp_home" PATH="/usr/bin:/bin" zsh -c "source tools/aliases/aliases.zsh && alias artifact >/dev/null && alias new-chat >/dev/null && alias new-ticket >/dev/null && alias caffeine | grep -q \"owo-monitor\" && alias monitor | grep -q \"owo-monitor\" && ! alias system-tui >/dev/null 2>&1 && test -n \"\$OWO_HOME\""'
     else
         echo "zsh not installed; skipping zsh tests."
     fi

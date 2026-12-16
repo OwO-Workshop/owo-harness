@@ -6,13 +6,13 @@ Look here before you write something new. Once a pattern comes up twice, add it 
 
 | Folder | What it is |
 |--------|------------|
-| `lib/` | Shared shell helpers sourced by the other tools: `owo-home.sh` for `$OWO_HOME` resolution and `owo-mux.sh` for fail-closed OwO Mux `control.sock` validation, headless `owo ui` launching (`owo_ui_open`), and External App Session helpers (`owo_mux_register_app`, `owo_mux_set_status`, `owo_mux_stage_rect`, `owo_mux_release_app`) |
+| `lib/` | Shared shell helpers sourced by the other tools: `owo-home.sh` for `$OWO_HOME` and `owo_bin()` resolution, `owo-mux.sh` for fail-closed v2 `owod.sock` validation and `owod` CLI helpers (`owo_ctl_discover`, `owo_ctl_state`, `owo_ctl_config_get`, `owo_ctl_config_set`, `owo_ctl_doctor`, `owo_ctl_daemon`, `owo_ptyd_session_create`), and `owo-log.sh` for structured logging |
 | `install-wizard/` | The install's settings, found on the machine and saved to `$OWO_HOME/machine.env`, and a script that finds them in a terminal |
 | `secret-access/` | The rules for scoped secret access scripts, which live in `$OWO_HOME/secret-access/` |
 | `aliases/` | Suggested shell aliases and small functions, sourced from `~/.zshrc` or `~/.bashrc` |
 | `macros/` | Key-bound macros: make a ticket, start a chat |
 | `statusline/` | The agent's status line script (`statusline.py`) and tests: model, context, usage limits and pace |
-| `monitor/` | OwO Monitor (`libexec/owo-monitor`, invoked via `owo monitor`): a terminal dashboard for the machine and its agent sessions (with `--snapshot` JSON telemetry output) |
+| `monitor/` | OwO Monitor (`libexec/owo-monitor`, plus `owo harness monitor_snapshot`): a terminal dashboard for the machine and its agent sessions (with `--snapshot` JSON telemetry output) |
 | `mcp/` | OwO Harness service. Registers Harness tools and Monitor telemetry with OwO Control over an outbound `owod.sock` connection. |
 | `artifact/` | Opens an artifact, link or HTML file, on the human's machine, and keeps the list to reopen them |
 | `proof/` | Packages command transcripts, fail-closed checks, and attachments into a strict-CSP-safe FigJam-styled HTML Proof Artifact and opens it via `artifact/` |

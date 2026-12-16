@@ -32,17 +32,20 @@ _owo_tools_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")/.." >/dev/nul
 }
 unset _owo_script _owo_dir _owo_tools_dir
 
-# OwO Monitor (tools/monitor) via One-CLI - keeps the machine awake while open
-alias caffeine='owo monitor'
-alias monitor='owo monitor'
-
-# Start a chat or a ticket from a terminal, or reopen artifacts (One-CLI with local harness fallback)
-if command -v owo >/dev/null 2>&1; then
-    alias new-chat='owo harness new_chat'
-    alias new-ticket='owo harness new_ticket'
-    alias artifact='owo harness artifact'
+# OwO v2 One-CLI routes over owod.sock (via shared owo_bin lookup) with local harness fallbacks.
+_owo_cli="$(owo_bin 2>/dev/null || true)"
+if [ -n "$_owo_cli" ]; then
+    _owo_cli_q="$(printf '%q' "$_owo_cli")"
+    alias caffeine="$_owo_cli_q mux caffeine"
+    alias monitor="$_owo_cli_q harness monitor_snapshot"
+    alias new-chat="$_owo_cli_q harness new_chat"
+    alias new-ticket="$_owo_cli_q harness new_ticket"
+    alias artifact="$_owo_cli_q harness artifact"
 else
+    alias caffeine='owo-monitor'
+    alias monitor='owo-monitor'
     alias new-chat='"$OWO_HOME/harness/tools/macros/new-chat.sh"'
     alias new-ticket='"$OWO_HOME/harness/tools/macros/new-ticket.sh"'
     alias artifact='"$OWO_HOME/harness/tools/artifact/artifact.sh"'
 fi
+unset _owo_cli _owo_cli_q

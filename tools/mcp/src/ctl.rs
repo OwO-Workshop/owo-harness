@@ -1063,7 +1063,13 @@ pub fn perform_hello_and_register<S: Read + Write>(
             "register params did not serialize to object".into(),
         ));
     };
-    let res_map = client.call("register", reg_map)?;
+    let res_map = match client.call("service.register", reg_map.clone()) {
+        Ok(ok) => ok,
+        Err(CtlError::Remote(obj)) if obj.code == ErrorCode::MethodNotFound => {
+            client.call("register", reg_map)?
+        }
+        Err(err) => return Err(err),
+    };
     let reg_res: RegisterResult = serde_json::from_value(Value::Object(res_map))
         .map_err(|err| CtlError::InvalidFrame(format!("invalid register result: {err}")))?;
     Ok((hello_res, reg_res))
