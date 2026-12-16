@@ -13,7 +13,6 @@
   "config_schema_rel": "share/owo/schemas/v1/harness.schema.json",
   "launch": {
     "bin_rel": "libexec/owo-harness-mcp",
-    "executable_rel": "libexec/owo-harness-mcp",
     "label": "dev.owo.harness",
     "keep_alive": {
       "SuccessfulExit": false

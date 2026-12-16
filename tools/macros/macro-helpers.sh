@@ -84,6 +84,7 @@ open_in_owo_mux() {
         fi
     fi
     owo_ptyd_session_create \
+        --strict \
         --cwd "$work_dir" \
         --program "$login_shell" \
         --arg "-lic" \

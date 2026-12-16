@@ -187,43 +187,33 @@ except (ValueError, TypeError):
 if not isinstance(data, dict):
     raise SystemExit(0)
 
-cfg = data.get("config")
-if not isinstance(cfg, dict):
-    cfg = data
+cfg = data.get("config") if isinstance(data.get("config"), dict) else data
 
 def lookup(section, field):
     dotted = f"{section}.{field}"
     if dotted in cfg:
         return cfg[dotted]
     sub = cfg.get(section)
-    if isinstance(sub, dict) and field in sub:
-        return sub[field]
-    return None
+    return sub.get(field) if isinstance(sub, dict) else None
 
-def emit(key, val):
-    if "\n" in val or "\r" in val or "\0" in val:
-        return
-    sys.stdout.write(f"{key}={val}\n")
-
-owo_home = lookup("workspace", "owo_home")
-if isinstance(owo_home, str):
-    emit("OWO_HOME", owo_home)
-
-opener = lookup("artifact", "opener")
-if isinstance(opener, str):
-    emit("OWO_ARTIFACT_OPENER", opener)
-
-history_dir = lookup("artifact", "history_dir")
-if isinstance(history_dir, str):
-    emit("OWO_ARTIFACT_HISTORY_DIR", history_dir)
-
-dedup = lookup("artifact", "dedup_window_secs")
-if isinstance(dedup, int) and not isinstance(dedup, bool):
-    emit("OWO_ARTIFACT_DEDUP_WINDOW_SECS", str(dedup))
-
-strict_csp = lookup("artifact", "strict_csp")
-if isinstance(strict_csp, bool):
-    emit("OWO_ARTIFACT_STRICT_CSP", "true" if strict_csp else "false")
+for section, field, env_key, kind in (
+    ("workspace", "owo_home", "OWO_HOME", "str"),
+    ("artifact", "opener", "OWO_ARTIFACT_OPENER", "str"),
+    ("artifact", "history_dir", "OWO_ARTIFACT_HISTORY_DIR", "str"),
+    ("artifact", "dedup_window_secs", "OWO_ARTIFACT_DEDUP_WINDOW_SECS", "int"),
+    ("artifact", "strict_csp", "OWO_ARTIFACT_STRICT_CSP", "bool"),
+):
+    val = lookup(section, field)
+    if kind == "str" and isinstance(val, str):
+        out = val
+    elif kind == "int" and isinstance(val, int) and not isinstance(val, bool):
+        out = str(val)
+    elif kind == "bool" and isinstance(val, bool):
+        out = "true" if val else "false"
+    else:
+        continue
+    if "\n" not in out and "\r" not in out and "\0" not in out:
+        sys.stdout.write(f"{env_key}={out}\n")
 PY
 }
 
@@ -482,24 +472,42 @@ if proc.returncode == 0:
 err_lower = (proc.stderr or "").lower()
 security_or_timeout = (
     "timeout",
+    "timed out",
+    "resource temporarily unavailable",
+    "would block",
+    "wouldblock",
+    "eagain",
+    "ewouldblock",
+    "unexpected eof",
+    "unexpected end of file",
+    "broken pipe",
+    "connection reset",
+    "read frame",
+    "write frame",
     "peerauth",
     "peer_auth",
+    "pty_ancestry_denied",
+    "approval_required",
+    "secret_rejected",
+    "forbidden",
     "symlink",
     "insecure",
     "permission denied",
     "unauthorized",
     "policy",
     "uid mismatch",
+    "artifact unavailable",
 )
 offline_markers = (
     "service_unavailable",
-    "unavailable",
+    "unavailable:",
     "connection refused",
     "no such file or directory",
-    "owod is running",
     "start the target service",
+    "no registered service",
     "not registered",
-    "offline",
+    "was not found",
+    "is offline",
 )
 if (
     proc.returncode != 124

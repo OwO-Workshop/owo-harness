@@ -163,6 +163,14 @@ check_eq "owo_ctl_socket_path honors OWO_RUNTIME_DIR/owod.sock" "$scratch_folder
 out="$(run_helper 'owo_ctl_socket_path' "HOME=$fake_home" "OWO_CTL_SOCK=$safe_sock" "OWO_RUNTIME_DIR=$scratch_folder/rt")"
 check_eq "owo_ctl_socket_path prioritizes OWO_CTL_SOCK" "$safe_sock" "$out"
 
+if [ "$(uname -s)" = "Darwin" ] && [ -n "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)" ]; then
+    long_owo="$scratch_folder/$(python3 -c 'print("a" * 95)')"
+    expected_darwin_tmp="$(getconf DARWIN_USER_TEMP_DIR)"
+    expected_darwin_tmp="${expected_darwin_tmp%/}/owo/owod.sock"
+    out="$(run_helper 'owo_ctl_socket_path' "HOME=$fake_home" "OWO_HOME=$long_owo")"
+    check_eq "owo_ctl_socket_path falls back to DARWIN_USER_TEMP_DIR when >103 bytes" "$expected_darwin_tmp" "$out"
+fi
+
 out="$(run_helper 'owo_bin' "OWO_BIN=$stub_owo")"
 check_eq "owo_bin honors explicit OWO_BIN" "$stub_owo" "$out"
 
@@ -222,16 +230,24 @@ rm -f "$call_log"
 run_helper 'owo_ctl_daemon status' "OWO_BIN=$stub_owo" >/dev/null
 assert_last_argv "owo_ctl_daemon invokes owo daemon status" daemon status
 
+long_state_key="$(python3 -c 'print("k" * 65)')"
 for bad_ctl_case in \
     'owo_ctl_discover BAD_SVC' \
+    'owo_ctl_discover UPPER' \
     'owo_ctl_discover a b' \
     'owo_ctl_state' \
     'owo_ctl_state BAD_SVC' \
     'owo_ctl_state mux ../bad' \
+    'owo_ctl_state mux --json' \
+    'owo_ctl_state mux UPPER' \
+    "owo_ctl_state mux $long_state_key" \
     'owo_ctl_config_get ../bad' \
+    'owo_ctl_config_get --help' \
+    'owo_ctl_config_get BAD.KEY' \
     'owo_ctl_config_set' \
     'owo_ctl_config_set noequals' \
     'owo_ctl_config_set ../bad=1' \
+    'owo_ctl_config_set --dry-run=true' \
     'owo_ctl_doctor --bogus' \
     'owo_ctl_daemon' \
     'owo_ctl_daemon explode'; do

@@ -2,14 +2,24 @@
 # Shared fail-closed OwO v2 Control (`owod.sock`) socket trust checks and CLI helpers (RULE-027).
 # Compatible with macOS Bash 3.2, Linux Bash, and Zsh (never uses zsh's $path variable).
 
-# Strips trailing slashes from a path while preserving root "/".
-_owo_mux_strip_slashes() {
-    local candidate="$1"
-    while [ "${#candidate}" -gt 1 ] && [ "${candidate%"/"}" != "$candidate" ]; do
-        candidate="${candidate%/}"
+if ! type owo_bin >/dev/null 2>&1; then
+    if [ -n "${BASH_VERSION:-}" ]; then
+        _owo_mux_src="${BASH_SOURCE[0]}"
+    elif [ -n "${ZSH_VERSION:-}" ]; then
+        eval '_owo_mux_src="${(%):-%x}"'
+    else
+        _owo_mux_src="$0"
+    fi
+    while [ -L "$_owo_mux_src" ]; do
+        _owo_mux_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_mux_src")" && pwd)"
+        _owo_mux_src="$(readlink -- "$_owo_mux_src")"
+        case "$_owo_mux_src" in /*) ;; *) _owo_mux_src="$_owo_mux_dir/$_owo_mux_src" ;; esac
     done
-    printf '%s' "$candidate"
-}
+    _owo_mux_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_mux_src")" && pwd)"
+    export _OWO_HOME_LIB_ONLY=1
+    . "$_owo_mux_dir/owo-home.sh"
+    unset _OWO_HOME_LIB_ONLY _owo_mux_src _owo_mux_dir
+fi
 
 # Prints a path's octal mode bits, without following a final symlink; prints nothing when stat fails.
 # BSD stat needs %Mp for the setuid/setgid/sticky digit; %Lp alone drops it and breaks the sticky-ancestor check.
@@ -22,98 +32,46 @@ _owo_mux_file_uid() {
     stat -c '%u' -- "$1" 2>/dev/null || stat -f '%u' -- "$1" 2>/dev/null || true
 }
 
-# Resolves the v2 `owo` CLI binary: OWO_BIN -> $OWO_HOME/global/releases/current/{bin/,}owo -> ~/.local/bin/owo -> PATH.
-# Returns 1 when none is found, or when OWO_BIN is set but is not an executable file.
-owo_bin() {
-    if [ "${OWO_BIN+set}" = "set" ]; then
-        if [ -n "$OWO_BIN" ] && [ -f "$OWO_BIN" ] && [ -x "$OWO_BIN" ]; then
-            printf '%s' "$OWO_BIN"
-            return 0
-        fi
-        return 1
-    fi
-    local owo_root="" candidate=""
-    if [ -n "${OWO_HOME:-}" ]; then
-        owo_root="$(_owo_mux_strip_slashes "$OWO_HOME")"
-    elif [ -n "${HOME:-}" ]; then
-        local home_dir
-        home_dir="$(_owo_mux_strip_slashes "$HOME")"
-        [ "$home_dir" = "/" ] && home_dir=""
-        owo_root="$home_dir/.owo"
-    fi
-    if [ -n "$owo_root" ]; then
-        [ "$owo_root" = "/" ] && owo_root=""
-        for candidate in \
-            "$owo_root/global/releases/current/bin/owo" \
-            "$owo_root/global/releases/current/owo"; do
-            if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-                printf '%s' "$candidate"
-                return 0
-            fi
-        done
-    fi
-    if [ -n "${HOME:-}" ]; then
-        local home_prefix
-        home_prefix="$(_owo_mux_strip_slashes "$HOME")"
-        [ "$home_prefix" = "/" ] && home_prefix=""
-        candidate="$home_prefix/.local/bin/owo"
-        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-            printf '%s' "$candidate"
-            return 0
-        fi
-    fi
-    local rest="${PATH:-}" dir=""
-    while [ -n "$rest" ]; do
-        case "$rest" in
-            *:*)
-                dir="${rest%%:*}"
-                rest="${rest#*:}"
-                ;;
-            *)
-                dir="$rest"
-                rest=""
-                ;;
-        esac
-        [ -n "$dir" ] || dir="."
-        dir="$(_owo_mux_strip_slashes "$dir")"
-        [ "$dir" = "/" ] && dir=""
-        candidate="$dir/owo"
-        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
-            printf '%s' "$candidate"
-            return 0
-        fi
-    done
-    return 1
-}
-
 # Prints the canonical v2 `owod.sock` path: $OWO_CTL_SOCK -> $OWO_RUNTIME_DIR/owod.sock ->
-# $OWO_HOME/global/run/owod.sock (default ~/.owo/global/run/owod.sock).
+# $OWO_HOME/global/run/owod.sock (default ~/.owo/global/run/owod.sock), with macOS DARWIN_USER_TEMP_DIR
+# fallback when the candidate exceeds the 103-byte sun_path limit.
 # Returns 1 when none of OWO_CTL_SOCK, OWO_RUNTIME_DIR, OWO_HOME, or HOME is set.
 owo_ctl_socket_path() {
     if [ -n "${OWO_CTL_SOCK:-}" ]; then
         printf '%s' "$OWO_CTL_SOCK"
         return 0
     fi
+    local candidate=""
     if [ -n "${OWO_RUNTIME_DIR:-}" ]; then
         local rt_dir
-        rt_dir="$(_owo_mux_strip_slashes "$OWO_RUNTIME_DIR")"
+        rt_dir="$(_owo_strip_trailing_slashes "$OWO_RUNTIME_DIR")"
         [ "$rt_dir" = "/" ] && rt_dir=""
-        printf '%s' "$rt_dir/owod.sock"
-        return 0
-    fi
-    local owo_root=""
-    if [ -n "${OWO_HOME:-}" ]; then
-        owo_root="$(_owo_mux_strip_slashes "$OWO_HOME")"
-    elif [ -n "${HOME:-}" ]; then
-        local home_dir
-        home_dir="$(_owo_mux_strip_slashes "$HOME")"
-        [ "$home_dir" = "/" ] && home_dir=""
-        owo_root="$home_dir/.owo"
+        candidate="$rt_dir/owod.sock"
     else
-        return 1
+        local owo_root=""
+        if [ -n "${OWO_HOME:-}" ]; then
+            owo_root="$(_owo_strip_trailing_slashes "$OWO_HOME")"
+        elif [ -n "${HOME:-}" ]; then
+            local home_dir
+            home_dir="$(_owo_strip_trailing_slashes "$HOME")"
+            [ "$home_dir" = "/" ] && home_dir=""
+            owo_root="$home_dir/.owo"
+        else
+            return 1
+        fi
+        [ "$owo_root" = "/" ] && owo_root=""
+        candidate="$owo_root/global/run/owod.sock"
     fi
-    [ "$owo_root" = "/" ] && owo_root=""
-    printf '%s' "$owo_root/global/run/owod.sock"
+    if [ "${#candidate}" -gt 103 ]; then
+        local darwin_tmp=""
+        darwin_tmp="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
+        if [ -n "$darwin_tmp" ]; then
+            darwin_tmp="$(_owo_strip_trailing_slashes "$darwin_tmp")"
+            [ "$darwin_tmp" = "/" ] && darwin_tmp=""
+            candidate="$darwin_tmp/owo/owod.sock"
+        fi
+    fi
+    printf '%s' "$candidate"
 }
 
 # Compatibility alias for owo_ctl_socket_path.
@@ -146,18 +104,26 @@ _owo_ctl_is_valid_service_id() {
     local svc="${1:-}"
     [ -n "$svc" ] && [ "${#svc}" -le 32 ] || return 1
     case "$svc" in
-        -*) return 1 ;;
-        *[!a-z0-9-]*) return 1 ;;
+        [0123456789abcdefghijklmnopqrstuvwxyz]*) ;;
+        *) return 1 ;;
+    esac
+    case "$svc" in
+        *[!0123456789abcdefghijklmnopqrstuvwxyz-]*) return 1 ;;
     esac
     return 0
 }
 
-# True when the argument is a valid dotted config or state key ([A-Za-z0-9._-], no leading/trailing dot).
+# True when the argument is a valid dotted config or state key matching ^[a-z0-9][a-z0-9._-]{0,max-1}$.
 _owo_ctl_is_valid_key() {
     local key="${1:-}"
-    [ -n "$key" ] && [ "${#key}" -le 128 ] || return 1
+    local max_len="${2:-128}"
+    [ -n "$key" ] && [ "${#key}" -le "$max_len" ] || return 1
     case "$key" in
-        .* | *. | *..* | *[!A-Za-z0-9._-]*) return 1 ;;
+        [0123456789abcdefghijklmnopqrstuvwxyz]*) ;;
+        *) return 1 ;;
+    esac
+    case "$key" in
+        *. | *..* | *[!0123456789abcdefghijklmnopqrstuvwxyz._-]*) return 1 ;;
     esac
     return 0
 }
@@ -284,7 +250,7 @@ owo_ctl_state() {
         return 1
     fi
     if [ "$#" -eq 2 ]; then
-        if ! _owo_ctl_is_valid_key "$2"; then
+        if ! _owo_ctl_is_valid_key "$2" 64; then
             printf '%s\n' "owo_ctl_state: invalid state key '$2'" >&2
             return 1
         fi
@@ -301,7 +267,7 @@ owo_ctl_config_get() {
         return 1
     fi
     if [ "$#" -eq 1 ]; then
-        if ! _owo_ctl_is_valid_key "$1"; then
+        if ! _owo_ctl_is_valid_key "$1" 128; then
             printf '%s\n' "owo_ctl_config_get: invalid config key '$1'" >&2
             return 1
         fi
@@ -322,7 +288,7 @@ owo_ctl_config_set() {
         case "$pair" in
             *=*)
                 key="${pair%%=*}"
-                if ! _owo_ctl_is_valid_key "$key"; then
+                if ! _owo_ctl_is_valid_key "$key" 128; then
                     printf '%s\n' "owo_ctl_config_set: invalid config key '$key'" >&2
                     return 1
                 fi
@@ -336,14 +302,14 @@ owo_ctl_config_set() {
     _owo_ctl_exec owo_ctl_config_set config set "$@"
 }
 
-# Runs offline-safe `owo doctor [--fix] [--strict]` health checks.
+# Runs offline-safe `owo doctor [--fix] [--strict] [--json]` health checks.
 owo_ctl_doctor() {
     local arg
     for arg in "$@"; do
         case "$arg" in
-            --fix | --strict) ;;
+            --fix | --strict | --json) ;;
             *)
-                printf '%s\n' "owo_ctl_doctor: unknown option '$arg' (expected --fix or --strict)" >&2
+                printf '%s\n' "owo_ctl_doctor: unknown option '$arg' (expected --fix, --strict, or --json)" >&2
                 return 1
                 ;;
         esac
@@ -378,13 +344,18 @@ owo_ctl_daemon() {
 }
 
 # Creates a new PTY session via v2 `owo ptyd session_create --json ...` over a verified local `owod.sock`.
-# Usage: owo_ptyd_session_create --cwd <dir> --program <prog> [--title <title>] [--arg <arg>]...
-# Returns 0 silently when over SSH, `owo` is absent, or `owod.sock` does not exist; fails closed on bad args or unsafe socket.
+# Usage: owo_ptyd_session_create [--strict] --cwd <dir> --program <prog> [--title <title>] [--arg <arg>]...
+# Returns 0 silently when over SSH, `owo` is absent, or `owod.sock` does not exist (1 with --strict); fails closed on bad args or unsafe socket.
 owo_ptyd_session_create() {
-    local work_dir="" program="" title="Macro Session"
-    local args_json="[]"
+    local work_dir="" program="" title="Macro Session" strict=0
+    local -a extra_args
+    extra_args=()
     while [ "$#" -gt 0 ]; do
         case "$1" in
+            --strict)
+                strict=1
+                shift
+                ;;
             --cwd)
                 [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s\n' "owo_ptyd_session_create: --cwd requires a non-empty value" >&2; return 1; }
                 work_dir="$2"
@@ -402,7 +373,7 @@ owo_ptyd_session_create() {
                 ;;
             --arg)
                 [ "$#" -ge 2 ] || { printf '%s\n' "owo_ptyd_session_create: --arg requires a value" >&2; return 1; }
-                args_json="$(python3 -c 'import json,sys; arr=json.loads(sys.argv[1]); arr.append(sys.argv[2]); print(json.dumps(arr))' "$args_json" "$2")" || return 1
+                extra_args+=("$2")
                 shift 2
                 ;;
             *)
@@ -416,23 +387,27 @@ owo_ptyd_session_create() {
         return 1
     fi
     if [ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]; then
-        return 0
+        return "$strict"
     fi
     local cli_bin socket_path
-    cli_bin="$(owo_bin)" || return 0
-    socket_path="$(owo_ctl_socket_path)" || return 0
+    cli_bin="$(owo_bin)" || return "$strict"
+    socket_path="$(owo_ctl_socket_path)" || return "$strict"
     if ! _owo_mux_path_syntax_is_safe "$socket_path"; then
         printf '%s\n' "owo_ptyd_session_create: unsafe control socket path" >&2
         return 1
     fi
     if [ ! -e "$socket_path" ] && [ ! -L "$socket_path" ]; then
-        return 0
+        return "$strict"
     fi
     if ! owo_ctl_socket_is_safe "$socket_path"; then
         printf '%s\n' "owo_ptyd_session_create: refusing unsafe control socket: $socket_path" >&2
         return 1
     fi
     local payload
-    payload="$(python3 -c 'import json,sys; print(json.dumps({"title":sys.argv[1],"cwd":sys.argv[2],"program":sys.argv[3],"args":json.loads(sys.argv[4])}))' "$title" "$work_dir" "$program" "$args_json")" || return 1
+    if [ "${#extra_args[@]}" -gt 0 ]; then
+        payload="$(python3 -c 'import json,sys; print(json.dumps({"title":sys.argv[1],"cwd":sys.argv[2],"program":sys.argv[3],"args":sys.argv[4:]}))' "$title" "$work_dir" "$program" "${extra_args[@]}")" || return 1
+    else
+        payload="$(python3 -c 'import json,sys; print(json.dumps({"title":sys.argv[1],"cwd":sys.argv[2],"program":sys.argv[3],"args":[]}))' "$title" "$work_dir" "$program")" || return 1
+    fi
     OWO_CTL_SOCK="$socket_path" "$cli_bin" ptyd session_create --json "$payload"
 }

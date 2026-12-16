@@ -1131,7 +1131,7 @@ for retired in (
 PY
 
 # 9. cleanup-comments ratchet: only a new keep raises the ceiling, by one, in the commit that adds it.
-comment_ceiling=4
+comment_ceiling=0
 check "non-docstring comments in the cleanup-comments scope stay at or under $comment_ceiling" python3 - "$repo_root" "$comment_ceiling" <<'PY'
 import re, sys
 

@@ -18,6 +18,12 @@ def resolve_ref(root_schema: dict, ref: str) -> dict:
     return node
 
 
+def regex_matches(pattern: str, text: str) -> bool:
+    if pattern.endswith("$") and not pattern.endswith(r"\$"):
+        pattern = pattern[:-1] + r"\Z"
+    return re.search(pattern, text) is not None
+
+
 # shortcut: validates the Draft 2020-12 subset used by owo-component.schema.json; upgrade to jsonschema if schema adds external refs or conditional keywords.
 def validate_node(value, schema: dict, root_schema: dict, path: str, errors: list[str]) -> None:
     if "$ref" in schema:
@@ -29,38 +35,26 @@ def validate_node(value, schema: dict, root_schema: dict, path: str, errors: lis
             errors.append(f"{path}: expected const {expected!r}, got {value!r}")
             return
 
-    if "not" in schema and isinstance(schema["not"], dict):
+    def matches(subschema: dict) -> bool:
         sub_errors: list[str] = []
-        validate_node(value, schema["not"], root_schema, path, sub_errors)
-        if not sub_errors:
-            errors.append(f"{path}: value matched forbidden 'not' schema")
+        validate_node(value, subschema, root_schema, path, sub_errors)
+        return not sub_errors
 
-    if "anyOf" in schema:
-        branch_ok = False
-        for branch in schema["anyOf"]:
-            sub_errors = []
-            validate_node(value, branch, root_schema, path, sub_errors)
-            if not sub_errors:
-                branch_ok = True
-                break
-        if not branch_ok:
-            errors.append(f"{path}: value failed all 'anyOf' branches")
+    if "not" in schema and isinstance(schema["not"], dict) and matches(schema["not"]):
+        errors.append(f"{path}: value matched forbidden 'not' schema")
+
+    if "anyOf" in schema and not any(matches(branch) for branch in schema["anyOf"]):
+        errors.append(f"{path}: value failed all 'anyOf' branches")
 
     if "oneOf" in schema:
-        matches = 0
-        for branch in schema["oneOf"]:
-            sub_errors = []
-            validate_node(value, branch, root_schema, path, sub_errors)
-            if not sub_errors:
-                matches += 1
-        if matches != 1:
-            errors.append(f"{path}: value matched {matches} 'oneOf' branches (expected 1)")
+        hit_count = sum(1 for branch in schema["oneOf"] if matches(branch))
+        if hit_count != 1:
+            errors.append(f"{path}: value matched {hit_count} 'oneOf' branches (expected 1)")
 
     expected_type = schema.get("type")
-    if expected_type == "object" or (expected_type is None and ("required" in schema or "properties" in schema)):
+    if expected_type == "object" or (expected_type is None and isinstance(value, dict)):
         if not isinstance(value, dict):
-            if expected_type == "object":
-                errors.append(f"{path}: expected object, got {type(value).__name__}")
+            errors.append(f"{path}: expected object, got {type(value).__name__}")
             return
         for req in schema.get("required", []):
             if req not in value:
@@ -71,7 +65,7 @@ def validate_node(value, schema: dict, root_schema: dict, path: str, errors: lis
             pat = schema["propertyNames"].get("pattern")
             if pat:
                 for key in value:
-                    if not re.search(pat, key):
+                    if not regex_matches(pat, key):
                         errors.append(f"{path}: property name {key!r} does not match {pat!r}")
         props = schema.get("properties", {})
         addl = schema.get("additionalProperties", True)
@@ -84,7 +78,7 @@ def validate_node(value, schema: dict, root_schema: dict, path: str, errors: lis
                 validate_node(subval, props[key], root_schema, f"{path}.{key}", errors)
             elif isinstance(addl, dict):
                 validate_node(subval, addl, root_schema, f"{path}.{key}", errors)
-    elif expected_type == "array":
+    elif expected_type == "array" or (expected_type is None and isinstance(value, list)):
         if not isinstance(value, list):
             errors.append(f"{path}: expected array, got {type(value).__name__}")
             return
@@ -95,16 +89,15 @@ def validate_node(value, schema: dict, root_schema: dict, path: str, errors: lis
         if "items" in schema and isinstance(schema["items"], dict):
             for idx, item in enumerate(value):
                 validate_node(item, schema["items"], root_schema, f"{path}[{idx}]", errors)
-    elif expected_type == "string" or (expected_type is None and ("pattern" in schema or "enum" in schema)):
+    elif expected_type == "string" or (expected_type is None and isinstance(value, str)):
         if not isinstance(value, str):
-            if expected_type == "string":
-                errors.append(f"{path}: expected string, got {type(value).__name__}")
+            errors.append(f"{path}: expected string, got {type(value).__name__}")
             return
         if "minLength" in schema and len(value) < schema["minLength"]:
             errors.append(f"{path}: length {len(value)} < minLength {schema['minLength']}")
         if "maxLength" in schema and len(value) > schema["maxLength"]:
             errors.append(f"{path}: length {len(value)} > maxLength {schema['maxLength']}")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
+        if "pattern" in schema and not regex_matches(schema["pattern"], value):
             errors.append(f"{path}: {value!r} does not match pattern {schema['pattern']!r}")
         if "enum" in schema and value not in schema["enum"]:
             errors.append(f"{path}: {value!r} not in enum {schema['enum']!r}")
@@ -148,9 +141,8 @@ def validate_manifest_file(manifest_path: str, schema_path: str) -> list[str]:
     if config_file is not None and config_file != f"{service_id}.toml":
         errors.append(f"$.config_file: {config_file!r} must equal '{service_id}.toml'")
 
-    direct_socket = manifest.get("direct_socket")
-    if isinstance(direct_socket, str) and len(direct_socket.encode("utf-8")) > 103:
-        errors.append("$.direct_socket: UTF-8 byte length exceeds 103-byte SUN_LEN limit")
+    if "direct_socket" in manifest:
+        errors.append("$.direct_socket: forbidden in OwO v2 component manifests (use owod.sock only)")
 
     return errors
 

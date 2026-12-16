@@ -143,7 +143,7 @@ owo_bin() {
                 rest=""
                 ;;
         esac
-        [ -n "$dir" ] || dir="."
+        [ -n "$dir" ] || continue
         dir="$(_owo_strip_trailing_slashes "$dir")"
         [ "$dir" = "/" ] && dir=""
         candidate="$dir/owo"
@@ -155,5 +155,7 @@ owo_bin() {
     return 1
 }
 
-OWO_HOME="$(resolve_owo_home)" || return 1 2>/dev/null || exit 1
-export OWO_HOME
+if [ "${_OWO_HOME_LIB_ONLY:-0}" != "1" ]; then
+    OWO_HOME="$(resolve_owo_home)" || return 1 2>/dev/null || exit 1
+    export OWO_HOME
+fi

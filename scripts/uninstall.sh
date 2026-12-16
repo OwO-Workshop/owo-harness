@@ -8,7 +8,7 @@ PURGE_DATA=0
 ASSUME_YES=0
 
 TCC_BUNDLE_ID="dev.constdecimalserrno.owo-harness"
-LAUNCH_AGENT_LABELS="dev.constdecimalserrno.owo-harness dev.constdecimalserrno.owo-control-panel dev.constdecimalserrno.owo-monitor"
+LAUNCH_AGENT_LABELS="dev.owo.harness dev.constdecimalserrno.owo-harness dev.constdecimalserrno.owo-control-panel dev.constdecimalserrno.owo-monitor"
 COMPANION_BINS="owo-monitor owo-statusline control-panel owo-harness-mcp owo-harness-init owo-sync"
 DARWIN_TMP_PREFIXES="owo-harness owo-monitor owo-statusline owo-control-panel"
 

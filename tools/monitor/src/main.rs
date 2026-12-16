@@ -349,7 +349,10 @@ where
 
 /// Queries `owo mux status` over `owod.sock` and returns `true` only when Mux caffeine is active.
 pub(crate) fn probe_mux_keep_alive_active() -> bool {
-    let Ok(output) = Command::new(resolve_owo_cli_bin())
+    let Some(owo_bin) = resolve_owo_cli_bin() else {
+        return false;
+    };
+    let Ok(output) = Command::new(owo_bin)
         .args(["mux", "status"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())

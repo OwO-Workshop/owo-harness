@@ -1,6 +1,6 @@
 # OwO Monitor
 
-A full-screen terminal dashboard (`libexec/owo-monitor`, invoked via `owo monitor`) for Apple Silicon macOS dev machines and live coding-agent sessions, part of **The OwO Line**: CPU (with native `IOReport` P/E-cluster + GPU/ANE residency and watts), memory (with Mach `host_statistics64` compressed memory), memory by process, disks, disk by project, native per-process network (`NetworkStatistics.framework`), active agent sessions (pure-Rust JSONL reader), and cached plan usage.
+A full-screen terminal dashboard (`libexec/owo-monitor`, plus `owo harness monitor_snapshot` over `owod.sock`) for Apple Silicon macOS dev machines and live coding-agent sessions, part of **The OwO Line**: CPU (with native `IOReport` P/E-cluster + GPU/ANE residency and watts), memory (with Mach `host_statistics64` compressed memory), memory by process, disks, disk by project, native per-process network (`NetworkStatistics.framework`), active agent sessions (pure-Rust JSONL reader), and cached plan usage.
 
 It holds the Mac awake while it runs via an unprivileged IOKit `IOPMAssertionCreateWithDescription(PreventUserIdleSystemSleep)` assertion, skipping the assertion when running locally inside OwO Mux (`TERM_PROGRAM="OwO-Mux"`) with `owo mux status` reporting active caffeine (configurable via `monitor.skip_keep_awake_in_mux` in `~/.config/owo/harness.toml`, default `true`). Background telemetry and disk-scan threads run on `QOS_CLASS_UTILITY` so macOS schedules them on Apple Silicon Efficiency cores. Built natively in Rust (`aarch64-apple-darwin` on Apple M-series Macs) with exact pinned dependencies and a committed `Cargo.lock`; also compiles and passes `cargo test` on Linux (where macOS-only kernel telemetry and IOKit keep-awake gracefully no-op).
 
@@ -50,7 +50,7 @@ Palette aligns with the OwO design tokens (`cyan` headers & clock, `magenta` act
 
 ## Build and install
 
-No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/owo/owo-monitor` installs `libexec/owo-monitor` off `$PATH` (`tools/homebrew/README.md`) for invocation via `owo monitor` (or the `monitor` / `caffeine` aliases from `tools/aliases/aliases.sh`); `brew uninstall owo-monitor` removes it.
+No Rust toolchain on Apple Silicon? `brew install OwO-Workshop/owo/owo-monitor` installs `libexec/owo-monitor` off `$PATH` (`tools/homebrew/README.md`) for invocation via the `monitor` alias from `tools/aliases/aliases.sh` (or `owo harness monitor_snapshot` over `owod.sock`); `brew uninstall owo-monitor` removes it.
 
 Building from source requires Rust (`cargo`, pinned in `rust-toolchain.toml`):
 
@@ -62,14 +62,14 @@ cargo build --manifest-path "$OWO_HOME/harness/tools/monitor/Cargo.toml" --relea
 
 ## Check
 
-Done when `owo monitor` launches cleanly and the interactive PTY smoke check prints `missing: [] exit: 0` (every panel title drawn within 4 seconds and `q` exits cleanly):
+Done when `libexec/owo-monitor` launches cleanly and the interactive PTY smoke check prints `missing: [] exit: 0` (every panel title drawn within 4 seconds and `q` exits cleanly):
 
 ```bash
 python3 - <<'EOF'
 import fcntl, os, pty, re, select, struct, termios, time
 pid, fd = pty.fork()
 if pid == 0:
-    os.execvp('owo', ['owo', 'monitor'])
+    os.execvp('owo-monitor', ['owo-monitor'])
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 160, 0, 0))
 out, start, sent = b'', time.time(), False
 while time.time() - start < 20:

@@ -230,6 +230,16 @@ rc=$?
 set -e
 check "owo_bin exits non-zero when no owo binary exists" [ "$rc" -ne 0 ]
 
+cwd_trap="$scratch_folder/cwd-trap"
+mkdir -p "$cwd_trap"
+printf '#!/bin/sh\nexit 0\n' > "$cwd_trap/owo"
+chmod +x "$cwd_trap/owo"
+set +e
+actual="$(cd "$cwd_trap" && env -i HOME="$bin_home" PATH=":/usr/bin:/bin" "$shell_bin" -c "set -eu; source \"$lib_path\"; owo_bin" 2>/dev/null)"
+rc=$?
+set -e
+check "owo_bin ignores ./owo in CWD on empty PATH segment" [ "$rc" -ne 0 ]
+
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
     exit 1

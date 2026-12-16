@@ -232,8 +232,12 @@ print(payload["path"])
 JSON
 case "${FAILURE:-}" in
     timeout) echo 'TIMEOUT' >&2; exit 124 ;;
+    read_timeout) printf 'Error: RPC call failed.\nCause: I/O error (read frame header): Operation timed out\nFix: Verify `owod` is running.\n' >&2; exit 1 ;;
+    eagain) printf 'Error: RPC call failed.\nCause: I/O error (read frame header): Resource temporarily unavailable (os error 35)\nFix: Verify `owod` is running.\n' >&2; exit 1 ;;
+    artifact_invalid) printf 'Error: RPC call failed.\nCause: INVALID_PARAMS: artifact unavailable: outside root\nFix: Check arguments.\n' >&2; exit 1 ;;
     unavailable) echo 'SERVICE_UNAVAILABLE' >&2; exit 1 ;;
     offline) printf 'Error: RPC call failed.\nCause: connect owod.sock: No such file or directory\nFix: Verify `owod` is running.\n' >&2; exit 1 ;;
+    not_registered) printf "Error: Service 'ptyd' was not found.\nCause: No registered service with ID 'ptyd' is advertised by \`owod\`.\nFix: Ensure the service is installed and connected to \`owod.sock\`.\n" >&2; exit 1 ;;
     peerauth) printf 'Error: RPC call failed.\nCause: PeerAuth: uid mismatch\nFix: Check socket ownership.\n' >&2; exit 1 ;;
     invalid) echo '{"opened":false}'; exit 0 ;;
 esac
@@ -263,8 +267,8 @@ run_mux_local bash "$script_path" open "Mux URL" "https://example.com/mux-url" >
 check "URLs and explicit openers skip Control" [ ! -s "$mux_ctl_log" ]
 check "URL uses OS browser" [ "$(cat "$browser_log")" = "https://example.com/mux-url" ]
 
-# Uncertain failures (timeout, invalid reply, peer-auth security error) stay fail-closed with zero browser launch.
-for failure in timeout invalid peerauth; do
+# Uncertain failures (timeout, post-send read timeout/EAGAIN, invalid reply, peer-auth security error) stay fail-closed with zero browser launch.
+for failure in timeout read_timeout eagain artifact_invalid invalid peerauth; do
     rm -f "$mux_ctl_log" "$browser_log"
     status=0
     output="$(run_mux_local FAILURE="$failure" bash "$script_path" open "$failure" "$scratch_folder/page.html" 2>&1)" || status=$?
@@ -278,13 +282,14 @@ for failure in timeout invalid peerauth; do
 done
 
 # Offline owod/ptyd falls back cleanly to OS browser open.
-for offline_case in unavailable offline; do
+for offline_case in unavailable offline not_registered; do
     rm -f "$mux_ctl_log" "$browser_log"
     status=0
     output="$(run_mux_local FAILURE="$offline_case" bash "$script_path" open "Fallback $offline_case" "$scratch_folder/page.html" 2>&1)" || status=$?
     check "$offline_case falls back cleanly with exit 0" [ "$status" -eq 0 ]
     check "$offline_case prints canonical block" contains "$output" "📄 Artifact - Fallback $offline_case"
-    check "$offline_case opens in OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/fallback-$offline_case.html" ]
+    expected_slug="fallback-${offline_case//_/-}.html"
+    check "$offline_case opens in OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/$expected_slug" ]
     run_mux_local FAILURE="$offline_case" bash "$script_path" open "Fallback $offline_case" "$scratch_folder/page.html" >/dev/null 2>&1
     check "$offline_case quiet repeat deduplicates after browser fallback" [ "$(wc -l < "$browser_log" | tr -d ' ')" -eq 1 ]
 done
@@ -400,7 +405,7 @@ check "harness.toml workspace.owo_home + artifact.history_dir store artifact in 
 check "harness.toml dedup_window_secs=0 launches on immediate repeat" [ "$(wc -l < "$opened_record" | tr -d ' ')" -eq 2 ]
 check "harness.toml strict_csp=false permits external script src" [ "$(head -n 1 "$opened_record")" = "$cfg_home/toml-owo/custom-artifacts/toml-ext.html" ]
 
-# harness.toml [artifact].opener = "browser" skips Control even when TERM_PROGRAM=OwOMux & OWO_MUX_SOCKET are set
+# harness.toml [artifact].opener = "browser" skips Control even when TERM_PROGRAM=OwO-Mux & OWO_MUX_SOCKET are set
 mkdir -p "$mux_home/.config/owo"
 chmod 0700 "$mux_home/.config/owo"
 cat > "$mux_home/.config/owo/harness.toml" <<'EOF'
@@ -410,11 +415,11 @@ opener = "browser"
 EOF
 chmod 0600 "$mux_home/.config/owo/harness.toml"
 rm -f "$mux_ctl_log" "$browser_log"
-env -i HOME="$mux_home" PATH="$mux_bin:$fake_bin:$clean_sys_path" DISPLAY=:0 TERM_PROGRAM=OwOMux OWO_MUX_SOCKET="$mux_custom_sock" FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "Force Browser" "$scratch_folder/page.html" > /dev/null 2>&1
-check "harness.toml opener=browser skips Control even inside OwOMux" [ ! -s "$mux_ctl_log" ]
+env -i HOME="$mux_home" PATH="$mux_bin:$fake_bin:$clean_sys_path" DISPLAY=:0 TERM_PROGRAM=OwO-Mux OWO_MUX_SOCKET="$mux_custom_sock" FAKE_OWO_MUX_LOG="$mux_ctl_log" FAKE_BROWSER_LOG="$browser_log" bash "$script_path" open "Force Browser" "$scratch_folder/page.html" > /dev/null 2>&1
+check "harness.toml opener=browser skips Control even inside OwO-Mux" [ ! -s "$mux_ctl_log" ]
 check "harness.toml opener=browser opens in OS browser" [ "$(cat "$browser_log" 2>/dev/null || true)" = "$mux_artifact_folder/force-browser.html" ]
 
-# harness.toml [artifact].opener = "owo-mux" routes to Control even outside TERM_PROGRAM=OwOMux
+# harness.toml [artifact].opener = "owo-mux" routes to Control even outside TERM_PROGRAM=OwO-Mux
 cat > "$mux_home/.config/owo/harness.toml" <<'EOF'
 schema_version = 1
 [artifact]
