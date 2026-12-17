@@ -128,8 +128,8 @@ pub use sim::{
 pub use transport::{
     CtlUnixListener, DEFAULT_LOCK_NAME, DEFAULT_SOCKET_NAME, connect_verified,
     connect_verified_with_policy, darwin_user_temp_dir, ensure_socket_dir, resolve_socket_path,
-    resolve_socket_path_with, set_nosigpipe, validate_socket_path, verify_socket_dir,
-    verify_socket_file,
+    resolve_socket_path_with, resolve_socket_path_with_home, set_nosigpipe, validate_socket_path,
+    verify_socket_dir, verify_socket_file,
 };
 pub use version::{
     DEFAULT_UPGRADE_CMD, LEGACY_V1_VERSION_STR, ProtocolCompat, ProtocolTransport, ProtocolVersion,

@@ -2391,7 +2391,7 @@ fn effective_keep_awake_label(enabled: bool, skip_in_mux: bool) -> &'static str 
     let is_ssh = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
         .iter()
         .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
-    let in_mux = std::env::var("TERM_PROGRAM").ok().as_deref() == Some("OwOMux");
+    let in_mux = std::env::var("TERM_PROGRAM").ok().as_deref() == Some("OwO-Mux");
     if skip_in_mux && !is_ssh && in_mux {
         return "Mux";
     }

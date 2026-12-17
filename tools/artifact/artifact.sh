@@ -173,10 +173,55 @@ if isinstance(art, dict):
 PY
 }
 
-# Loads declarative config with precedence: explicit runtime env > owo config export-env > harness.toml > defaults.
+# Parses allowlisted workspace/artifact keys from v2 `owo config get` JSON output.
+_artifact_parse_config_json() {
+    python3 - "$1" <<'PY'
+import json
+import sys
+
+try:
+    data = json.loads(sys.argv[1])
+except (ValueError, TypeError):
+    raise SystemExit(0)
+
+if not isinstance(data, dict):
+    raise SystemExit(0)
+
+cfg = data.get("config") if isinstance(data.get("config"), dict) else data
+
+def lookup(section, field):
+    dotted = f"{section}.{field}"
+    if dotted in cfg:
+        return cfg[dotted]
+    sub = cfg.get(section)
+    return sub.get(field) if isinstance(sub, dict) else None
+
+for section, field, env_key, kind in (
+    ("workspace", "owo_home", "OWO_HOME", "str"),
+    ("artifact", "opener", "OWO_ARTIFACT_OPENER", "str"),
+    ("artifact", "history_dir", "OWO_ARTIFACT_HISTORY_DIR", "str"),
+    ("artifact", "dedup_window_secs", "OWO_ARTIFACT_DEDUP_WINDOW_SECS", "int"),
+    ("artifact", "strict_csp", "OWO_ARTIFACT_STRICT_CSP", "bool"),
+):
+    val = lookup(section, field)
+    if kind == "str" and isinstance(val, str):
+        out = val
+    elif kind == "int" and isinstance(val, int) and not isinstance(val, bool):
+        out = str(val)
+    elif kind == "bool" and isinstance(val, bool):
+        out = "true" if val else "false"
+    else:
+        continue
+    if "\n" not in out and "\r" not in out and "\0" not in out:
+        sys.stdout.write(f"{env_key}={out}\n")
+PY
+}
+
+# Loads declarative config with precedence: explicit runtime env > owo config get > harness.toml > defaults.
 _artifact_load_config() {
     local toml_owo_home="" toml_opener="" toml_history_dir="" toml_dedup="" toml_strict_csp=""
     local exp_owo_home="" exp_opener="" exp_history_dir="" exp_dedup="" exp_strict_csp=""
+    local owo_cli="" cfg_json=""
     local k v
 
     if _artifact_harness_toml_is_safe; then
@@ -194,10 +239,10 @@ $(_artifact_parse_harness_toml "${HOME%/}/.config/owo/harness.toml" 2>/dev/null 
 EOF
     fi
 
-    if command -v owo > /dev/null 2>&1; then
-        local export_out=""
-        export_out="$(owo config export-env 2>/dev/null || true)"
-        if [ -n "$export_out" ]; then
+    owo_cli="$(owo_bin 2>/dev/null || true)"
+    if [ -n "$owo_cli" ]; then
+        cfg_json="$("$owo_cli" config get < /dev/null 2>/dev/null || true)"
+        if [ -n "$cfg_json" ]; then
             while IFS='=' read -r k v; do
                 v="${v%$'\r'}"
                 case "$k" in
@@ -208,12 +253,12 @@ EOF
                     OWO_ARTIFACT_STRICT_CSP) exp_strict_csp="$v" ;;
                 esac
             done <<EOF
-$export_out
+$(_artifact_parse_config_json "$cfg_json" 2>/dev/null || true)
 EOF
         fi
     fi
 
-    # Resolve OWO_HOME: explicit env > owo config export-env > harness.toml > owo-home.sh default.
+    # Resolve OWO_HOME: explicit env > owo config get > harness.toml > owo-home.sh default.
     if [ -z "$_owo_env_home" ]; then
         if _artifact_path_is_valid "$exp_owo_home"; then
             OWO_HOME="$(_artifact_expand_path "$exp_owo_home")"
@@ -388,20 +433,108 @@ write_opened_stamp() {
 }
 
 # Control owns local HTML in any terminal, including legacy opener=owo-mux.
-# Check the reply because a text preview alone does not confirm a viewer launch.
+# Returns 0 when confirmed, 2 when owod/ptyd is offline (safe to fall back to OS browser),
+# and 1 on uncertain timeout, invalid reply, or security/peer-auth error (fail closed).
 open_in_control() {
-    local payload reply
-    payload="$(python3 -c 'import json, os, sys; print(json.dumps({"path": os.path.abspath(sys.argv[1])}))' "$1")" || return 1
-    reply="$(owo ptyd artifact_open --json "$payload" < /dev/null)" || return 1
-    python3 -c '
-import json, sys
+    local owo_cli="$1"
+    local target_file="$2"
+    python3 - "$owo_cli" "$target_file" <<'PY'
+import json
+import os
+import subprocess
+import sys
+
+owo_cli, target = sys.argv[1], sys.argv[2]
+abs_path = os.path.abspath(target)
+payload = json.dumps({"path": abs_path})
+
 try:
-    reply = json.load(sys.stdin)
-except ValueError:
-    sys.exit("Invalid artifact response from OwO Control")
-if not isinstance(reply, dict) or reply.get("opened") is not True or reply.get("path") != json.loads(sys.argv[1])["path"]:
-    sys.exit("OwO Control did not confirm the requested file")
-' "$payload" <<< "$reply"
+    proc = subprocess.run(
+        [owo_cli, "ptyd", "artifact_open", "--json", payload],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+except OSError:
+    sys.exit(2)
+
+if proc.returncode == 0:
+    try:
+        reply = json.loads(proc.stdout)
+    except ValueError:
+        sys.stderr.write("Invalid artifact response from OwO Control\n")
+        sys.exit(1)
+    if isinstance(reply, dict) and reply.get("opened") is True and reply.get("path") == abs_path:
+        sys.exit(0)
+    sys.stderr.write("OwO Control did not confirm the requested file\n")
+    sys.exit(1)
+
+err_lower = (proc.stderr or "").lower()
+security_or_timeout = (
+    "timeout",
+    "timed out",
+    "resource temporarily unavailable",
+    "would block",
+    "wouldblock",
+    "eagain",
+    "ewouldblock",
+    "unexpected eof",
+    "unexpected end of file",
+    "broken pipe",
+    "connection reset",
+    "read frame",
+    "write frame",
+    "peerauth",
+    "peer_auth",
+    "pty_ancestry_denied",
+    "approval_required",
+    "secret_rejected",
+    "forbidden",
+    "symlink",
+    "insecure",
+    "permission denied",
+    "unauthorized",
+    "policy",
+    "uid mismatch",
+    "artifact unavailable",
+)
+offline_markers = (
+    "service_unavailable",
+    "unavailable:",
+    "connection refused",
+    "no such file or directory",
+    "start the target service",
+    "no registered service",
+    "not registered",
+    "was not found",
+    "is offline",
+)
+if (
+    proc.returncode != 124
+    and not any(tok in err_lower for tok in security_or_timeout)
+    and any(tok in err_lower for tok in offline_markers)
+):
+    sys.exit(2)
+
+if proc.stderr:
+    sys.stderr.write(proc.stderr)
+sys.exit(1)
+PY
+}
+
+open_in_browser() {
+    local title="$1"
+    local target="$2"
+    local block_line="$3"
+    local opener="${ARTIFACT_OPENER:-$(default_opener)}"
+    if ! command -v "$opener" > /dev/null 2>&1; then
+        print_block "$title" "$block_line"
+        fail "no $opener on this machine - install it, or open the line above by hand"
+    fi
+    if ! "$opener" "$target" < /dev/null > /dev/null 2>&1; then
+        print_block "$title" "$block_line"
+        fail "$opener could not open $target - open the line above by hand"
+    fi
 }
 
 # Opens the target where the human is, or prints the block that tells them how
@@ -451,24 +584,25 @@ open_target() {
         fi
     fi
 
-    if [ -z "${ARTIFACT_OPENER:-}" ] && [ "$ARTIFACT_CONFIG_OPENER" != browser ] &&
-        ! is_url "$target" && command -v owo > /dev/null 2>&1; then
-        if ! open_in_control "$target"; then
+    local owo_cli="" ctl_rc=0
+    if [ -z "${ARTIFACT_OPENER:-}" ] && [ "$ARTIFACT_CONFIG_OPENER" != browser ] && ! is_url "$target"; then
+        owo_cli="$(owo_bin 2>/dev/null || true)"
+    fi
+    if [ -n "$owo_cli" ]; then
+        set +e
+        open_in_control "$owo_cli" "$target"
+        ctl_rc=$?
+        set -e
+        if [ "$ctl_rc" -eq 2 ]; then
+            open_in_browser "$title" "$target" "$block_line"
+        elif [ "$ctl_rc" -ne 0 ]; then
             # Record uncertainty separately so the next hook cannot report success or retry.
             write_opened_stamp "$(date +%s)" "unconfirmed:$target"
             print_block "$title" "$block_line"
             fail "OwO Control could not confirm the open. If no viewer appeared, run the line above."
         fi
     else
-        local opener="${ARTIFACT_OPENER:-$(default_opener)}"
-        if ! command -v "$opener" > /dev/null 2>&1; then
-            print_block "$title" "$block_line"
-            fail "no $opener on this machine - install it, or open the line above by hand"
-        fi
-        if ! "$opener" "$target" < /dev/null > /dev/null 2>&1; then
-            print_block "$title" "$block_line"
-            fail "$opener could not open $target - open the line above by hand"
-        fi
+        open_in_browser "$title" "$target" "$block_line"
     fi
     write_opened_stamp "$now" "$target"
     print_block "$title" "$block_line"

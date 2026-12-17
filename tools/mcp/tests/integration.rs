@@ -847,14 +847,20 @@ fn readme_and_aliases_match_exact_ability_manifest_commands() -> Result<(), Box<
     }
 
     let aliases = fs::read_to_string(manifest_dir.join("../aliases/aliases.sh"))?;
+    assert!(
+        aliases.contains("owo_bin"),
+        "tools/aliases/aliases.sh must resolve owo via owo_bin()"
+    );
     for expected in [
-        "alias new-chat='owo harness new_chat'",
-        "alias new-ticket='owo harness new_ticket'",
-        "alias artifact='owo harness artifact'",
+        "mux caffeine",
+        "harness monitor_snapshot",
+        "harness new_chat",
+        "harness new_ticket",
+        "harness artifact",
     ] {
         assert!(
             aliases.contains(expected),
-            "tools/aliases/aliases.sh missing expected route: {expected}"
+            "tools/aliases/aliases.sh missing expected v2 route: {expected}"
         );
     }
     Ok(())

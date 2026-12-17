@@ -1050,7 +1050,7 @@ check "session-checks skips personal rules drift when ~/.claude does not exist" 
 
 check "skills/owo-ui/ is removed (replaced by skills/owo/SKILL.md)" test ! -e "$repo_root/skills/owo-ui"
 
-check "skills/owo/SKILL.md uses pure agentskills.io frontmatter and covers bootstrap, all OwO MCPs, build verification, Pillar 5, and owo ui" python3 - "$repo_root" <<'PY'
+check "skills/owo/SKILL.md uses pure agentskills.io frontmatter and covers v2 owod CLI/MCP routes without retired v1 commands" python3 - "$repo_root" <<'PY'
 import os
 import re
 import sys
@@ -1080,127 +1080,58 @@ assert len(fm_keys["description"]) > 20, fm_keys
 assert not re.search(r"/(?:owo-harness|claude|mattpocock-skills):", text), "must not contain Claude-only slash prefixes"
 
 for required in (
-    "owo_control_get_status",
-    "owo_control_list_services",
-    "owo_control_read_spec",
-    "owo_config_status",
-    "owo_control_verify_installed",
-    "owo_control_verify_build",
-    "owo_control_*",
-    "owo_config_*",
-    "owo_mux_*",
-    "owo_speak_*",
-    "owo_hardware_*",
-    "owo_macros_*",
-    "owo_maker_*",
-    "owo_print_*",
-    "owo_room_*",
-    "owo_harness_*",
-    "owo ui config",
-    "owo config",
+    "owod.sock",
+    "$OWO_HOME/global/run/owod.sock",
+    "owo_bin()",
+    "owo_discover",
+    "owo_state",
+    "owo --discover",
+    "owo --state",
+    "owo config get",
+    "owo config set",
+    "owo doctor",
+    "owo daemon",
     "owo mcp",
-    "owo ui <surface>[/<path>]",
-    "owo ui mux",
-    "--detach",
-    "--json",
-    "opened_in",
-    "webview session",
-    "owo-ui://",
-    "owo-artifact://",
-    "WKWebView",
-    "AF_UNIX",
-    "127.0.0.1",
-    "X-OwO-Token",
+    "owo capture",
+    "owo log",
+    "owo_ptyd_*",
+    "owo_mux_*",
+    "owo_auth_*",
+    "owo_buddy_*",
+    "owo_hw_*",
+    "owo_speak_*",
+    "owo_macros_*",
+    "owo_harness_*",
+    "OwO-Mux",
+    "Pillar 2",
     "Pillar 5",
-    "prompt-user",
-    "OwOUI.confirmApproval",
-    "mcp-policy.toml",
-    "allow_orchestrate",
-    "OwO Speak",
-    "system.factory_wipe",
-    "Docked External App Sessions",
-    "stage-rect",
-    "watch-stage",
-    "Borderless Full Screen",
-    "⇧⌘F",
-    "OWO_MUX_SESSION_ID",
-    "--adopt-session",
-    "release-app",
-    "ADR-0002",
-    "running",
-    "needs_attention",
-    "error",
-    "stopped",
-    "[mux.apps.*]",
-    "owo_control_list_mux_apps",
-    "owo_control_set_mux_app",
-    "owo_control_remove_mux_app",
-    "owo_mux_register_app",
-    "owo_mux_set_status",
-    "owo_mux_stage_rect",
-    "owo_mux_release_app",
-    "owo_ui_open",
-    "macros.toml",
-    "maker.toml",
-    "owo mcp --profile dev|maker|hardware",
-    "OwO Macros",
-    "OwO Maker",
-    "print.toml",
-    "OwO Print",
-    "room.toml",
-    "OwO Room",
-    "Terminal & Pad configurator",
+    "AF_UNIX",
+    "RULE-036",
+    "tools/lib/owo-home.sh",
+    "tools/lib/owo-mux.sh",
+    "owo_ctl_discover",
+    "owo_ctl_state",
+    "owo_ctl_config_get",
+    "owo_ctl_config_set",
+    "owo_ptyd_session_create",
+    "owo ptyd artifact_open",
 ):
-    assert required in body, f"skills/owo/SKILL.md missing required contract term: {required}"
+    assert required in body, f"skills/owo/SKILL.md missing required v2 contract term: {required}"
 
-pillar5 = re.search(r"^## .*Pillar 5[\s\S]*?(?=^## |\Z)", body, re.MULTILINE)
-assert pillar5, "missing Pillar 5 section"
-for print_safety in (
-    "OwO Print",
-    ".3mf",
-    "camera snapshots",
-    "FTPS uploads",
-    "plate-clear confirmation",
-    "Keychain access codes",
+for retired in (
+    "owo-mux ctl",
+    "control.sock",
+    "owo ui ",
+    "owo status --json",
+    "owo config export-env",
+    "OwOMux",
+    "owo_control_get_status",
 ):
-    assert print_safety in pillar5.group(0), f"Pillar 5 section missing OwO Print physical-safety term: {print_safety}"
-
-for room_safety in (
-    "OwO Room",
-    "owo_room_start",
-    "owo_room_admit_peer",
-    "owo_room_share_terminal",
-    "owo_room_grant_terminal_input",
-    "AllowSafety",
-    "BYO TURN",
-):
-    assert room_safety in pillar5.group(0), f"Pillar 5 section missing OwO Room gate term: {room_safety}"
-
-assert re.search(r"~/.config/owo/\{[^}]*\bmacros\b[^}]*\}\.toml", body), "config list must include macros"
-assert re.search(r"~/.config/owo/\{[^}]*\bmaker\b[^}]*\}\.toml", body), "config list must include maker"
-assert re.search(r"~/.config/owo/\{[^}]*\bprint\b[^}]*\}\.toml", body), "config list must include print"
-assert re.search(r"~/.config/owo/\{[^}]*\broom\b[^}]*\}\.toml", body), "config list must include room"
-assert re.search(r"owo mcp --service [^\s`]*\bmacros\b", body), "--service list must include macros"
-assert re.search(r"owo mcp --service [^\s`]*\bmaker\b", body), "--service list must include maker"
-assert re.search(r"owo mcp --service [^\s`]*\bprint\b", body), "--service list must include print"
-assert re.search(r"owo mcp --service [^\s`]*\broom\b", body), "--service list must include room"
-assert re.search(r"\|\s*OwO Print\s*\|\s*`owo_print_\*`\s*\|\s*`allow`", body), "service table must include OwO Print row with allow default tier"
-assert re.search(r"\|\s*OwO Room\s*\|\s*`owo_room_\*`\s*\|\s*`allow`", body), "service table must include OwO Room row with allow default tier"
-assert re.search(r"\|\s*OwO Harness & Monitor\s*\|\s*`owo_harness_\*`\s*\|\s*`allow`", body), "service table must include OwO Harness row with allow default tier"
-assert "Start-Free Default" in pillar5.group(0), "Pillar 5 section must document Start-Free Default (allow)"
-assert not re.search(r"hardware studio", text, re.IGNORECASE), "must not reference retired 'Hardware Studio' name"
-assert not re.search(r"terminal-space\s+`?WKWebView`?", text, re.IGNORECASE), "must not describe owo-ui:// as terminal-space WKWebView"
-assert not re.search(r"Center-Stage surfaces", text), "must not list owo-ui:// as a Center-Stage settings surface"
-launcher = re.search(r"^## .*owo ui[\s\S]*?(?=^## |\Z)", body, re.MULTILINE)
-assert launcher, "missing owo ui launcher section"
-assert "`macros`" in launcher.group(0), "launcher surface list must include macros"
-assert "`maker`" in launcher.group(0), "launcher surface list must include maker"
-assert "`print`" in launcher.group(0), "launcher surface list must include print"
-assert "`room`" in launcher.group(0), "launcher surface list must include room"
+    assert retired not in text, f"skills/owo/SKILL.md must not reference retired v1 route: {retired}"
 PY
 
 # 9. cleanup-comments ratchet: only a new keep raises the ceiling, by one, in the commit that adds it.
-comment_ceiling=4
+comment_ceiling=0
 check "non-docstring comments in the cleanup-comments scope stay at or under $comment_ceiling" python3 - "$repo_root" "$comment_ceiling" <<'PY'
 import re, sys
 

@@ -80,7 +80,9 @@ with tarfile.open(sys.argv[1]) as archive:
     assert not any("/web/" in path for path in archive.getnames())
     manifest = json.load(archive.extractfile("owo-harness-mcp-1.2.3/share/owo/components/harness.json"))
     assert "ui_surface" not in manifest
-    assert manifest["binary_path"] == "libexec/owo-harness-mcp"
+    assert manifest["schema_version"] == 2
+    assert manifest["executable_rel"] == "libexec/owo-harness-mcp"
+    assert manifest["launch"]["bin_rel"] == "libexec/owo-harness-mcp"
 ' "$out/owo-harness-mcp-1.2.3-aarch64-apple-darwin.tar.gz"
 check "owo-harness-mcp tarball holds the drop-in component manifest" \
     lists_tarball "$out/owo-harness-mcp-1.2.3-aarch64-apple-darwin.tar.gz" "owo-harness-mcp-1.2.3/share/owo/components/harness.json"

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Shared $OWO_HOME path-resolution helper (RULE-027).
 # Dual-compatible with macOS Bash 3.2 and Zsh (never uses zsh's $path variable).
-# Sourcing this file defines resolve_owo_home and owo_home_rel_to_home, and exports OWO_HOME.
+# Sourcing this file defines resolve_owo_home, owo_home_rel_to_home, and owo_bin, and exports OWO_HOME.
 
 _owo_strip_trailing_slashes() {
     local candidate="$1"
@@ -90,5 +90,72 @@ owo_home_rel_to_home() {
     printf '%s' "$relative_path"
 }
 
-OWO_HOME="$(resolve_owo_home)" || return 1 2>/dev/null || exit 1
-export OWO_HOME
+# Resolves the v2 `owo` CLI binary in non-login and interactive shells:
+# 1. Explicit $OWO_BIN override (fails closed if set but empty or non-executable)
+# 2. $OWO_HOME/global/releases/current/bin/owo
+# 3. $OWO_HOME/global/releases/current/owo
+# 4. $HOME/.local/bin/owo
+# 5. `owo` on PATH (ignoring shell functions and aliases)
+owo_bin() {
+    if [ "${OWO_BIN+set}" = "set" ]; then
+        if [ -n "$OWO_BIN" ] && [ -f "$OWO_BIN" ] && [ -x "$OWO_BIN" ]; then
+            printf '%s' "$OWO_BIN"
+            return 0
+        fi
+        return 1
+    fi
+    local owo_root="" candidate=""
+    if [ -n "${OWO_HOME:-}" ]; then
+        owo_root="$(_owo_strip_trailing_slashes "$OWO_HOME")"
+    else
+        owo_root="$(resolve_owo_home 2>/dev/null || true)"
+    fi
+    if [ -n "$owo_root" ]; then
+        [ "$owo_root" = "/" ] && owo_root=""
+        for candidate in \
+            "$owo_root/global/releases/current/bin/owo" \
+            "$owo_root/global/releases/current/owo"; do
+            if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+                printf '%s' "$candidate"
+                return 0
+            fi
+        done
+    fi
+    if [ -n "${HOME:-}" ]; then
+        local home_dir
+        home_dir="$(_owo_strip_trailing_slashes "$HOME")"
+        [ "$home_dir" = "/" ] && home_dir=""
+        candidate="$home_dir/.local/bin/owo"
+        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    fi
+    local rest="${PATH:-}" dir=""
+    while [ -n "$rest" ]; do
+        case "$rest" in
+            *:*)
+                dir="${rest%%:*}"
+                rest="${rest#*:}"
+                ;;
+            *)
+                dir="$rest"
+                rest=""
+                ;;
+        esac
+        [ -n "$dir" ] || continue
+        dir="$(_owo_strip_trailing_slashes "$dir")"
+        [ "$dir" = "/" ] && dir=""
+        candidate="$dir/owo"
+        if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if [ "${_OWO_HOME_LIB_ONLY:-0}" != "1" ]; then
+    OWO_HOME="$(resolve_owo_home)" || return 1 2>/dev/null || exit 1
+    export OWO_HOME
+fi

@@ -639,8 +639,8 @@ fn outbound_owod_sock_handshake_register_and_inbound_handlers_round_trip()
         // 2. Receive register with full AbilityManifest.
         let reg_env = session.recv_envelope().map_err(|e| e.to_string())?;
         let (reg_id, reg_params) = match reg_env {
-            Envelope::Req { id, method, params } if method == "register" => (id, params),
-            other => return Err(format!("expected register req, got {other:?}")),
+            Envelope::Req { id, method, params } if method == "service.register" => (id, params),
+            other => return Err(format!("expected service.register req, got {other:?}")),
         };
         let reg: RegisterParams =
             serde_json::from_value(Value::Object(reg_params)).map_err(|e| e.to_string())?;
@@ -1420,7 +1420,7 @@ fn hub_client_publishes_live_state_to_mock_owod_and_sanitizes_secrets() -> Resul
     let Envelope::Req { id: reg_id, method, .. } = reg_env else {
         return Err("expected register req".into());
     };
-    assert_eq!(method, "register");
+    assert_eq!(method, "service.register");
     let reg_ok = serde_json::to_value(RegisterResult {
         registered: true,
         service_id: "harness".to_string(),
@@ -1930,7 +1930,7 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
         let Envelope::Req { id, method, .. } = reg_env else {
             return Err("expected register req".to_string());
         };
-        if method != "register" {
+        if method != "service.register" {
             return Err(format!("expected register, got {method}"));
         }
         let reg_ok = serde_json::to_value(RegisterResult {
@@ -1996,13 +1996,51 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
     drop(client_bad);
     srv_bad.join().map_err(|_| "bad peer panicked")??;
 
-    // Verify share/owo/components/harness.json advertises SemVer 2.0.0 per component-manifest.schema.json.
+    // Verify share/owo/components/harness.json advertises schema_version 2 + SemVer 2.0.0.
     let manifest_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/owo/components/harness.json");
     let manifest: Value = serde_json::from_str(&fs::read_to_string(&manifest_path)?)?;
     assert!(manifest.get("direct_socket").is_none());
+    assert!(manifest.get("direct_socket_path").is_none());
+    assert!(manifest.get("unix_path").is_none());
+    assert_eq!(manifest["schema_version"], json!(2));
+    assert_eq!(manifest["executable_rel"], json!("libexec/owo-harness-mcp"));
+    assert_eq!(
+        manifest["launch"]["bin_rel"],
+        json!("libexec/owo-harness-mcp")
+    );
     assert_eq!(manifest["protocol_version"], json!("2.0.0"));
     assert_eq!(manifest["min_protocol_version"], json!("2.0.0"));
+
+    // Verify owo_ctl default socket resolution targets $OWO_HOME/global/run/owod.sock (v2).
+    let explicit_home = Path::new("/tmp/owo-v2-home");
+    let resolved_explicit = owo_ctl::resolve_socket_path_with_home(
+        None,
+        None,
+        Some(explicit_home),
+        Some(Path::new("/tmp/ignored-home")),
+        None,
+    )?;
+    assert_eq!(
+        resolved_explicit,
+        explicit_home.join("global").join("run").join("owod.sock")
+    );
+    let default_home = Path::new("/tmp/owo-user");
+    let resolved_default = owo_ctl::resolve_socket_path_with_home(
+        None,
+        None,
+        None,
+        Some(default_home),
+        None,
+    )?;
+    assert_eq!(
+        resolved_default,
+        default_home
+            .join(".owo")
+            .join("global")
+            .join("run")
+            .join("owod.sock")
+    );
 
     Ok(())
 }
@@ -2658,8 +2696,8 @@ fn serve_broker_round(
     assert!(hello.capabilities.iter().any(|c| c == "lifecycle"));
 
     let (reg_id, reg_params) = match session.recv_envelope()? {
-        Envelope::Req { id, method, params } if method == "register" => (id, params),
-        other => return Err(format!("expected register req, got {other:?}").into()),
+        Envelope::Req { id, method, params } if method == "service.register" => (id, params),
+        other => return Err(format!("expected service.register req, got {other:?}").into()),
     };
     let reg: RegisterParams = serde_json::from_value(Value::Object(reg_params))?;
     reg.validate()?;

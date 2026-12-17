@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate share/owo/components/harness.json against .owo-spec/schemas/v1/component-manifest.schema.json."""
+"""Validate share/owo/components/harness.json against .owo-spec/schemas/v2/owo-component.schema.json."""
 
 import json
 import os
@@ -18,7 +18,13 @@ def resolve_ref(root_schema: dict, ref: str) -> dict:
     return node
 
 
-# shortcut: validates only the Draft 2020-12 subset used by component-manifest.schema.json; upgrade to jsonschema if schema adds arrays or combinators.
+def regex_matches(pattern: str, text: str) -> bool:
+    if pattern.endswith("$") and not pattern.endswith(r"\$"):
+        pattern = pattern[:-1] + r"\Z"
+    return re.search(pattern, text) is not None
+
+
+# shortcut: validates the Draft 2020-12 subset used by owo-component.schema.json; upgrade to jsonschema if schema adds external refs or conditional keywords.
 def validate_node(value, schema: dict, root_schema: dict, path: str, errors: list[str]) -> None:
     if "$ref" in schema:
         schema = resolve_ref(root_schema, schema["$ref"])
@@ -29,23 +35,61 @@ def validate_node(value, schema: dict, root_schema: dict, path: str, errors: lis
             errors.append(f"{path}: expected const {expected!r}, got {value!r}")
             return
 
+    def matches(subschema: dict) -> bool:
+        sub_errors: list[str] = []
+        validate_node(value, subschema, root_schema, path, sub_errors)
+        return not sub_errors
+
+    if "not" in schema and isinstance(schema["not"], dict) and matches(schema["not"]):
+        errors.append(f"{path}: value matched forbidden 'not' schema")
+
+    if "anyOf" in schema and not any(matches(branch) for branch in schema["anyOf"]):
+        errors.append(f"{path}: value failed all 'anyOf' branches")
+
+    if "oneOf" in schema:
+        hit_count = sum(1 for branch in schema["oneOf"] if matches(branch))
+        if hit_count != 1:
+            errors.append(f"{path}: value matched {hit_count} 'oneOf' branches (expected 1)")
+
     expected_type = schema.get("type")
-    if expected_type == "object":
+    if expected_type == "object" or (expected_type is None and isinstance(value, dict)):
         if not isinstance(value, dict):
             errors.append(f"{path}: expected object, got {type(value).__name__}")
             return
         for req in schema.get("required", []):
             if req not in value:
                 errors.append(f"{path}: missing required property {req!r}")
+        if "maxProperties" in schema and len(value) > schema["maxProperties"]:
+            errors.append(f"{path}: property count {len(value)} > maxProperties {schema['maxProperties']}")
+        if "propertyNames" in schema and isinstance(schema["propertyNames"], dict):
+            pat = schema["propertyNames"].get("pattern")
+            if pat:
+                for key in value:
+                    if not regex_matches(pat, key):
+                        errors.append(f"{path}: property name {key!r} does not match {pat!r}")
         props = schema.get("properties", {})
-        if schema.get("additionalProperties") is False:
+        addl = schema.get("additionalProperties", True)
+        if addl is False:
             for key in value:
                 if key not in props:
                     errors.append(f"{path}: unexpected property {key!r}")
         for key, subval in value.items():
             if key in props:
                 validate_node(subval, props[key], root_schema, f"{path}.{key}", errors)
-    elif expected_type == "string":
+            elif isinstance(addl, dict):
+                validate_node(subval, addl, root_schema, f"{path}.{key}", errors)
+    elif expected_type == "array" or (expected_type is None and isinstance(value, list)):
+        if not isinstance(value, list):
+            errors.append(f"{path}: expected array, got {type(value).__name__}")
+            return
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            errors.append(f"{path}: len {len(value)} < minItems {schema['minItems']}")
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            errors.append(f"{path}: len {len(value)} > maxItems {schema['maxItems']}")
+        if "items" in schema and isinstance(schema["items"], dict):
+            for idx, item in enumerate(value):
+                validate_node(item, schema["items"], root_schema, f"{path}[{idx}]", errors)
+    elif expected_type == "string" or (expected_type is None and isinstance(value, str)):
         if not isinstance(value, str):
             errors.append(f"{path}: expected string, got {type(value).__name__}")
             return
@@ -53,19 +97,21 @@ def validate_node(value, schema: dict, root_schema: dict, path: str, errors: lis
             errors.append(f"{path}: length {len(value)} < minLength {schema['minLength']}")
         if "maxLength" in schema and len(value) > schema["maxLength"]:
             errors.append(f"{path}: length {len(value)} > maxLength {schema['maxLength']}")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
+        if "pattern" in schema and not regex_matches(schema["pattern"], value):
             errors.append(f"{path}: {value!r} does not match pattern {schema['pattern']!r}")
         if "enum" in schema and value not in schema["enum"]:
             errors.append(f"{path}: {value!r} not in enum {schema['enum']!r}")
-        if "not" in schema and isinstance(schema["not"], dict) and "pattern" in schema["not"]:
-            if re.search(schema["not"]["pattern"], value):
-                errors.append(f"{path}: {value!r} matched forbidden pattern {schema['not']['pattern']!r}")
     elif expected_type == "boolean":
         if not isinstance(value, bool):
             errors.append(f"{path}: expected boolean, got {type(value).__name__}")
     elif expected_type == "integer":
         if not isinstance(value, int) or isinstance(value, bool):
             errors.append(f"{path}: expected integer, got {type(value).__name__}")
+            return
+        if "minimum" in schema and value < schema["minimum"]:
+            errors.append(f"{path}: {value} < minimum {schema['minimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            errors.append(f"{path}: {value} > maximum {schema['maximum']}")
 
 
 def validate_manifest_file(manifest_path: str, schema_path: str) -> list[str]:
@@ -95,9 +141,8 @@ def validate_manifest_file(manifest_path: str, schema_path: str) -> list[str]:
     if config_file is not None and config_file != f"{service_id}.toml":
         errors.append(f"$.config_file: {config_file!r} must equal '{service_id}.toml'")
 
-    direct_socket = manifest.get("direct_socket")
-    if isinstance(direct_socket, str) and len(direct_socket.encode("utf-8")) > 103:
-        errors.append("$.direct_socket: UTF-8 byte length exceeds 103-byte SUN_LEN limit")
+    if "direct_socket" in manifest:
+        errors.append("$.direct_socket: forbidden in OwO v2 component manifests (use owod.sock only)")
 
     return errors
 
@@ -108,7 +153,7 @@ def main() -> int:
         repo_root, "share", "owo", "components", "harness.json"
     )
     schema_path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
-        repo_root, ".owo-spec", "schemas", "v1", "component-manifest.schema.json"
+        repo_root, ".owo-spec", "schemas", "v2", "owo-component.schema.json"
     )
     errors = validate_manifest_file(manifest_path, schema_path)
     if errors:

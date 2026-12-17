@@ -236,6 +236,68 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     path.components().collect()
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Pure, testable `owo` CLI resolver matching `owo_bin()` precedence:
+/// explicit `OWO_BIN` (fail-closed `None` if set empty or non-executable) ->
+/// `$OWO_HOME/global/releases/current/{bin/,}owo` -> `~/.local/bin/owo` -> `"owo"` on `PATH`.
+pub(crate) fn resolve_owo_cli_bin_with(
+    owo_bin_env: Option<&std::ffi::OsStr>,
+    owo_home: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(explicit) = owo_bin_env {
+        if explicit.is_empty() {
+            return None;
+        }
+        let path = PathBuf::from(explicit);
+        return is_executable_file(&path).then_some(path);
+    }
+    if let Some(root) = owo_home {
+        for rel in ["global/releases/current/bin/owo", "global/releases/current/owo"] {
+            let candidate = root.join(rel);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(home_dir) = home {
+        let local_bin = home_dir.join(".local/bin/owo");
+        if is_executable_file(&local_bin) {
+            return Some(local_bin);
+        }
+    }
+    Some(PathBuf::from("owo"))
+}
+
+/// Resolves the `owo` CLI binary checking `$OWO_BIN`, `$OWO_HOME/global/releases/current/{bin/,}owo`,
+/// `~/.local/bin/owo`, and falling back to `"owo"` on `PATH`. Returns `None` when `OWO_BIN` is
+/// explicitly empty or points to a non-executable path.
+pub(crate) fn resolve_owo_cli_bin() -> Option<PathBuf> {
+    let owo_bin_env = env::var_os("OWO_BIN");
+    let owo_home = resolve_owo_home(None);
+    let home = env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    resolve_owo_cli_bin_with(owo_bin_env.as_deref(), owo_home.as_deref(), home.as_deref())
+}
+
 /// Loads `$OWO_HOME/machine.env`, falling back to defaults when the file is absent or unreadable.
 pub(crate) fn load_machine_config(owo_home: Option<&Path>) -> MachineConfig {
     let Some(home) = owo_home else {
@@ -1063,6 +1125,67 @@ project_markers = ["../escape", "ok"]
         fs::write(&toml_path, oversized)?;
         fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o600))?;
         assert_eq!(load_harness_config(root.path()), HarnessConfig::default());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_owo_cli_bin_precedence_and_fails_closed_on_empty_override() -> TestResult {
+        use std::ffi::OsStr;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TempDirGuard::new("owo-cli-bin")?;
+        let home = root.path();
+        let owo_home = home.join(".owo");
+        let rel_bin = owo_home.join("global/releases/current/bin/owo");
+        let rel_root = owo_home.join("global/releases/current/owo");
+        let local_bin = home.join(".local/bin/owo");
+        let explicit_bin = home.join("explicit-owo");
+
+        fs::create_dir_all(rel_bin.parent().ok_or("missing parent")?)?;
+        fs::create_dir_all(local_bin.parent().ok_or("missing parent")?)?;
+        for path in [&rel_bin, &rel_root, &local_bin, &explicit_bin] {
+            fs::write(path, "#!/bin/sh\nexit 0\n")?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+        }
+
+        assert_eq!(
+            resolve_owo_cli_bin_with(Some(OsStr::new("")), Some(&owo_home), Some(home)),
+            None
+        );
+        assert_eq!(
+            resolve_owo_cli_bin_with(Some(explicit_bin.as_os_str()), Some(&owo_home), Some(home)),
+            Some(explicit_bin.clone())
+        );
+
+        // Non-executable explicit override fails closed; non-executable release bin does not shadow next candidate.
+        fs::set_permissions(&explicit_bin, fs::Permissions::from_mode(0o644))?;
+        assert_eq!(
+            resolve_owo_cli_bin_with(Some(explicit_bin.as_os_str()), Some(&owo_home), Some(home)),
+            None
+        );
+        assert_eq!(
+            resolve_owo_cli_bin_with(None, Some(&owo_home), Some(home)),
+            Some(rel_bin.clone())
+        );
+
+        fs::set_permissions(&rel_bin, fs::Permissions::from_mode(0o644))?;
+        assert_eq!(
+            resolve_owo_cli_bin_with(None, Some(&owo_home), Some(home)),
+            Some(rel_root.clone())
+        );
+
+        fs::remove_file(&rel_root)?;
+        assert_eq!(
+            resolve_owo_cli_bin_with(None, Some(&owo_home), Some(home)),
+            Some(local_bin.clone())
+        );
+
+        fs::remove_file(&local_bin)?;
+        assert_eq!(
+            resolve_owo_cli_bin_with(None, Some(&owo_home), Some(home)),
+            Some(PathBuf::from("owo"))
+        );
         Ok(())
     }
 
