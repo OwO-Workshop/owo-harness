@@ -379,7 +379,11 @@ def _paste_fitted(dst, layer, px, py, clamped_alpha):
 
 
 def image(c, path, x, y, w, h, alpha=1.0, fit="contain", radius=0, border=None):
-    """Composite a cached PNG/image into box (x, y, w, h) with beat-synced alpha fade, rounding, and optional border."""
+    """Composite a cached image into box (x, y, w, h) on RGB canvas c.img with alpha fade, rounding, and border.
+
+    No-ops when alpha <= 0 or the target rect falls outside c.img; clamps alpha > 1.0 to 1.0.
+    Raises ValueError on invalid arguments/non-RGB c.img/corrupt images and FileNotFoundError/PermissionError on disk errors.
+    """
     if not isinstance(getattr(c, "img", None), Image.Image):
         raise ValueError("image() requires a Ctx with a backing PIL.Image (pass img=img to Ctx)")
     if c.img.mode != "RGB":
@@ -434,7 +438,11 @@ def image(c, path, x, y, w, h, alpha=1.0, fit="contain", radius=0, border=None):
 
 
 def slide_image(c, path, alpha=1.0, fit="contain", full_bleed=False, caption_scrim=True):
-    """Composite a slide PNG into the safe frame (110, 230, 1700, 670) or full canvas (0, 0, W, H) with caption scrim."""
+    """Composite a slide image into SLIDE_SAFE_BOX or full canvas (0, 0, W, H) with an optional dark caption scrim.
+
+    When full_bleed=True and caption_scrim=True, blends a dark scrim across y 915..1074 linearly with alpha.
+    Raises ValueError on non-bool flags or invalid image() arguments, and FileNotFoundError/PermissionError on disk errors.
+    """
     if not isinstance(full_bleed, bool):
         raise ValueError(f"full_bleed must be a bool, got {full_bleed!r}")
     if not isinstance(caption_scrim, bool):
