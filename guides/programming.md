@@ -342,3 +342,7 @@ Private endpoints and keys stay on the server. The page asks our server for read
 ### UI feature map
 
 Every UI repo maintains `docs/feature-map.md` as its canonical **feature map**: one table mapping each user-facing surface or route to its owning unit, entry file, primary state/data seam, and verification test or visual check. Update it in the same PR whenever a surface is added, moved, or removed, so agents locate UI ownership and coverage in one lookup.
+
+### Design & Figma MCP
+
+When building or updating UI mockups, layouts, components, or visual assets and the Figma MCP server is available, use Figma MCP first per `RULE-055` (`skills/artifact/SKILL.md`) - pull design context, tokens, and assets (`get_design_context`, `search_design_system`, `download_assets`, `get_screenshot`) or draft layouts in Figma (`use_figma`, `generate_figma_design`) before hand-coding HTML/SVG/CSS. Fall back cleanly to plain self-contained HTML, CSS, and JS (`PROG-025`) when Figma MCP is unavailable or offline.

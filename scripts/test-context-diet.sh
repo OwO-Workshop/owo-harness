@@ -65,13 +65,13 @@ check_agents_size() {
 }
 check "rules/AGENTS.md is < 4200 bytes" check_agents_size
 
-# 2. All 22 Bucket 1 core rule IDs present as rule headers in rules/AGENTS.md
+# 2. All 23 Bucket 1 core rule IDs present as rule headers in rules/AGENTS.md
 bucket1_rules=(
     RULE-001 RULE-003 RULE-005 RULE-006 RULE-007
     RULE-009 RULE-011 RULE-012 RULE-024 RULE-025
     RULE-030 RULE-033 RULE-035 RULE-037 RULE-038
     RULE-041 RULE-042 RULE-044 RULE-048 RULE-050
-    RULE-052 RULE-053
+    RULE-052 RULE-053 RULE-055
 )
 for rule_id in "${bucket1_rules[@]}"; do
     check "rules/AGENTS.md contains core rule $rule_id" has_rule_header "$agents_md" "$rule_id"
@@ -129,6 +129,12 @@ check "rules/AGENTS.md makes a clean slate (RULE-018) the standing goal" bash -c
     grep -qiE "always work toward a clean slate.*RULE-018" "$1"
 ' _ "$agents_md"
 check "rules/AGENTS.md drops obsolete guides/extensions.md reference" bash -c '! grep -q "guides/extensions.md" "$1"' _ "$agents_md"
+check "rules/AGENTS.md triggers RULE-055 Figma MCP for design with offline fallback" bash -c '
+    grep -qE "^\*\*RULE-055 - Use Figma MCP for design\*\*:" "$1" &&
+    grep -qi "Figma MCP" "$1" &&
+    grep -qi "offline" "$1" &&
+    grep -qF "skills/artifact/SKILL.md" "$1"
+' _ "$agents_md"
 
 # 4. Moved, hook-enforced, and retired rules are NOT active rule headers in rules/AGENTS.md
 non_core_rules=(
@@ -184,6 +190,11 @@ check "guides/audits.md documents disable-model-invocation fallback for improve-
 for rule_id in RULE-027 RULE-028 RULE-029; do
     check "guides/programming.md defines $rule_id" has_rule_header "$programming_md" "$rule_id"
 done
+check "guides/programming.md adds ### Design & Figma MCP under ## Websites referencing RULE-055" bash -c '
+    websites=$(awk "/^## Websites/{flag=1; next} /^## /{flag=0} flag" "$1")
+    sub=$(awk "/^### Design & Figma MCP\$/{flag=1; next} /^### /{flag=0} flag" <<< "$websites")
+    [ -n "$sub" ] && grep -q "RULE-055" <<< "$sub" && grep -qi "Figma MCP" <<< "$sub"
+' _ "$programming_md"
 
 # 5d. guides/voice.md
 check "guides/voice.md defines RULE-043" has_rule_header "$voice_md" "RULE-043"
@@ -192,6 +203,9 @@ check "guides/voice.md cites rules/AGENTS.md (RULE-001)" bash -c '
 ' _ "$voice_md"
 check "guides/voice.md cross-references RULE-054 in VOICE-027 Layer 2" bash -c '
     grep -q "Layer 2 (Artifact).*RULE-054" "$1"
+' _ "$voice_md"
+check "guides/voice.md cross-references RULE-055 in VOICE-027 Layer 2" bash -c '
+    grep -q "Layer 2 (Artifact).*RULE-055" "$1"
 ' _ "$voice_md"
 
 # 5e. skills/artifact/SKILL.md
@@ -206,7 +220,7 @@ check_artifact_frontmatter() {
     printf '%s\n' "$frontmatter" | grep -qE '^description:[[:space:]]*.+' || return 1
 }
 check "skills/artifact/SKILL.md has valid agentskills.io YAML frontmatter" check_artifact_frontmatter
-for rule_id in RULE-045 RULE-047 RULE-049 RULE-054; do
+for rule_id in RULE-045 RULE-047 RULE-049 RULE-054 RULE-055; do
     check "skills/artifact/SKILL.md defines $rule_id" has_rule_header "$artifact_skill" "$rule_id"
 done
 check "skills/artifact/SKILL.md mandates artifact-by-default and auto-open without being asked" bash -c '
@@ -217,6 +231,21 @@ check "skills/artifact/SKILL.md requires show, don't tell with pictures, FigJam-
     grep -qi "pictures" "$1" &&
     grep -qi "FigJam" "$1" &&
     grep -qi "tables over paragraphs" "$1"
+' _ "$artifact_skill"
+check "skills/artifact/SKILL.md surfaces Figma MCP in frontmatter description" bash -c '
+    awk '\''NR==1{next} /^---$/{exit} {print}'\'' "$1" | grep -qE "^description:.*Figma MCP"
+' _ "$artifact_skill"
+check "skills/artifact/SKILL.md defines RULE-055 with Figma MCP tools, whoami, and offline fallback" bash -c '
+    section=$(awk "/^\\*\\*RULE-055 - Use Figma MCP for design\\*\\*/{flag=1; next} /^\\*\\*RULE-|^## /{flag=0} flag" "$1")
+    [ -n "$section" ] || exit 1
+    for token in "whoami" "use_figma" "generate_figma_design" "generate_diagram" "generate_vector_illustration" "generate_image" "get_design_context" "search_design_system" "download_assets" "get_screenshot" "offline"; do
+        grep -qF "$token" <<< "$section" || exit 1
+    done
+' _ "$artifact_skill"
+check "skills/artifact/SKILL.md cross-references RULE-055 from RULE-049 and RULE-054" bash -c '
+    r49=$(awk "/^\\*\\*RULE-049 - /{flag=1; next} /^\\*\\*RULE-|^## /{flag=0} flag" "$1")
+    r54=$(awk "/^\\*\\*RULE-054 - /{flag=1; next} /^\\*\\*RULE-|^## /{flag=0} flag" "$1")
+    grep -q "RULE-055" <<< "$r49" && grep -q "RULE-055" <<< "$r54"
 ' _ "$artifact_skill"
 
 # 6. Obsolete extensions bloat removed; retired IDs & logo verified
@@ -387,8 +416,8 @@ for token in ("## Workflow", "**RULE-003 - ", "**RULE-009 - ", "**RULE-052 - ", 
 for token in ("## Workflow", "**RULE-003 - ", "**RULE-009 - ", "**RULE-052 - ", "**RULE-053 - "):
     assert token not in subagent_ctx, f"SubagentStart must omit driver-only {token}"
 
-# SubagentStart retains non-driver sections (including Judgment RULE-011/012)
-for token in ("## Paths & On-Demand Guides", "## Judgment", "**RULE-011 - ", "**RULE-012 - ", "## Code", "**RULE-025 - ", "**RULE-030 - ", "## Git", "**RULE-033 - ", "**RULE-035 - ", "## Outside systems", "## Reporting & cleanup"):
+# SubagentStart retains non-driver sections (including Judgment RULE-011/012 and RULE-055)
+for token in ("## Paths & On-Demand Guides", "## Judgment", "**RULE-011 - ", "**RULE-012 - ", "## Code", "**RULE-025 - ", "**RULE-030 - ", "## Git", "**RULE-033 - ", "**RULE-035 - ", "## Outside systems", "## Reporting & cleanup", "**RULE-055 - "):
     assert token in subagent_ctx, f"SubagentStart missing {token}"
 
 saved = len(session_ctx.encode("utf-8")) - len(subagent_ctx.encode("utf-8"))

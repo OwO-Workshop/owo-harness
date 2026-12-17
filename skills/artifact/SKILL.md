@@ -1,6 +1,6 @@
 ---
 name: artifact
-description: "Artifacts: show plans, reports, reviews, or audits using pictures, FigJam diagrams, and tables over paragraphs; auto-open via artifact.sh."
+description: "Artifacts: show plans, reports, reviews, or audits using Figma MCP when available, pictures, FigJam diagrams, and tables; auto-open via artifact.sh."
 ---
 
 # Artifact
@@ -27,11 +27,15 @@ Run it even where a hook already opened the artifact - a second open within 30 s
 
 **RULE-049 - Diagrams look like FigJam**
 
-A diagram in an artifact looks like a FigJam board: sticky notes and rounded shapes in soft colours, curved connector arrows, short plain labels, on a light dotted canvas.
+A diagram in an artifact looks like a FigJam board: sticky notes and rounded shapes in soft colours, curved connector arrows, short plain labels, on a light dotted canvas. When Figma MCP is available, create diagrams via Figma MCP first (`RULE-055`).
 
 **RULE-054 - Show, don't tell**
 
-Show, don't tell: use pictures, FigJam-like diagrams (`RULE-049`), and tables over paragraphs. Cut walls of prose - turn flows, state machines, layouts, and architectures into diagrams or screenshots, and turn comparisons, specs, or multi-item lists into scannable tables. Keep prose to short captions or 1-2 line callouts.
+Show, don't tell: use pictures, FigJam-like diagrams (`RULE-049`), Figma MCP visuals when available (`RULE-055`), and tables over paragraphs. Cut walls of prose - turn flows, state machines, layouts, and architectures into diagrams or screenshots, and turn comparisons, specs, or multi-item lists into scannable tables. Keep prose to short captions or 1-2 line callouts.
+
+**RULE-055 - Use Figma MCP for design**
+
+Whenever design is incorporated (UI mockups, layouts, design systems, FigJam or architecture diagrams, visual artifacts, or illustrations) and the Figma MCP server is available, prefer Figma MCP before hand-coding HTML, SVG, or CSS visuals. Check tool availability or run `whoami` to verify the server is connected and authenticated, then use the matching Figma MCP tools (`use_figma`, `generate_figma_design`, `generate_diagram`, `generate_vector_illustration`, `generate_image`, `get_design_context`, `search_design_system`, `download_assets`, `get_screenshot`). When Figma MCP is unavailable, unauthenticated, or offline, fall back cleanly to self-contained offline HTML/SVG/CSS (`PROG-025`).
 
 ## Practical notes
 
