@@ -90,6 +90,9 @@ done
 
 # 3. No hardcoded $OWO_HOME/harness/ paths in rules/AGENTS.md; uses __PLUGIN_ROOT__/ for packaged guides
 check "rules/AGENTS.md has zero \$OWO_HOME/harness/ references" bash -c "! grep -qF '\$OWO_HOME/harness/' \"$agents_md\""
+check "rules/AGENTS.md prefixes packaged skills/ paths with __PLUGIN_ROOT__/" bash -c '
+    ! grep -oE "[^[:space:]\`()'\''\"]*skills/" "$1" | grep -qvF "__PLUGIN_ROOT__/skills/"
+' _ "$agents_md"
 for guide in programming.md voice.md workflow.md audits.md; do
     check "rules/AGENTS.md references __PLUGIN_ROOT__/guides/$guide" grep -qF "__PLUGIN_ROOT__/guides/$guide" "$agents_md"
 done
