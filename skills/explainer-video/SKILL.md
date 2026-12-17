@@ -44,13 +44,13 @@ Inspect `example.py` and `engine.py` for drawing helpers (`header`, `code`, `gri
 - Fall back gracefully to Pillow primitives (`header`, `code`, `grid`, `table`, `bars`, `bullets`, `box`, `arrow`, `pill`) when Figma MCP is unavailable/offline, or for step-by-step animated code and data-structure builds.
 
 Respect the layout and glyph invariants:
-- **Safe frame (`y 230-900`):** keep all scene elements inside the **safe frame**; `header` owns `y 80-190`, captions own `y 930-1020`, progress bar owns the bottom 6 px, scene counter owns top right.
+- **Safe frame (`y 230-900`):** keep standard scene elements and overlays inside the **safe frame** (`full_bleed=True` slides intentionally fill `(0, 0, 1920, 1080)` with a caption scrim); `header` owns `y 80-190`, captions own `y 930-1020`, progress bar owns the bottom 6 px, scene counter owns top right.
 - **Two-column default:** code on the left (`x=110`, lines under ~60 chars), diagram on the right (`x=1100-1400`).
 - **Code sizing:** compute `code_height(lines, size)` before placing anything below a code box. Use font sizes 24 px or larger (titles 66, body 40-44, labels 28-34, code 24-30; split code longer than 14 lines across scenes).
 - **Glyphs:** Helvetica Neue lacks `→`; use `•` for bullets, `->` in mono, or draw arrows with `arrow()` / `d.line` + `d.polygon`.
 - **Dynamic counters:** reserve a fixed slot clear of all other elements across every **beat**.
 
-Done when every scene has a beat-synced `draw_fn` whose elements stay inside the safe frame.
+Done when every scene has a beat-synced `draw_fn` whose elements stay inside the safe frame (or use `slide_image(..., full_bleed=True)` with `caption_scrim=True`).
 
 ## 4. Preview and inspect contact sheets
 
