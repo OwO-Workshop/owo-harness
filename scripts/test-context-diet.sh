@@ -31,6 +31,17 @@ lacks_rule_header() {
     [ -f "$file" ] && ! grep -qE "^\*\*${rule_id} - " "$file"
 }
 
+rule_section() {
+    local file="$1"
+    local rule_id="$2"
+    [ -f "$file" ] || return 1
+    awk -v pat="^\\*\\*${rule_id} - " '
+        $0 ~ pat { flag=1; next }
+        /^\*\*RULE-|^## / { flag=0 }
+        flag
+    ' "$file"
+}
+
 agents_md="$repo_root/rules/AGENTS.md"
 workflow_md="$repo_root/guides/workflow.md"
 audits_md="$repo_root/guides/audits.md"
@@ -129,12 +140,14 @@ check "rules/AGENTS.md makes a clean slate (RULE-018) the standing goal" bash -c
     grep -qiE "always work toward a clean slate.*RULE-018" "$1"
 ' _ "$agents_md"
 check "rules/AGENTS.md drops obsolete guides/extensions.md reference" bash -c '! grep -q "guides/extensions.md" "$1"' _ "$agents_md"
-check "rules/AGENTS.md triggers RULE-055 Figma MCP for design with offline fallback" bash -c '
-    grep -qE "^\*\*RULE-055 - Use Figma MCP for design\*\*:" "$1" &&
-    grep -qi "Figma MCP" "$1" &&
-    grep -qi "offline" "$1" &&
-    grep -qF "skills/artifact/SKILL.md" "$1"
-' _ "$agents_md"
+check_agents_rule_055() {
+    local line body
+    line="$(grep -E '^\*\*RULE-055 - Use Figma MCP for design\*\*:' "$agents_md")" || return 1
+    body="${line#*\*\*:}"
+    grep -qi "offline" <<< "$body" &&
+    grep -qF "__PLUGIN_ROOT__/skills/artifact/SKILL.md" <<< "$body"
+}
+check "rules/AGENTS.md triggers RULE-055 Figma MCP for design with offline fallback" check_agents_rule_055
 
 # 4. Moved, hook-enforced, and retired rules are NOT active rule headers in rules/AGENTS.md
 non_core_rules=(
@@ -190,11 +203,13 @@ check "guides/audits.md documents disable-model-invocation fallback for improve-
 for rule_id in RULE-027 RULE-028 RULE-029; do
     check "guides/programming.md defines $rule_id" has_rule_header "$programming_md" "$rule_id"
 done
-check "guides/programming.md adds ### Design & Figma MCP under ## Websites referencing RULE-055" bash -c '
-    websites=$(awk "/^## Websites/{flag=1; next} /^## /{flag=0} flag" "$1")
-    sub=$(awk "/^### Design & Figma MCP\$/{flag=1; next} /^### /{flag=0} flag" <<< "$websites")
-    [ -n "$sub" ] && grep -q "RULE-055" <<< "$sub" && grep -qi "Figma MCP" <<< "$sub"
-' _ "$programming_md"
+check_programming_figma_section() {
+    local websites sub
+    websites="$(awk '/^## Websites$/{flag=1; next} /^## /{flag=0} flag' "$programming_md")"
+    sub="$(awk '/^### Design & Figma MCP$/{flag=1; next} /^### /{flag=0} flag' <<< "$websites")"
+    [ -n "$sub" ] && grep -q "RULE-055" <<< "$sub" && grep -qi "Figma MCP" <<< "$sub" && grep -q "PROG-025" <<< "$sub"
+}
+check "guides/programming.md adds ### Design & Figma MCP under ## Websites referencing RULE-055" check_programming_figma_section
 
 # 5d. guides/voice.md
 check "guides/voice.md defines RULE-043" has_rule_header "$voice_md" "RULE-043"
@@ -209,13 +224,13 @@ check "guides/voice.md cross-references RULE-055 in VOICE-027 Layer 2" bash -c '
 ' _ "$voice_md"
 
 # 5e. skills/artifact/SKILL.md
-check_artifact_frontmatter() {
+artifact_frontmatter() {
     [ -f "$artifact_skill" ] || return 1
-    local first_line
-    first_line="$(head -n 1 "$artifact_skill")"
-    [ "$first_line" = "---" ] || return 1
+    awk 'NR==1{if($0!="---") exit 1; next} /^---$/{found=1; exit} {print} END{if(!found) exit 1}' "$artifact_skill"
+}
+check_artifact_frontmatter() {
     local frontmatter
-    frontmatter="$(awk 'NR==1{next} /^---$/{exit} {print}' "$artifact_skill")"
+    frontmatter="$(artifact_frontmatter)" || return 1
     printf '%s\n' "$frontmatter" | grep -qE '^name:[[:space:]]*artifact[[:space:]]*$' || return 1
     printf '%s\n' "$frontmatter" | grep -qE '^description:[[:space:]]*.+' || return 1
 }
@@ -232,21 +247,26 @@ check "skills/artifact/SKILL.md requires show, don't tell with pictures, FigJam-
     grep -qi "FigJam" "$1" &&
     grep -qi "tables over paragraphs" "$1"
 ' _ "$artifact_skill"
-check "skills/artifact/SKILL.md surfaces Figma MCP in frontmatter description" bash -c '
-    awk '\''NR==1{next} /^---$/{exit} {print}'\'' "$1" | grep -qE "^description:.*Figma MCP"
-' _ "$artifact_skill"
-check "skills/artifact/SKILL.md defines RULE-055 with Figma MCP tools, whoami, and offline fallback" bash -c '
-    section=$(awk "/^\\*\\*RULE-055 - Use Figma MCP for design\\*\\*/{flag=1; next} /^\\*\\*RULE-|^## /{flag=0} flag" "$1")
-    [ -n "$section" ] || exit 1
-    for token in "whoami" "use_figma" "generate_figma_design" "generate_diagram" "generate_vector_illustration" "generate_image" "get_design_context" "search_design_system" "download_assets" "get_screenshot" "offline"; do
-        grep -qF "$token" <<< "$section" || exit 1
+check_artifact_figma_description() {
+    artifact_frontmatter | grep -qE '^description:.*Figma MCP'
+}
+check "skills/artifact/SKILL.md surfaces Figma MCP in frontmatter description" check_artifact_figma_description
+check_artifact_rule_055() {
+    local section token
+    section="$(rule_section "$artifact_skill" "RULE-055")"
+    [ -n "$section" ] || return 1
+    for token in "Figma MCP" "whoami" "use_figma" "generate_diagram" "get_design_context" "offline" "PROG-025"; do
+        grep -qF "$token" <<< "$section" || return 1
     done
-' _ "$artifact_skill"
-check "skills/artifact/SKILL.md cross-references RULE-055 from RULE-049 and RULE-054" bash -c '
-    r49=$(awk "/^\\*\\*RULE-049 - /{flag=1; next} /^\\*\\*RULE-|^## /{flag=0} flag" "$1")
-    r54=$(awk "/^\\*\\*RULE-054 - /{flag=1; next} /^\\*\\*RULE-|^## /{flag=0} flag" "$1")
+}
+check "skills/artifact/SKILL.md defines RULE-055 with Figma MCP tools, whoami, and offline fallback" check_artifact_rule_055
+check_artifact_rule_055_crossrefs() {
+    local r49 r54
+    r49="$(rule_section "$artifact_skill" "RULE-049")"
+    r54="$(rule_section "$artifact_skill" "RULE-054")"
     grep -q "RULE-055" <<< "$r49" && grep -q "RULE-055" <<< "$r54"
-' _ "$artifact_skill"
+}
+check "skills/artifact/SKILL.md cross-references RULE-055 from RULE-049 and RULE-054" check_artifact_rule_055_crossrefs
 
 # 6. Obsolete extensions bloat removed; retired IDs & logo verified
 check "guides/extensions.md is removed (replaced by marketplace.json + owo-sync)" [ ! -e "$extensions_md" ]

@@ -35,7 +35,7 @@ Show, don't tell: use pictures, FigJam-like diagrams (`RULE-049`), Figma MCP vis
 
 **RULE-055 - Use Figma MCP for design**
 
-Whenever design is incorporated (UI mockups, layouts, design systems, FigJam or architecture diagrams, visual artifacts, or illustrations) and the Figma MCP server is available, prefer Figma MCP before hand-coding HTML, SVG, or CSS visuals. Check tool availability or run `whoami` to verify the server is connected and authenticated, then use the matching Figma MCP tools (`use_figma`, `generate_figma_design`, `generate_diagram`, `generate_vector_illustration`, `generate_image`, `get_design_context`, `search_design_system`, `download_assets`, `get_screenshot`). When Figma MCP is unavailable, unauthenticated, or offline, fall back cleanly to self-contained offline HTML/SVG/CSS (`PROG-025`).
+Whenever design is incorporated (UI mockups, layouts, design systems, FigJam or architecture diagrams, visual artifacts, or illustrations) and the Figma MCP server is available, prefer Figma MCP before hand-coding HTML, SVG, or CSS visuals. Check tool availability or run `whoami` to verify the server is connected and authenticated, then use the matching Figma MCP tools (`use_figma`, `generate_figma_design`, `generate_diagram`, `generate_vector_illustration`, `generate_image`, `get_design_context`, `search_design_system`, `download_assets`, `get_screenshot`). When Figma MCP is unavailable, unauthenticated, or offline, fall back cleanly to self-contained HTML/SVG/CSS (`PROG-025`).
 
 ## Practical notes
 
