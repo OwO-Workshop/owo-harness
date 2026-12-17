@@ -30,7 +30,7 @@ import textwrap
 import urllib.request
 import wave
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont, UnidentifiedImageError
 
 W, H, FPS = 1920, 1080, 30
 SR = 24000  # narration sample rate; every TTS backend is asked for this
@@ -55,6 +55,11 @@ LEAD, GAP, TAIL = 0.6, 0.35, 0.9  # seconds of silence: scene start, between bea
 # Dark design-system palette.
 BG, INK, MUTE, RULE = (10, 10, 16), (234, 236, 242), (154, 156, 172), (37, 37, 47)
 MAIN, ACCENT, ROW = (190, 138, 243), (165, 201, 235), (13, 13, 20)
+
+# Safe content box (y 230-900) and dark caption scrim band (y 915-1074, above 6px progress bar) for slide_image().
+SLIDE_SAFE_BOX = (110, 230, 1700, 670)
+CAPTION_SCRIM_TOP, CAPTION_SCRIM_BOTTOM = 915, H - 6
+CAPTION_SCRIM_ALPHA = 0.82
 
 
 def mix(a, b, p):
@@ -90,10 +95,10 @@ def font(kind, size):
 
 
 class Ctx:
-    """What a draw function gets for one frame: canvas d, time t in the scene, beat start times bt, scene length dur."""
+    """What a draw function gets for one frame: canvas d, time t in the scene, beat start times bt, scene length dur, and backing PIL.Image img."""
 
-    def __init__(self, d, t, bt, dur):
-        self.d, self.t, self.bt, self.dur = d, t, bt, dur
+    def __init__(self, d, t, bt, dur, img=None):
+        self.d, self.t, self.bt, self.dur, self.img = d, t, bt, dur, img
 
     def at(self, beat, fade=0.45):
         """0 to 1 as beat `beat` begins, then stays 1. Use as an alpha to reveal things on a beat."""
@@ -260,6 +265,142 @@ def pill(d, x, y, label, fill=MAIN, color=BG, alpha=1.0):
     return x + pw, y + ph
 
 
+_image_cache = {}
+_VALID_FITS = ("contain", "cover")
+
+
+def _require_number(value, name):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    return float(value)
+
+
+def _validate_border(border):
+    if border is None:
+        return None
+    if not isinstance(border, (tuple, list)) or len(border) != 3:
+        raise ValueError(f"border must be an (R, G, B) tuple or None, got {border!r}")
+    channels = []
+    for ch in border:
+        if isinstance(ch, bool) or not isinstance(ch, int) or ch < 0 or ch > 255:
+            raise ValueError(f"border RGB channels must be ints in 0..255, got {border!r}")
+        channels.append(ch)
+    return tuple(channels)
+
+
+def _load_fitted_image(raw_path, w_px, h_px, fit, radius_px):
+    resolved = os.path.realpath(os.path.expanduser(raw_path))
+    key = (resolved, w_px, h_px, fit, radius_px)
+    cached = _image_cache.get(key)
+    if cached is not None:
+        return cached
+    if not os.path.exists(resolved):
+        raise FileNotFoundError(f"image file not found: {raw_path}")
+    if not os.path.isfile(resolved):
+        raise ValueError(f"image path is not a file: {raw_path}")
+    try:
+        with Image.open(resolved) as raw:
+            src = raw.convert("RGBA")
+    except FileNotFoundError:
+        raise
+    except (UnidentifiedImageError, OSError) as err:
+        raise ValueError(f"failed to decode image {raw_path!r}: {err}") from err
+
+    sw, sh = src.size
+    if fit == "contain":
+        scale = min(w_px / sw, h_px / sh)
+        nw = min(w_px, max(1, round(sw * scale)))
+        nh = min(h_px, max(1, round(sh * scale)))
+        fitted = src.resize((nw, nh), Image.Resampling.LANCZOS)
+    else:
+        scale = max(w_px / sw, h_px / sh)
+        nw = max(w_px, round(sw * scale))
+        nh = max(h_px, round(sh * scale))
+        resized = src.resize((nw, nh), Image.Resampling.LANCZOS)
+        left = (nw - w_px) // 2
+        top = (nh - h_px) // 2
+        fitted = resized.crop((left, top, left + w_px, top + h_px))
+
+    if radius_px > 0:
+        pw, ph = fitted.size
+        eff_r = min(radius_px, pw // 2, ph // 2)
+        if eff_r > 0:
+            # 2x supersampled mask downscaled with BOX keeps rounded corners smooth without LANCZOS ringing.
+            mask_hi = Image.new("L", (pw * 2, ph * 2), 0)
+            ImageDraw.Draw(mask_hi).rounded_rectangle(
+                [0, 0, pw * 2 - 1, ph * 2 - 1],
+                eff_r * 2,
+                fill=255,
+            )
+            mask = mask_hi.resize((pw, ph), Image.Resampling.BOX)
+            fitted.putalpha(ImageChops.multiply(fitted.getchannel("A"), mask))
+
+    _image_cache[key] = fitted
+    return fitted
+
+
+def image(c, path, x, y, w, h, alpha=1.0, fit="contain", radius=0, border=None):
+    """Composite a cached PNG/image into box (x, y, w, h) with beat-synced alpha fade, rounding, and optional border."""
+    if not isinstance(getattr(c, "img", None), Image.Image):
+        raise ValueError("image() requires a Ctx with a backing PIL.Image (pass img=img to Ctx)")
+    if not isinstance(path, (str, os.PathLike)):
+        raise ValueError(f"path must be a non-empty string or PathLike, got {path!r}")
+    raw_path = os.fspath(path)
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ValueError(f"path must be a non-empty string or PathLike, got {path!r}")
+    x_px = round(_require_number(x, "x"))
+    y_px = round(_require_number(y, "y"))
+    w_val = _require_number(w, "w")
+    h_val = _require_number(h, "h")
+    w_px, h_px = round(w_val), round(h_val)
+    if w_val <= 0 or h_val <= 0 or w_px <= 0 or h_px <= 0:
+        raise ValueError(f"w and h must be positive, got ({w!r}, {h!r})")
+    alpha_val = _require_number(alpha, "alpha")
+    if fit not in _VALID_FITS:
+        raise ValueError(f"unsupported fit={fit!r}: expected one of {_VALID_FITS}")
+    radius_val = _require_number(radius, "radius")
+    if radius_val < 0:
+        raise ValueError(f"radius must be >= 0, got {radius!r}")
+    radius_px = round(radius_val)
+    border_rgb = _validate_border(border)
+    if border_rgb is not None and getattr(c, "d", None) is None:
+        raise ValueError("image() with border requires Ctx.d")
+
+    if alpha_val <= 0:
+        return
+    clamped_alpha = min(1.0, alpha_val)
+
+    fitted = _load_fitted_image(raw_path, w_px, h_px, fit, radius_px)
+    pw, ph = fitted.size
+    px = x_px + (w_px - pw) // 2
+    py = y_px + (h_px - ph) // 2
+    mask = fitted.getchannel("A")
+    if clamped_alpha < 1.0:
+        mask = mask.point(lambda v: round(v * clamped_alpha))
+    c.img.paste(fitted, (px, py), mask)
+    if border_rgb is not None:
+        c.d.rounded_rectangle(
+            [px, py, px + pw - 1, py + ph - 1],
+            min(radius_px, pw // 2, ph // 2),
+            outline=mix(border_rgb, BG, clamped_alpha),
+            width=2,
+        )
+
+
+def slide_image(c, path, alpha=1.0, fit="contain", full_bleed=False, caption_scrim=True):
+    """Composite a slide PNG into the safe frame (110, 230, 1700, 670) or full canvas (0, 0, W, H) with caption scrim."""
+    if full_bleed:
+        image(c, path, 0, 0, W, H, alpha=alpha, fit=fit)
+        clamped_alpha = min(1.0, float(alpha))
+        if caption_scrim and clamped_alpha > 0:
+            scrim_h = CAPTION_SCRIM_BOTTOM - CAPTION_SCRIM_TOP
+            scrim_mask = Image.new("L", (W, scrim_h), round(255 * CAPTION_SCRIM_ALPHA * clamped_alpha))
+            c.img.paste(BG, (0, CAPTION_SCRIM_TOP, W, CAPTION_SCRIM_BOTTOM), scrim_mask)
+    else:
+        x, y, w, h = SLIDE_SAFE_BOX
+        image(c, path, x, y, w, h, alpha=alpha, fit=fit)
+
+
 # ---------- audio, captions, render ----------
 
 def _work_tmp():
@@ -415,7 +556,7 @@ def caption(d, s, progress):
 def frame(draw, beats, starts, ends, dur, t, si, n_scenes, elapsed, total):
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
-    c = Ctx(d, t, starts, dur)
+    c = Ctx(d, t, starts, dur, img=img)
     draw(c)
     if beats and starts:
         b = c.beat()
@@ -571,4 +712,157 @@ if __name__ == "__main__":
     box(draw_ctx, 110, 260, 320, 140, "Node A", lines=["line 1", "line 2"])
     arrow(draw_ctx, 430, 330, 620, 330, label="calls")
     pill(draw_ctx, 110, 440, "READY")
+
+    # Image & slide compositing self-checks (synthetic PNGs in temp dir)
+    def _expect_error(exc_type, fn):
+        try:
+            fn()
+        except exc_type:
+            return
+        raise AssertionError(f"expected {exc_type.__name__}")
+
+    with tempfile.TemporaryDirectory(dir=_work_tmp()) as tmp_assets:
+        wide_path = os.path.join(tmp_assets, "wide.png")
+        Image.new("RGB", (200, 100), (0, 200, 0)).save(wide_path)
+
+        cover_src = Image.new("RGB", (200, 100), (220, 0, 0))
+        ImageDraw.Draw(cover_src).rectangle([50, 0, 149, 99], fill=(0, 0, 220))
+        cover_path = os.path.join(tmp_assets, "cover.png")
+        cover_src.save(cover_path)
+
+        rgba_src = Image.new("RGBA", (100, 100), (0, 0, 255, 0))
+        ImageDraw.Draw(rgba_src).rectangle([0, 0, 49, 99], fill=(255, 0, 0, 255))
+        ImageDraw.Draw(rgba_src).rectangle([50, 0, 74, 99], fill=(200, 100, 50, 128))
+        rgba_path = os.path.join(tmp_assets, "rgba.png")
+        rgba_src.save(rgba_path)
+
+        red_path = os.path.join(tmp_assets, "red.png")
+        Image.new("RGB", (100, 100), (255, 0, 0)).save(red_path)
+
+        white_slide_path = os.path.join(tmp_assets, "slide.png")
+        Image.new("RGB", (W, H), (240, 240, 240)).save(white_slide_path)
+
+        bad_file_path = os.path.join(tmp_assets, "corrupt.png")
+        with open(bad_file_path, "wb") as fh:
+            fh.write(b"not a png")
+
+        # 1. Ctx img propagation & contain vs cover
+        _image_cache.clear()
+        canvas = Image.new("RGB", (W, H), BG)
+        ctx = Ctx(ImageDraw.Draw(canvas), 0.0, [0.0], 1.0, img=canvas)
+        assert ctx.img is canvas
+
+        image(ctx, wide_path, 100, 250, 200, 200, fit="contain")
+        assert canvas.getpixel((200, 350)) == (0, 200, 0), canvas.getpixel((200, 350))
+        assert canvas.getpixel((200, 260)) == BG, canvas.getpixel((200, 260))
+        assert canvas.getpixel((200, 440)) == BG, canvas.getpixel((200, 440))
+
+        image(ctx, cover_path, 400, 250, 100, 100, fit="cover")
+        for px_xy in ((402, 300), (450, 300), (497, 300)):
+            assert canvas.getpixel(px_xy) == (0, 0, 220), (px_xy, canvas.getpixel(px_xy))
+
+        # 2. RGBA alpha fade (transparent stays BG, opaque & semi-transparent scale by alpha)
+        alpha_canvas = Image.new("RGB", (W, H), BG)
+        alpha_ctx = Ctx(ImageDraw.Draw(alpha_canvas), 0.0, [0.0], 1.0, img=alpha_canvas)
+        image(alpha_ctx, rgba_path, 100, 250, 100, 100, alpha=0.5, fit="contain")
+        assert alpha_canvas.getpixel((190, 300)) == BG, alpha_canvas.getpixel((190, 300))
+        exp_opaque = mix((255, 0, 0), BG, 0.5)
+        got_opaque = alpha_canvas.getpixel((120, 300))
+        assert all(abs(g - e) <= 2 for g, e in zip(got_opaque, exp_opaque)), (got_opaque, exp_opaque)
+        exp_semi = mix((200, 100, 50), BG, (128 / 255.0) * 0.5)
+        got_semi = alpha_canvas.getpixel((160, 300))
+        assert all(abs(g - e) <= 2 for g, e in zip(got_semi, exp_semi)), (got_semi, exp_semi)
+
+        # 3. alpha <= 0 no-op (zero pixel writes, zero cache fill)
+        _image_cache.clear()
+        noop_canvas = Image.new("RGB", (W, H), BG)
+        noop_ctx = Ctx(ImageDraw.Draw(noop_canvas), 0.0, [0.0], 1.0, img=noop_canvas)
+        before_bytes = noop_canvas.tobytes()
+        image(noop_ctx, red_path, 100, 250, 100, 100, alpha=0.0, border=MAIN)
+        image(noop_ctx, red_path, 100, 250, 100, 100, alpha=-0.5, border=MAIN)
+        slide_image(noop_ctx, white_slide_path, alpha=0.0, full_bleed=True, caption_scrim=True)
+        assert noop_canvas.tobytes() == before_bytes
+        assert len(_image_cache) == 0, _image_cache
+
+        # 4. Rounded corners & optional border
+        round_canvas = Image.new("RGB", (W, H), BG)
+        round_ctx = Ctx(ImageDraw.Draw(round_canvas), 0.0, [0.0], 1.0, img=round_canvas)
+        image(round_ctx, red_path, 100, 250, 100, 100, radius=24)
+        assert round_canvas.getpixel((100, 250)) == BG, round_canvas.getpixel((100, 250))
+        assert round_canvas.getpixel((199, 349)) == BG, round_canvas.getpixel((199, 349))
+        assert round_canvas.getpixel((150, 300)) == (255, 0, 0), round_canvas.getpixel((150, 300))
+
+        image(round_ctx, red_path, 250, 250, 100, 100, radius=0, border=MAIN)
+        assert round_canvas.getpixel((250, 300)) == MAIN, round_canvas.getpixel((250, 300))
+        assert round_canvas.getpixel((300, 300)) == (255, 0, 0), round_canvas.getpixel((300, 300))
+
+        # 5. slide_image safe-frame default & full_bleed + caption scrim & frame() integration
+        safe_canvas = Image.new("RGB", (W, H), BG)
+        safe_ctx = Ctx(ImageDraw.Draw(safe_canvas), 0.0, [0.0], 1.0, img=safe_canvas)
+        slide_image(safe_ctx, white_slide_path)
+        assert safe_canvas.getpixel((W // 2, 565)) == (240, 240, 240)
+        assert safe_canvas.getpixel((110, 120)) == BG
+        assert safe_canvas.getpixel((50, 565)) == BG
+        assert safe_canvas.getpixel((W // 2, 975)) == BG
+
+        bleed_canvas = Image.new("RGB", (W, H), BG)
+        bleed_ctx = Ctx(ImageDraw.Draw(bleed_canvas), 0.0, [0.0], 1.0, img=bleed_canvas)
+        slide_image(bleed_ctx, white_slide_path, full_bleed=True, caption_scrim=True)
+        assert bleed_canvas.getpixel((50, 50)) == (240, 240, 240)
+        scrim_px = bleed_canvas.getpixel((W // 2, 975))
+        assert all(ch < 90 for ch in scrim_px), scrim_px
+        assert bleed_canvas.getpixel((W // 2, 1076)) == (240, 240, 240)
+
+        noscrim_canvas = Image.new("RGB", (W, H), BG)
+        noscrim_ctx = Ctx(ImageDraw.Draw(noscrim_canvas), 0.0, [0.0], 1.0, img=noscrim_canvas)
+        slide_image(noscrim_ctx, white_slide_path, full_bleed=True, caption_scrim=False)
+        assert noscrim_canvas.getpixel((W // 2, 975)) == (240, 240, 240)
+
+        rendered = frame(
+            lambda c: slide_image(c, white_slide_path, full_bleed=True, caption_scrim=True),
+            ["Slide caption"],
+            [0.0],
+            [1.0],
+            1.0,
+            0.5,
+            0,
+            1,
+            0.0,
+            1.0,
+        )
+        assert rendered.getpixel((50, 50)) == (240, 240, 240)
+        assert rendered.getpixel((10, H - 3)) == MAIN
+
+        # 6. Cache hit verification (same resolved path & key reuses exact cached PIL.Image)
+        _image_cache.clear()
+        cache_canvas = Image.new("RGB", (W, H), BG)
+        cache_ctx = Ctx(ImageDraw.Draw(cache_canvas), 0.0, [0.0], 1.0, img=cache_canvas)
+        image(cache_ctx, red_path, 100, 250, 120, 120, fit="contain", radius=8)
+        cache_key = (os.path.realpath(red_path), 120, 120, "contain", 8)
+        assert len(_image_cache) == 1 and cache_key in _image_cache
+        cached_obj = _image_cache[cache_key]
+        alt_path = os.path.join(tmp_assets, ".", "red.png")
+        image(cache_ctx, alt_path, 300, 250, 120, 120, fit="contain", radius=8)
+        assert len(_image_cache) == 1 and _image_cache[cache_key] is cached_obj
+        image(cache_ctx, red_path, 300, 250, 120, 120, fit="cover", radius=8)
+        assert len(_image_cache) == 2
+
+        # 7. Missing file and invalid arguments fail closed (RULE-025)
+        _expect_error(FileNotFoundError, lambda: image(cache_ctx, os.path.join(tmp_assets, "missing.png"), 0, 0, 50, 50))
+        _expect_error(ValueError, lambda: image(cache_ctx, tmp_assets, 0, 0, 50, 50))
+        _expect_error(ValueError, lambda: image(cache_ctx, bad_file_path, 0, 0, 50, 50))
+        _expect_error(ValueError, lambda: image(empty_ctx, red_path, 0, 0, 50, 50))
+        _expect_error(ValueError, lambda: image(empty_ctx, red_path, 0, 0, 50, 50, alpha=0.0))
+        _expect_error(ValueError, lambda: image(cache_ctx, "", 0, 0, 50, 50))
+        _expect_error(ValueError, lambda: image(cache_ctx, None, 0, 0, 50, 50))
+        _expect_error(ValueError, lambda: image(cache_ctx, red_path, 0, 0, 0, 50))
+        _expect_error(ValueError, lambda: image(cache_ctx, red_path, 0, 0, 50, -1))
+        _expect_error(ValueError, lambda: image(cache_ctx, red_path, 0, 0, True, 50))
+        _expect_error(ValueError, lambda: image(cache_ctx, red_path, 0, 0, 50, 50, fit="stretch"))
+        _expect_error(ValueError, lambda: image(cache_ctx, red_path, 0, 0, 50, 50, radius=-4))
+        _expect_error(ValueError, lambda: image(cache_ctx, red_path, 0, 0, 50, 50, alpha=float("nan")))
+        _expect_error(ValueError, lambda: image(cache_ctx, red_path, 0, 0, 50, 50, border="red"))
+        _expect_error(ValueError, lambda: image(cache_ctx, red_path, 0, 0, 50, 50, border=(1, 2)))
+        _expect_error(ValueError, lambda: image(cache_ctx, red_path, 0, 0, 50, 50, border=(300, 0, 0)))
+        _image_cache.clear()
     print("ok")

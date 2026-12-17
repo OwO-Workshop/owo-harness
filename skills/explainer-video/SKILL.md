@@ -1,6 +1,6 @@
 ---
 name: explainer-video
-description: "Explainer video: narrate and render a 1080p visual explainer MP4 from a scene script, or re-voice one. Use when asked for an explainer video."
+description: "Explainer video: narrate and render a 1080p MP4 from Figma slides or Pillow scenes, or re-voice one. Use when asked for an explainer video."
 ---
 
 # Explainer video
@@ -35,7 +35,13 @@ Done when every scene has 3-5 beats written for the ear and every code token, ac
 
 ## 3. Build draw functions
 
-Inspect `example.py` and `engine.py` for drawing helpers (`header`, `code`, `grid`, `table`, `bars`, `bullets`, `box`, `arrow`, `pill`) and palette tokens. Key every transition and reveal to **beat** cues (`c.at(i)`, `c.beat()`, `c.bt[i]`), opening each scene with `header` and adding one visual element per **beat**.
+Inspect `example.py` and `engine.py` for drawing helpers (`header`, `code`, `grid`, `table`, `bars`, `bullets`, `box`, `arrow`, `pill`, `image`, `slide_image`) and palette tokens. Key every transition and reveal to **beat** cues (`c.at(i)`, `c.beat()`, `c.bt[i]`), opening each scene with `header` (unless using a `full_bleed=True` slide) and adding one visual element per **beat**.
+
+**Figma-backed slides and visual assets (`RULE-055`):**
+- When Figma MCP is available, design slides, architecture diagrams, illustrations, or visual assets in Figma (`create_new_file`, `use_figma`, `generate_figma_design`, `generate_diagram`, `generate_vector_illustration`, `generate_image`) instead of hand-placing complex graphics with Pillow primitives.
+- Export 1080p PNGs via `download_assets` or `get_screenshot` into `<scratchpad>/explainer-video/<slug>/assets/` (or `<project>/video/assets/` for project-scoped videos).
+- Composite exported PNGs with `slide_image(c, path, alpha=c.at(i), fit="contain", full_bleed=False, caption_scrim=True)` for full slides (`full_bleed=False` fits inside the safe frame `(110, 230, 1700, 670)`; `full_bleed=True` fills `(0, 0, 1920, 1080)` with a dark caption scrim across `y 915-1074`) or `image(c, path, x, y, w, h, alpha=c.at(i), fit="contain"|"cover", radius=0, border=None)` for inset diagrams and beat-synced layers. Both helpers cache LANCZOS-resized assets across frames.
+- Fall back gracefully to Pillow primitives (`header`, `code`, `grid`, `table`, `bars`, `bullets`, `box`, `arrow`, `pill`) when Figma MCP is unavailable/offline, or for step-by-step animated code and data-structure builds.
 
 Respect the layout and glyph invariants:
 - **Safe frame (`y 230-900`):** keep all scene elements inside the **safe frame**; `header` owns `y 80-190`, captions own `y 930-1020`, progress bar owns the bottom 6 px, scene counter owns top right.
