@@ -71,18 +71,29 @@ interface GuardPayload {
 }
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
-const pluginRoot = stripTrailingSlashes(path.resolve(currentDir, '../..'));
+const pluginRoot = path.resolve(currentDir, '../..');
 const rulesFilePath = path.join(pluginRoot, 'rules', 'AGENTS.md');
 const secretGuardPath = path.join(pluginRoot, 'scripts', 'secret-guard.sh');
 const gitGuardPath = path.join(pluginRoot, 'scripts', 'git-guard.sh');
 const sessionChecksPath = path.join(pluginRoot, 'scripts', 'session-checks.sh');
 const GUARD_TIMEOUT_MS = 5000;
 const WORKFLOW_SECTION_RE = /^## Workflow[ \t]*(?:\r?\n|$)[\s\S]*?(?=^#{1,2} |(?![\s\S]))/gm;
+const PATH_KEYS = [
+  'path',
+  'file_path',
+  'Path',
+  'notebook_path',
+  'AbsolutePath',
+  'TargetFile',
+  'SearchPath',
+  'SearchDirectory',
+] as const;
 
 const PI_TOOL_MAP: Record<string, string> = Object.freeze(
   Object.assign(Object.create(null) as Record<string, string>, {
     bash: 'Bash',
     shell: 'Bash',
+    run_command: 'Bash',
     read: 'Read',
     write: 'Write',
     edit: 'Edit',
@@ -120,17 +131,28 @@ function pathExistsOrSymlink(targetPath: string): boolean {
   }
 }
 
+function safeHomedir(): string {
+  if (process.env.HOME && process.env.HOME.length > 0) {
+    return process.env.HOME;
+  }
+  try {
+    return os.homedir();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`owo-guard: failed to resolve home directory: ${detail}\n`);
+    return '';
+  }
+}
+
 function resolveOwoHome(): string | null {
   if (process.env.OWO_HOME && process.env.OWO_HOME.length > 0) {
     return stripTrailingSlashes(process.env.OWO_HOME);
   }
-  const rawHome = process.env.HOME || os.homedir();
-  if (!rawHome) return null;
-  const homeDir = stripTrailingSlashes(rawHome);
-  const prefix = homeDir === '/' ? '' : homeDir;
-  const dotOwo = `${prefix}/.owo`;
+  const homeDir = safeHomedir();
+  if (!homeDir) return null;
+  const dotOwo = path.join(homeDir, '.owo');
   if (pathExistsOrSymlink(dotOwo)) return dotOwo;
-  const legacyContext = `${prefix}/context`;
+  const legacyContext = path.join(homeDir, 'context');
   if (pathExistsOrSymlink(legacyContext)) return legacyContext;
   return dotOwo;
 }
@@ -173,33 +195,29 @@ function loadInjectedRules(isSubagent: boolean): string {
 }
 
 function resolveWorkdir(rawWorkdir: string, baseCwd: string): string {
-  const homeDir = process.env.HOME || os.homedir();
+  const homeDir = safeHomedir();
   let expanded = rawWorkdir;
-  if (expanded === '~') {
+  if (expanded === '~' && homeDir) {
     expanded = homeDir;
-  } else if (expanded.startsWith('~/')) {
+  } else if (expanded.startsWith('~/') && homeDir) {
     expanded = path.join(homeDir, expanded.slice(2));
   } else if (expanded.startsWith('~')) {
-    return expanded;
+    return stripTrailingSlashes(expanded);
   }
-  return path.isAbsolute(expanded)
+  const resolved = path.isAbsolute(expanded)
     ? path.normalize(expanded)
     : path.resolve(baseCwd, expanded);
+  return stripTrailingSlashes(resolved);
 }
 
 function copyAliasKey(
   toolInput: Record<string, unknown>,
-  rawArgs: Record<string, unknown>,
   camelKey: string,
   snakeKey: string,
 ): void {
-  if (rawArgs[camelKey] === undefined) return;
-  if (toolInput[snakeKey] !== undefined && toolInput[snakeKey] !== rawArgs[camelKey]) {
-    throw new Error(
-      `owo-guard: conflicting tool arguments '${camelKey}' and '${snakeKey}' (fail-closed)`,
-    );
-  }
-  toolInput[snakeKey] = rawArgs[camelKey];
+  if (toolInput[camelKey] === undefined) return;
+  assertNoConflict(toolInput, camelKey, snakeKey);
+  toolInput[snakeKey] = toolInput[camelKey];
 }
 
 function assertNoConflict(
@@ -237,7 +255,7 @@ function buildGuardPayload(event: PiToolCallEvent | undefined, ctx?: PiContext):
   const toolName = PI_TOOL_MAP[normalizedTool.toLowerCase()] ?? normalizedTool;
 
   let cwd = resolveEventCwd(event, ctx);
-  const rawArgs = event.input !== undefined ? event.input : event.args;
+  const rawArgs = event.input ?? event.args;
 
   let toolInput: Record<string, unknown>;
   if (rawArgs === undefined || rawArgs === null) {
@@ -245,13 +263,14 @@ function buildGuardPayload(event: PiToolCallEvent | undefined, ctx?: PiContext):
   } else if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
     const rawRecord = rawArgs as Record<string, unknown>;
     toolInput = { ...rawRecord };
-    copyAliasKey(toolInput, rawRecord, 'filePath', 'file_path');
-    copyAliasKey(toolInput, rawRecord, 'notebookPath', 'notebook_path');
-    copyAliasKey(toolInput, rawRecord, 'include', 'glob');
-    copyAliasKey(toolInput, rawRecord, 'patchText', 'input');
+    copyAliasKey(toolInput, 'filePath', 'file_path');
+    copyAliasKey(toolInput, 'notebookPath', 'notebook_path');
+    copyAliasKey(toolInput, 'include', 'glob');
+    copyAliasKey(toolInput, 'patchText', 'input');
     assertNoConflict(toolInput, 'path', 'file_path');
     assertNoConflict(toolInput, 'path', 'Path');
     assertNoConflict(toolInput, 'file_path', 'Path');
+    assertNoConflict(toolInput, 'command', 'CommandLine');
 
     const cwdAliases: Array<[string, string]> = [];
     for (const key of ['workdir', 'cwd', 'Cwd'] as const) {
@@ -454,10 +473,29 @@ async function runGuardScript(
   parseGuardResponse(scriptName, stdout, options.allowEmptyStdout);
 }
 
+function stripLeadingAtPaths(payload: GuardPayload): GuardPayload | null {
+  let changed = false;
+  const nextInput: Record<string, unknown> = { ...payload.tool_input };
+  for (const key of PATH_KEYS) {
+    const value = nextInput[key];
+    if (typeof value === 'string' && value.startsWith('@') && value.length > 1) {
+      nextInput[key] = value.slice(1);
+      changed = true;
+    }
+  }
+  return changed ? { ...payload, tool_input: nextInput } : null;
+}
+
 async function enforceToolGuards(event: PiToolCallEvent | undefined, ctx?: PiContext): Promise<void> {
   const payload = buildGuardPayload(event, ctx);
   const payloadJson = JSON.stringify(payload);
   await runGuardScript(secretGuardPath, payloadJson, { allowEmptyStdout: false });
+  const atStripped = stripLeadingAtPaths(payload);
+  if (atStripped) {
+    await runGuardScript(secretGuardPath, JSON.stringify(atStripped), {
+      allowEmptyStdout: false,
+    });
+  }
   if (payload.tool_name === 'Bash') {
     await runGuardScript(gitGuardPath, payloadJson, { allowEmptyStdout: true });
   }
@@ -481,16 +519,20 @@ async function runSessionChecks(cwd: string): Promise<string | null> {
     }
     const trimmed = stdout.trim();
     if (!trimmed || trimmed === '{}') return null;
-    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      process.stderr.write('owo-guard: session-checks.sh returned non-object JSON\n');
+      return null;
+    }
+    const record = parsed as Record<string, unknown>;
     const hookOut =
-      parsed.hookSpecificOutput &&
-      typeof parsed.hookSpecificOutput === 'object' &&
-      !Array.isArray(parsed.hookSpecificOutput)
-        ? (parsed.hookSpecificOutput as Record<string, unknown>)
+      record.hookSpecificOutput &&
+      typeof record.hookSpecificOutput === 'object' &&
+      !Array.isArray(record.hookSpecificOutput)
+        ? (record.hookSpecificOutput as Record<string, unknown>)
         : undefined;
     const note =
-      hookOut?.additionalContext ?? parsed.additionalContext ?? parsed.systemMessage;
+      hookOut?.additionalContext ?? record.additionalContext ?? record.systemMessage;
     return typeof note === 'string' && note.trim().length > 0 ? note.trim() : null;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
