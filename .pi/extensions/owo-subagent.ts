@@ -1,7 +1,7 @@
 // OwO Harness Pi RPC subagent and Step-4 review runner (zero npm dependencies, Node built-ins only).
 // Registers deterministic Pi tools (owo_dispatch_ticket, owo_review_fanout) and /owo-drive command
-// driving isolated `pi --mode rpc --no-session` child processes over strict 0x0A LF JSONL.
-// Enforces OWO_PI_SUBAGENT=1, non-symlink owo-guard.ts, isolated git worktrees (RULE-034),
+// driving isolated `pi --mode rpc --no-session --no-extensions` child processes over strict 0x0A LF JSONL.
+// Enforces OWO_PI_SUBAGENT=1, OWO_ACTOR_TYPE=agent, non-symlink owo-guard.ts, isolated git worktrees (RULE-034),
 // exact file-set collision gating (RULE-053), ticket.sh claim/handoff fencing, and bounded abort teardown.
 
 import { spawn } from 'node:child_process';
@@ -12,11 +12,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export type TicketTier = 'Small' | 'Standard' | 'Operational' | 'Research';
-export type ThinkingLevel = 'low' | 'medium' | 'high';
-export type ReviewLaneId = 'correctness' | 'spec-standards' | 'smallest-fix' | 'blast-radius';
+type TicketTier = 'Small' | 'Standard' | 'Operational' | 'Research';
+type ThinkingLevel = 'low' | 'medium' | 'high';
+type ReviewLaneId = 'correctness' | 'spec-standards' | 'smallest-fix' | 'blast-radius';
 
-export type SubagentErrorCode =
+type SubagentErrorCode =
   | 'INVALID_INPUT'
   | 'GUARD_UNAVAILABLE'
   | 'RECURSION_BLOCKED'
@@ -31,33 +31,31 @@ export type SubagentErrorCode =
   | 'WORKER_TIMED_OUT'
   | 'WORKER_EXITED_EARLY';
 
-export class SubagentError extends Error {
+class SubagentError extends Error {
   code: SubagentErrorCode;
-  details?: Record<string, unknown>;
 
-  constructor(code: SubagentErrorCode, message: string, details?: Record<string, unknown>) {
+  constructor(code: SubagentErrorCode, message: string) {
     super(message);
     this.name = 'SubagentError';
     this.code = code;
-    this.details = details;
   }
 }
 
-export interface ReviewLaneSpec {
+interface ReviewLaneSpec {
   id: ReviewLaneId;
   filename: string;
   title: string;
   focus: string;
 }
 
-export interface ActiveSlot {
+interface ActiveSlot {
   issue: number;
   branch?: string;
   worktreePath?: string;
   ownedFiles: string[];
 }
 
-export interface TicketCandidate {
+interface TicketCandidate {
   issue: number;
   slug: string;
   tier: TicketTier | string;
@@ -68,29 +66,29 @@ export interface TicketCandidate {
   [key: string]: unknown;
 }
 
-export interface HeldTicket {
+interface HeldTicket {
   issue: number;
   reason: 'file_collision' | 'concurrency_limit';
   collidingWithIssues: number[];
   collidingFiles: string[];
 }
 
-export interface BlockedTicket {
+interface BlockedTicket {
   issue: number;
   blockers: number[];
 }
 
-export interface SelectionResult<T extends TicketCandidate = TicketCandidate> {
+interface SelectionResult<T extends TicketCandidate = TicketCandidate> {
   selected: T[];
   held: HeldTicket[];
   blocked: BlockedTicket[];
 }
 
-export type JsonlDecodeItem =
+type JsonlDecodeItem =
   | { ok: true; value: Record<string, unknown> }
   | { ok: false; error: string; raw: string };
 
-export interface PiRpcSessionOptions {
+interface PiRpcSessionOptions {
   prompt: string;
   cwd: string;
   thinking: ThinkingLevel;
@@ -105,9 +103,10 @@ export interface PiRpcSessionOptions {
   onEvent?: (event: Record<string, unknown>) => void;
 }
 
-export interface PiRpcResult {
+interface PiRpcResult {
   ok: boolean;
   status: 'completed' | 'aborted' | 'timed_out' | 'failed';
+  errorCode?: SubagentErrorCode;
   finalText: string;
   messages: unknown[];
   eventsCount: number;
@@ -121,7 +120,7 @@ export interface PiRpcResult {
   error?: string;
 }
 
-export interface ClaimOutcome {
+interface ClaimOutcome {
   ok: boolean;
   code?: 'CLAIM_CONFLICT' | 'CLAIM_FENCED' | 'CLAIM_ERROR';
   exitCode: number | null;
@@ -131,7 +130,7 @@ export interface ClaimOutcome {
   stderr: string;
 }
 
-export interface DispatchTicketOptions {
+interface DispatchTicketOptions {
   issue: number;
   slug: string;
   tier: TicketTier | string;
@@ -160,7 +159,7 @@ export interface DispatchTicketOptions {
   onEvent?: (event: Record<string, unknown>) => void;
 }
 
-export interface DispatchTicketResult {
+interface DispatchTicketResult {
   ok: boolean;
   status: 'pr_ready' | 'failed' | 'aborted' | 'timed_out' | 'fenced' | 'collision' | 'claim_conflict';
   code?: SubagentErrorCode;
@@ -179,7 +178,7 @@ export interface DispatchTicketResult {
   error?: string;
 }
 
-export interface ReviewFanoutOptions {
+interface ReviewFanoutOptions {
   issue: number;
   slug: string;
   tier?: TicketTier | string;
@@ -197,7 +196,7 @@ export interface ReviewFanoutOptions {
   extraEnv?: Record<string, string>;
 }
 
-export interface ReviewLaneResult {
+interface ReviewLaneResult {
   lane: ReviewLaneId;
   title: string;
   outputPath: string;
@@ -208,7 +207,7 @@ export interface ReviewLaneResult {
   error?: string;
 }
 
-export interface ReviewFanoutResult {
+interface ReviewFanoutResult {
   ok: boolean;
   issue: number;
   thinking: ThinkingLevel;
@@ -217,16 +216,19 @@ export interface ReviewFanoutResult {
   ratchetLines: string[];
 }
 
-export interface DriveLoopOptions<T extends TicketCandidate = TicketCandidate> {
+interface DriveLoopOptions<T extends TicketCandidate = TicketCandidate> {
   survey: () => Promise<T[]>;
-  dispatch: (ticket: T, activeSlots: ReadonlyArray<ActiveSlot>) => Promise<Record<string, unknown> & { ok: boolean; status?: string }>;
+  dispatch: (
+    ticket: T,
+    activeSlots: ReadonlyArray<ActiveSlot>,
+  ) => Promise<Record<string, unknown> & { ok: boolean; status?: string }>;
   onHandoff?: (ticket: T, result: Record<string, unknown>) => Promise<void>;
   maxConcurrency?: number;
   signal?: AbortSignal;
   onProgress?: (event: { kind: string; issue?: number; detail: string }) => void;
 }
 
-export interface DriveLoopResult {
+interface DriveLoopResult {
   completed: Array<{ issue: number; result: Record<string, unknown> }>;
   failed: Array<{ issue: number; result: Record<string, unknown> }>;
   blocked: BlockedTicket[];
@@ -234,18 +236,20 @@ export interface DriveLoopResult {
   aborted: boolean;
 }
 
-export interface SubagentRuntimeOptions {
+interface SubagentRuntimeOptions {
   piBin?: string;
   ticketScriptPath?: string;
   guardExtensionPath?: string;
+  subagentExtensionPath?: string;
   currentDepth?: number;
   env?: NodeJS.ProcessEnv;
 }
 
-export interface SubagentRuntime {
+interface SubagentRuntime {
   piBin: string;
   ticketScriptPath: string;
   guardExtensionPath: string;
+  subagentExtensionPath: string;
   currentDepth: number;
   env: NodeJS.ProcessEnv;
   activeSlots: Map<number, ActiveSlot>;
@@ -300,38 +304,38 @@ interface PiExtensionAPI {
   ): void;
 }
 
-const currentDir = path.dirname(fileURLToPath(import.meta.url));
+const currentFilePath = fileURLToPath(import.meta.url);
+const currentDir = path.dirname(currentFilePath);
 const pluginRoot = path.resolve(currentDir, '../..');
 const defaultGuardExtensionPath = path.join(pluginRoot, '.pi', 'extensions', 'owo-guard.ts');
 const defaultTicketScriptPath = path.join(pluginRoot, 'tools', 'ticket', 'ticket.sh');
 
-// Maximum single JSONL frame size (4 MiB) to guard against unbounded memory growth on runaway stdout.
 const MAX_RPC_LINE_BYTES = 4 * 1024 * 1024;
-// Default wall-clock budget for a ticket worker RPC session (30 minutes).
+const MAX_CAPTURED_MESSAGES = 128;
+const MAX_PROTOCOL_ERRORS = 32;
+const MAX_TOOL_TEXT_BYTES = 16 * 1024;
+// Node timers clamp values above signed 32-bit max to 1ms, so enforce <= 2^31-1.
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_WORKER_TIMEOUT_MS = 30 * 60 * 1000;
-// Default wall-clock budget for a single Step-4 review lane (10 minutes).
 const DEFAULT_REVIEW_TIMEOUT_MS = 10 * 60 * 1000;
-// Grace period after sending RPC {"type":"abort"} before escalating to SIGTERM.
 const DEFAULT_ABORT_GRACE_MS = 5_000;
-// Grace period after SIGTERM before escalating to SIGKILL on the child process group.
 const DEFAULT_TERM_GRACE_MS = 2_000;
 // Brief settle delay after agent_end in case Pi immediately begins auto-retry or compaction.
 const DEFAULT_SETTLE_GRACE_MS = 50;
-// Timeout for short helper commands (git worktree, ticket.sh, gh).
 const DEFAULT_CMD_TIMEOUT_MS = 30_000;
-// Bounded stdout/stderr capture per helper process (256 KiB).
 const MAX_HELPER_OUTPUT_BYTES = 256 * 1024;
-// Default concurrent ticket workers for /owo-drive.
 const DEFAULT_MAX_CONCURRENCY = 4;
-// Hard upper cap on parallel ticket workers to prevent runaway fan-out.
 const MAX_CONCURRENCY_LIMIT = 16;
 // Maximum nesting depth: driver (0) -> ticket worker (1) -> Step-4 review worker (2).
 const MAX_SUBAGENT_DEPTH = 2;
+const MIN_CLAIM_TTL_MINUTES = 5;
+const MAX_CLAIM_TTL_MINUTES = 480;
 
 const CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
 const REPO_SLUG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*\/[A-Za-z0-9_][A-Za-z0-9._-]*$/;
 const HANDLE_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const ACTOR_RE = /^[a-z0-9][a-z0-9._@/-]{0,127}$/;
+// Matches tools/ticket/ownership.py ACTOR_RE (max 96 chars).
+const ACTOR_RE = /^[a-z0-9][a-z0-9._@/-]{0,95}$/;
 const REF_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 const RATCHET_LINE_RE = /^\s*(?:[-*]\s*)?(ratchet-candidate:[^\n]+|ratchet:\s*none[^\n]*)$/gim;
 
@@ -344,7 +348,7 @@ const TIER_THINKING_MAP: Record<string, ThinkingLevel> = Object.freeze(
   }),
 );
 
-export const REVIEW_LANES: ReadonlyArray<ReviewLaneSpec> = Object.freeze([
+const REVIEW_LANES: ReadonlyArray<ReviewLaneSpec> = Object.freeze([
   Object.freeze({
     id: 'correctness',
     filename: '01-correctness.md',
@@ -418,6 +422,25 @@ function resolveOwoHome(env: NodeJS.ProcessEnv = process.env): string | null {
   return dotOwo;
 }
 
+// Matches scripts/lib/git_guard.py BRANCH_HANDLE parsing (supports optional `export ` and inline `# comment`).
+function parseBranchHandleLine(rawLine: string): string | null {
+  const line = rawLine.trim();
+  if (!line || line.startsWith('#')) return null;
+  const match = /^(?:export\s+)?BRANCH_HANDLE\s*=\s*(.+)$/.exec(line);
+  if (!match) return null;
+  let value = match[1].trim();
+  if (value.startsWith('"') || value.startsWith("'")) {
+    const quote = value[0];
+    const endIdx = value.indexOf(quote, 1);
+    value = endIdx > 0 ? value.slice(1, endIdx) : value.slice(1);
+  } else {
+    const commentIdx = value.indexOf('#');
+    if (commentIdx >= 0) value = value.slice(0, commentIdx);
+  }
+  const clean = value.trim().toLowerCase();
+  return HANDLE_RE.test(clean) && !clean.includes('..') ? clean : null;
+}
+
 function resolveBranchHandle(explicit: string | undefined, env: NodeJS.ProcessEnv): string {
   if (explicit !== undefined) {
     const clean = explicit.trim().toLowerCase();
@@ -438,15 +461,8 @@ function resolveBranchHandle(explicit: string | undefined, env: NodeJS.ProcessEn
     try {
       const content = fs.readFileSync(machineEnvPath, 'utf8');
       for (const rawLine of content.split('\n')) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('#')) continue;
-        const match = /^BRANCH_HANDLE=(.+)$/.exec(line);
-        if (match) {
-          const val = match[1].trim().replace(/^['"]|['"]$/g, '').toLowerCase();
-          if (HANDLE_RE.test(val) && !val.includes('..')) {
-            return val;
-          }
-        }
+        const parsed = parseBranchHandleLine(rawLine);
+        if (parsed) return parsed;
       }
     } catch (error) {
       if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') {
@@ -463,7 +479,7 @@ function resolveBranchHandle(explicit: string | undefined, env: NodeJS.ProcessEn
 
 function defaultHostSlug(): string {
   try {
-    const host = os.hostname().toLowerCase().replace(/[^a-z0-9.-]/g, '');
+    const host = os.hostname().toLowerCase().replace(/[^a-z0-9.-]/g, '').slice(0, 32);
     return host || 'localhost';
   } catch (error) {
     logErr('failed to resolve hostname', error);
@@ -499,14 +515,56 @@ function validateRefName(ref: string | undefined, label: string): string | undef
   return trimmed;
 }
 
-export function validateIssueNumber(issue: unknown): number {
+function validatePositiveMs(value: number | undefined, fallback: number, label: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > MAX_TIMEOUT_MS) {
+    throw new SubagentError('INVALID_INPUT', `${label} must be an integer in 1..${MAX_TIMEOUT_MS}, got ${String(value)}`);
+  }
+  return value;
+}
+
+function validateModelName(model: string | undefined): string | undefined {
+  if (model === undefined) return undefined;
+  const trimmed = model.trim();
+  if (!trimmed) return undefined;
+  if (CONTROL_OR_BIDI_RE.test(trimmed) || trimmed.startsWith('-')) {
+    throw new SubagentError('INVALID_INPUT', `invalid model '${model}'`);
+  }
+  return trimmed;
+}
+
+function validateTtlMinutes(ttl: number | undefined): number | undefined {
+  if (ttl === undefined) return undefined;
+  if (
+    typeof ttl !== 'number' ||
+    !Number.isSafeInteger(ttl) ||
+    ttl < MIN_CLAIM_TTL_MINUTES ||
+    ttl > MAX_CLAIM_TTL_MINUTES
+  ) {
+    throw new SubagentError(
+      'INVALID_INPUT',
+      `ttlMinutes must be an integer in ${MIN_CLAIM_TTL_MINUTES}..${MAX_CLAIM_TTL_MINUTES}, got ${String(ttl)}`,
+    );
+  }
+  return ttl;
+}
+
+function validateSingleLine(value: string | undefined, label: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (value.trim().length === 0 || value.includes('\n') || value.includes('\r') || CONTROL_OR_BIDI_RE.test(value)) {
+    throw new SubagentError('INVALID_INPUT', `${label} must be a non-empty single-line string`);
+  }
+  return value.trim();
+}
+
+function validateIssueNumber(issue: unknown): number {
   if (typeof issue !== 'number' || !Number.isSafeInteger(issue) || issue <= 0) {
     throw new SubagentError('INVALID_INPUT', `issue must be a positive integer, got ${String(issue)}`);
   }
   return issue;
 }
 
-export function sanitizeSlug(raw: unknown): string {
+function sanitizeSlug(raw: unknown): string {
   if (typeof raw !== 'string') {
     throw new SubagentError('INVALID_INPUT', 'slug must be a non-empty string');
   }
@@ -647,7 +705,7 @@ export function selectDispatchableTickets<T extends TicketCandidate>(
     );
   }
 
-  const activeIssueIds = new Set(activeSlots.map((slot) => slot.issue));
+  const seenIssues = new Set(activeSlots.map((slot) => slot.issue));
   const reservedSlots: Array<{ issue: number; files: string[] }> = activeSlots.map((slot) => ({
     issue: slot.issue,
     files: effectiveOwnedFiles(slot.ownedFiles, repoRoot),
@@ -659,9 +717,10 @@ export function selectDispatchableTickets<T extends TicketCandidate>(
   const blocked: BlockedTicket[] = [];
 
   for (const candidate of sorted) {
-    if (activeIssueIds.has(candidate.issue)) {
+    if (seenIssues.has(candidate.issue)) {
       continue;
     }
+    seenIssues.add(candidate.issue);
     if (candidate.blockers && candidate.blockers.length > 0) {
       blocked.push({ issue: candidate.issue, blockers: [...candidate.blockers] });
       continue;
@@ -742,7 +801,7 @@ export function parseOwnedFilesFromIssueBody(body: string): string[] {
   return normalizeOwnedFileList(files);
 }
 
-export function extractRatchetCandidates(markdown: string): string[] {
+function extractRatchetCandidates(markdown: string): string[] {
   const found: string[] = [];
   let match: RegExpExecArray | null;
   RATCHET_LINE_RE.lastIndex = 0;
@@ -755,7 +814,7 @@ export function extractRatchetCandidates(markdown: string): string[] {
   return found;
 }
 
-export function parseDriveCommandArgs(rawArgs: string | undefined): {
+function parseDriveCommandArgs(rawArgs: string | undefined): {
   ok: true;
   repo?: string;
   maxConcurrency: number;
@@ -809,8 +868,8 @@ export function parseDriveCommandArgs(rawArgs: string | undefined): {
     } else if (tok === '--timeout-ms') {
       const next = tokens[i + 1];
       const parsed = next ? Number(next) : NaN;
-      if (!Number.isSafeInteger(parsed) || parsed < 100) {
-        return { ok: false, error: '--timeout-ms must be an integer >= 100' };
+      if (!Number.isSafeInteger(parsed) || parsed < 100 || parsed > MAX_TIMEOUT_MS) {
+        return { ok: false, error: `--timeout-ms must be an integer in 100..${MAX_TIMEOUT_MS}` };
       }
       timeoutMs = parsed;
       i += 1;
@@ -963,13 +1022,13 @@ function terminateProcessGroup(child: ChildProcess, signal: NodeJS.Signals): voi
   try {
     child.kill(signal);
   } catch (error) {
-    if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ESRCH') {
+    if (!error || typeof error === 'object' || !('code' in error) || error.code !== 'ESRCH') {
       logErr(`failed to send ${signal} to child ${child.pid}`, error);
     }
   }
 }
 
-export class ActiveProcessRegistry {
+class ActiveProcessRegistry {
   private entries = new Set<{ abort: () => Promise<void> }>();
 
   register(entry: { abort: () => Promise<void> }): () => void {
@@ -979,18 +1038,14 @@ export class ActiveProcessRegistry {
     };
   }
 
-  size(): number {
-    return this.entries.size;
-  }
-
   async shutdownAll(): Promise<void> {
     const active = [...this.entries];
     await Promise.allSettled(active.map((entry) => entry.abort()));
   }
 }
 
-export function verifyGuardExtension(guardPath: string): string {
-  const resolved = path.resolve(guardPath);
+function verifyRegularExtensionFile(extPath: string, label: string): string {
+  const resolved = path.resolve(extPath);
   let stats: fs.Stats;
   try {
     stats = fs.lstatSync(resolved);
@@ -998,22 +1053,95 @@ export function verifyGuardExtension(guardPath: string): string {
     const detail = error instanceof Error ? error.message : String(error);
     throw new SubagentError(
       'GUARD_UNAVAILABLE',
-      `required owo-guard.ts extension unavailable at ${resolved}: ${detail}`,
+      `required ${label} extension unavailable at ${resolved}: ${detail}`,
     );
   }
   if (stats.isSymbolicLink()) {
     throw new SubagentError(
       'GUARD_UNAVAILABLE',
-      `refusing symlinked owo-guard.ts extension at ${resolved} (fail-closed)`,
+      `refusing symlinked ${label} extension at ${resolved} (fail-closed)`,
     );
   }
   if (!stats.isFile()) {
     throw new SubagentError(
       'GUARD_UNAVAILABLE',
-      `owo-guard.ts path is not a regular file: ${resolved} (fail-closed)`,
+      `${label} path is not a regular file: ${resolved} (fail-closed)`,
     );
   }
   return resolved;
+}
+
+// Resolve canonical path through the deepest existing ancestor so macOS /tmp->/private/tmp and ancestor symlinks are normalized.
+function canonicalizePath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  const trailing: string[] = [];
+  let cursor = resolved;
+  while (true) {
+    try {
+      const real = fs.realpathSync(cursor);
+      return trailing.length === 0 ? real : path.join(real, ...trailing.reverse());
+    } catch (error) {
+      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ENOENT') {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new SubagentError('INVALID_INPUT', `cannot resolve path '${targetPath}': ${detail}`);
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return resolved;
+      }
+      trailing.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+function isSameOrInsidePath(candidate: string, ancestor: string): boolean {
+  const a = candidate.toLowerCase();
+  const b = ancestor.toLowerCase();
+  return a === b || a.startsWith(`${b}${path.sep}`);
+}
+
+// Enforce RULE-036/RULE-039 on filesystem-writing custom Pi tools (owo-guard.ts secret-guard.sh does not inspect custom tool keys).
+function assertSafeWritableRoot(targetPath: string, label: string, env: NodeJS.ProcessEnv): string {
+  if (typeof targetPath !== 'string' || targetPath.trim().length === 0 || CONTROL_OR_BIDI_RE.test(targetPath)) {
+    throw new SubagentError('INVALID_INPUT', `invalid ${label} path`);
+  }
+  const canonical = canonicalizePath(targetPath);
+  const rootDir = path.parse(canonical).root;
+  if (canonical === rootDir) {
+    throw new SubagentError('INVALID_INPUT', `${label} cannot be filesystem root '${canonical}'`);
+  }
+
+  const forbidden: Array<{ path: string; reason: string }> = [
+    { path: canonicalizePath(pluginRoot), reason: 'RULE-039 plugin root is read-only' },
+  ];
+  const owoHome = resolveOwoHome(env);
+  if (owoHome) {
+    forbidden.push(
+      { path: canonicalizePath(path.join(owoHome, 'repos')), reason: 'RULE-039 $OWO_HOME/repos is read-only' },
+      { path: canonicalizePath(path.join(owoHome, 'credentials')), reason: 'RULE-036 $OWO_HOME/credentials is protected' },
+    );
+  }
+  const home = safeHomedir(env);
+  if (home) {
+    const realHome = canonicalizePath(home);
+    if (canonical.toLowerCase() === realHome.toLowerCase()) {
+      throw new SubagentError('INVALID_INPUT', `${label} cannot be HOME directory '${canonical}'`);
+    }
+    for (const secretDir of ['.ssh', '.aws', '.gnupg']) {
+      forbidden.push({
+        path: canonicalizePath(path.join(home, secretDir)),
+        reason: `RULE-036 ~/${secretDir} is protected`,
+      });
+    }
+  }
+
+  for (const rule of forbidden) {
+    if (isSameOrInsidePath(canonical, rule.path)) {
+      throw new SubagentError('INVALID_INPUT', `refusing ${label} '${targetPath}': ${rule.reason}`);
+    }
+  }
+  return canonical;
 }
 
 function resolveCurrentDepth(env: NodeJS.ProcessEnv): number {
@@ -1030,6 +1158,7 @@ export function createSubagentRuntime(options: SubagentRuntimeOptions = {}): Sub
     piBin: options.piBin ?? env.OWO_PI_BIN ?? 'pi',
     ticketScriptPath: options.ticketScriptPath ?? defaultTicketScriptPath,
     guardExtensionPath: options.guardExtensionPath ?? defaultGuardExtensionPath,
+    subagentExtensionPath: options.subagentExtensionPath ?? currentFilePath,
     currentDepth: options.currentDepth ?? resolveCurrentDepth(env),
     env,
     activeSlots: new Map<number, ActiveSlot>(),
@@ -1070,40 +1199,51 @@ export async function runPiRpcSession(
     );
   }
 
-  const verifiedGuard = verifyGuardExtension(runtime.guardExtensionPath);
-  const timeoutMs = options.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS;
-  const abortGraceMs = options.abortGraceMs ?? DEFAULT_ABORT_GRACE_MS;
-  const termGraceMs = options.termGraceMs ?? DEFAULT_TERM_GRACE_MS;
-  const settleGraceMs = options.settleGraceMs ?? DEFAULT_SETTLE_GRACE_MS;
+  const verifiedGuard = verifyRegularExtensionFile(runtime.guardExtensionPath, 'owo-guard.ts');
+  const verifiedSubagent =
+    nextDepth < MAX_SUBAGENT_DEPTH
+      ? verifyRegularExtensionFile(runtime.subagentExtensionPath, 'owo-subagent.ts')
+      : null;
 
+  const model = validateModelName(options.model);
+  const timeoutMs = validatePositiveMs(options.timeoutMs, DEFAULT_WORKER_TIMEOUT_MS, 'timeoutMs');
+  const abortGraceMs = validatePositiveMs(options.abortGraceMs, DEFAULT_ABORT_GRACE_MS, 'abortGraceMs');
+  const termGraceMs = validatePositiveMs(options.termGraceMs, DEFAULT_TERM_GRACE_MS, 'termGraceMs');
+  const settleGraceMs = validatePositiveMs(options.settleGraceMs, DEFAULT_SETTLE_GRACE_MS, 'settleGraceMs');
+
+  // --no-extensions prevents duplicate owo-guard.ts loading and blocks untrusted worktree extensions.
   const args = [
     '--mode',
     'rpc',
     '--no-session',
+    '--no-extensions',
     '--thinking',
     options.thinking,
     '--extension',
     verifiedGuard,
   ];
-  if (options.model) {
-    if (CONTROL_OR_BIDI_RE.test(options.model) || options.model.startsWith('-')) {
-      throw new SubagentError('INVALID_INPUT', `invalid model '${options.model}'`);
-    }
-    args.push('--model', options.model);
+  if (verifiedSubagent) {
+    args.push('--extension', verifiedSubagent);
+  }
+  if (model) {
+    args.push('--model', model);
   }
 
-  // OWO_PI_SUBAGENT=1 and OWO_PI_SUBAGENT_DEPTH are enforced last so caller extraEnv cannot strip them.
+  // Force subagent invariants last and strip driver OWO_SESSION_ID so workers cannot collide with driver session/claims.
   const childEnv: NodeJS.ProcessEnv = {
     ...runtime.env,
     ...(options.extraEnv ?? {}),
     OWO_PI_SUBAGENT: '1',
     OWO_PI_SUBAGENT_DEPTH: String(nextDepth),
+    OWO_ACTOR_TYPE: 'agent',
   };
+  delete childEnv.OWO_SESSION_ID;
 
   if (options.signal?.aborted) {
     return {
       ok: false,
       status: 'aborted',
+      errorCode: 'WORKER_ABORTED',
       finalText: '',
       messages: [],
       eventsCount: 0,
@@ -1140,15 +1280,19 @@ export async function runPiRpcSession(
     const decoder = new LfJsonlDecoder(MAX_RPC_LINE_BYTES);
     const promptReqId = `prompt-${crypto.randomBytes(4).toString('hex')}`;
 
+    const clearEscalationTimers = (): void => {
+      if (abortGraceTimer) clearTimeout(abortGraceTimer);
+      if (termGraceTimer) clearTimeout(termGraceTimer);
+      abortGraceTimer = null;
+      termGraceTimer = null;
+    };
+
     const clearAllTimers = (): void => {
       if (wallTimer) clearTimeout(wallTimer);
       if (settleTimer) clearTimeout(settleTimer);
-      if (abortGraceTimer) clearTimeout(abortGraceTimer);
-      if (termGraceTimer) clearTimeout(termGraceTimer);
       wallTimer = null;
       settleTimer = null;
-      abortGraceTimer = null;
-      termGraceTimer = null;
+      clearEscalationTimers();
     };
 
     let child: ChildProcess;
@@ -1164,6 +1308,7 @@ export async function runPiRpcSession(
       resolve({
         ok: false,
         status: 'failed',
+        errorCode: 'WORKER_EXITED_EARLY',
         finalText: '',
         messages: [],
         eventsCount: 0,
@@ -1179,17 +1324,8 @@ export async function runPiRpcSession(
       return;
     }
 
-    const initiateAbort = (reason: 'aborted' | 'timed_out'): void => {
-      if (settled || abortReason !== null) return;
-      abortReason = reason;
-      if (settleTimer) {
-        clearTimeout(settleTimer);
-        settleTimer = null;
-      }
-
-      const abortReqId = `abort-${crypto.randomBytes(4).toString('hex')}`;
-      abortSent = writeRpcLine(child, { id: abortReqId, type: 'abort' });
-
+    const armEscalationTimers = (): void => {
+      clearEscalationTimers();
       abortGraceTimer = setTimeout(() => {
         if (settled) return;
         escalatedSignal = 'SIGTERM';
@@ -1206,31 +1342,33 @@ export async function runPiRpcSession(
       }, abortGraceMs);
     };
 
-    const markCompleteAndClose = (): void => {
+    const initiateAbort = (reason: 'aborted' | 'timed_out'): void => {
+      if (settled || abortReason !== null) return;
+      abortReason = reason;
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      const abortReqId = `abort-${crypto.randomBytes(4).toString('hex')}`;
+      abortSent = writeRpcLine(child, { id: abortReqId, type: 'abort' });
+      armEscalationTimers();
+    };
+
+    const markCompleteAndClose = (flushing: boolean): void => {
       if (settled || completionMarked || abortReason !== null) return;
       completionMarked = true;
       if (settleTimer) {
         clearTimeout(settleTimer);
         settleTimer = null;
       }
+      if (flushing) return;
       try {
         child.stdin?.end();
       } catch (error) {
         logErr('failed to close RPC stdin on completion', error);
       }
       // Guard against a child that ignores EOF on stdin after settling.
-      abortGraceTimer = setTimeout(() => {
-        if (settled) return;
-        escalatedSignal = 'SIGTERM';
-        terminateProcessGroup(child, 'SIGTERM');
-        termGraceTimer = setTimeout(() => {
-          if (settled) return;
-          escalatedSignal = 'SIGKILL';
-          terminateProcessGroup(child, 'SIGKILL');
-          child.stdout?.destroy();
-          child.stderr?.destroy();
-        }, termGraceMs);
-      }, abortGraceMs);
+      armEscalationTimers();
     };
 
     const onExternalAbort = (): void => {
@@ -1249,164 +1387,44 @@ export async function runPiRpcSession(
       },
     });
 
-    const finalize = (code: number | null, signal: NodeJS.Signals | null, spawnErr?: string): void => {
-      if (settled) return;
-      settled = true;
-      clearAllTimers();
-      options.signal?.removeEventListener('abort', onExternalAbort);
-      unregisterProcess();
-      exitResolve?.();
-
-      for (const item of decoder.flush()) {
-        handleDecodedItem(item);
-      }
-
-      const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim();
-      const durationMs = Date.now() - startedAt;
-
-      if (spawnErr) {
-        resolve({
-          ok: false,
-          status: 'failed',
-          finalText,
-          messages,
-          eventsCount,
-          protocolErrors,
-          stderr: stderrText,
-          exitCode: code,
-          signal,
-          escalatedSignal,
-          abortSent,
-          durationMs,
-          error: spawnErr,
-        });
-        return;
-      }
-
-      if (abortReason === 'timed_out') {
-        resolve({
-          ok: false,
-          status: 'timed_out',
-          finalText,
-          messages,
-          eventsCount,
-          protocolErrors,
-          stderr: stderrText,
-          exitCode: code,
-          signal,
-          escalatedSignal,
-          abortSent,
-          durationMs,
-          error: `Pi RPC worker timed out after ${timeoutMs}ms`,
-        });
-        return;
-      }
-
-      if (abortReason === 'aborted') {
-        resolve({
-          ok: false,
-          status: 'aborted',
-          finalText,
-          messages,
-          eventsCount,
-          protocolErrors,
-          stderr: stderrText,
-          exitCode: code,
-          signal,
-          escalatedSignal,
-          abortSent,
-          durationMs,
-          error: 'Pi RPC worker aborted',
-        });
-        return;
-      }
-
-      if (rpcError) {
-        resolve({
-          ok: false,
-          status: 'failed',
-          finalText,
-          messages,
-          eventsCount,
-          protocolErrors,
-          stderr: stderrText,
-          exitCode: code,
-          signal,
-          escalatedSignal,
-          abortSent,
-          durationMs,
-          error: rpcError,
-        });
-        return;
-      }
-
-      if (protocolErrors.length > 0) {
-        resolve({
-          ok: false,
-          status: 'failed',
-          finalText,
-          messages,
-          eventsCount,
-          protocolErrors,
-          stderr: stderrText,
-          exitCode: code,
-          signal,
-          escalatedSignal,
-          abortSent,
-          durationMs,
-          error: protocolErrors[0],
-        });
-        return;
-      }
-
-      const ok = completionMarked && code === 0;
-      resolve({
-        ok,
-        status: ok ? 'completed' : 'failed',
-        finalText,
-        messages,
-        eventsCount,
-        protocolErrors,
-        stderr: stderrText,
-        exitCode: code,
-        signal,
-        escalatedSignal,
-        abortSent,
-        durationMs,
-        error: ok
-          ? undefined
-          : !completionMarked
-            ? `Pi RPC worker exited before agent_settled/agent_end (code=${code ?? 'null'}, signal=${signal ?? 'none'})`
-            : `Pi RPC worker exited with code ${code ?? 'null'}`,
-      });
-    };
-
-    const handleDecodedItem = (item: JsonlDecodeItem): void => {
+    const handleDecodedItem = (item: JsonlDecodeItem, flushing: boolean): void => {
       if (!item.ok) {
-        protocolErrors.push(item.error);
+        if (protocolErrors.length < MAX_PROTOCOL_ERRORS) {
+          protocolErrors.push(item.error);
+        }
         return;
       }
       const ev = item.value;
       eventsCount += 1;
-      options.onEvent?.(ev);
+      if (options.onEvent) {
+        try {
+          options.onEvent(ev);
+        } catch (error) {
+          logErr('onEvent callback threw', error);
+        }
+      }
 
       const evType = typeof ev.type === 'string' ? ev.type : '';
 
       if (evType === 'response' && ev.id === promptReqId && ev.success === false) {
         rpcError = typeof ev.error === 'string' ? ev.error : 'prompt RPC command failed';
-        initiateAbort('aborted');
+        if (!flushing) initiateAbort('aborted');
         return;
       }
 
       if (evType === 'extension_ui_request' && typeof ev.id === 'string') {
         // Headless RPC worker has no human TUI; cancel UI requests immediately to prevent deadlock.
-        writeRpcLine(child, { type: 'extension_ui_response', id: ev.id, cancelled: true });
+        if (!flushing) {
+          writeRpcLine(child, { type: 'extension_ui_response', id: ev.id, cancelled: true });
+        }
         return;
       }
 
       if (evType === 'message_end' && ev.message && typeof ev.message === 'object') {
         const msg = ev.message as Record<string, unknown>;
-        messages.push(msg);
+        if (messages.length < MAX_CAPTURED_MESSAGES) {
+          messages.push(msg);
+        }
         if (msg.role === 'assistant') {
           const text = extractMessageText(msg);
           if (text) finalText = text;
@@ -1429,14 +1447,16 @@ export async function runPiRpcSession(
 
       if (evType === 'agent_settled') {
         if (abortReason !== null) {
-          try {
-            child.stdin?.end();
-          } catch (error) {
-            logErr('failed to close stdin after abort settle', error);
+          if (!flushing) {
+            try {
+              child.stdin?.end();
+            } catch (error) {
+              logErr('failed to close stdin after abort settle', error);
+            }
           }
           return;
         }
-        markCompleteAndClose();
+        markCompleteAndClose(flushing);
         return;
       }
 
@@ -1450,10 +1470,12 @@ export async function runPiRpcSession(
           }
         }
         if (abortReason !== null) {
-          try {
-            child.stdin?.end();
-          } catch (error) {
-            logErr('failed to close stdin after abort agent_end', error);
+          if (!flushing) {
+            try {
+              child.stdin?.end();
+            } catch (error) {
+              logErr('failed to close stdin after abort agent_end', error);
+            }
           }
           return;
         }
@@ -1462,13 +1484,83 @@ export async function runPiRpcSession(
           ev.autoRetry === true ||
           ev.compacting === true ||
           ev.settled === false;
-        if (!willContinue && !settleTimer) {
-          settleTimer = setTimeout(() => {
-            settleTimer = null;
-            markCompleteAndClose();
-          }, settleGraceMs);
+        if (!willContinue) {
+          if (flushing) {
+            markCompleteAndClose(true);
+          } else if (!settleTimer) {
+            settleTimer = setTimeout(() => {
+              settleTimer = null;
+              markCompleteAndClose(false);
+            }, settleGraceMs);
+          }
         }
       }
+    };
+
+    const finalize = (code: number | null, signal: NodeJS.Signals | null, spawnErr?: string): void => {
+      if (settled) return;
+      // Flush any trailing unterminated frame before marking settled so completion events are not dropped.
+      for (const item of decoder.flush()) {
+        handleDecodedItem(item, true);
+      }
+      settled = true;
+      clearAllTimers();
+      options.signal?.removeEventListener('abort', onExternalAbort);
+      unregisterProcess();
+      exitResolve?.();
+
+      const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim();
+      const durationMs = Date.now() - startedAt;
+
+      let ok = false;
+      let status: PiRpcResult['status'] = 'failed';
+      let errorCode: SubagentErrorCode | undefined;
+      let error: string | undefined;
+
+      if (spawnErr) {
+        errorCode = 'WORKER_EXITED_EARLY';
+        error = spawnErr;
+      } else if (rpcError) {
+        // Evaluate rpcError before abortReason so RPC command failures are not masked by abort teardown.
+        errorCode = 'RPC_COMMAND_FAILED';
+        error = rpcError;
+      } else if (protocolErrors.length > 0) {
+        errorCode = 'RPC_PROTOCOL_ERROR';
+        error = protocolErrors[0];
+      } else if (abortReason === 'timed_out') {
+        status = 'timed_out';
+        errorCode = 'WORKER_TIMED_OUT';
+        error = `Pi RPC worker timed out after ${timeoutMs}ms`;
+      } else if (abortReason === 'aborted') {
+        status = 'aborted';
+        errorCode = 'WORKER_ABORTED';
+        error = 'Pi RPC worker aborted';
+      } else if (completionMarked && code === 0) {
+        ok = true;
+        status = 'completed';
+      } else {
+        errorCode = 'WORKER_EXITED_EARLY';
+        error = !completionMarked
+          ? `Pi RPC worker exited before agent_settled/agent_end (code=${code ?? 'null'}, signal=${signal ?? 'none'})`
+          : `Pi RPC worker exited with code ${code ?? 'null'}`;
+      }
+
+      resolve({
+        ok,
+        status,
+        errorCode,
+        finalText,
+        messages,
+        eventsCount,
+        protocolErrors,
+        stderr: stderrText,
+        exitCode: code,
+        signal,
+        escalatedSignal,
+        abortSent,
+        durationMs,
+        error,
+      });
     };
 
     wallTimer = setTimeout(() => {
@@ -1477,7 +1569,7 @@ export async function runPiRpcSession(
 
     child.stdout?.on('data', (chunk: Buffer) => {
       for (const item of decoder.push(chunk)) {
-        handleDecodedItem(item);
+        handleDecodedItem(item, false);
       }
     });
 
@@ -1611,12 +1703,18 @@ function mapTicketExitCode(code: number | null): 'CLAIM_CONFLICT' | 'CLAIM_FENCE
   return 'CLAIM_ERROR';
 }
 
+function claimStatusFromCode(code: ClaimOutcome['code']): 'fenced' | 'claim_conflict' | 'failed' {
+  if (code === 'CLAIM_FENCED') return 'fenced';
+  if (code === 'CLAIM_CONFLICT') return 'claim_conflict';
+  return 'failed';
+}
+
 async function runTicketCli(
   runtime: SubagentRuntime,
   args: string[],
   cwd: string,
 ): Promise<ClaimOutcome> {
-  // Run executable directly so both bash scripts and Node test stubs execute cleanly.
+  // Run executable directly so both bash scripts and wrapper stubs execute cleanly.
   const isExec = (() => {
     try {
       fs.accessSync(runtime.ticketScriptPath, fs.constants.X_OK);
@@ -1705,7 +1803,22 @@ async function resolveWorktreeBaseRef(
   throw new SubagentError('WORKTREE_ERROR', `unable to resolve base ref in ${repoPath}`);
 }
 
-export async function createTicketWorktree(
+function assertWorktreeOutsideRepo(repoPath: string, worktreePath: string, env: NodeJS.ProcessEnv): {
+  canonicalRepo: string;
+  canonicalWorktree: string;
+} {
+  const canonicalRepo = canonicalizePath(repoPath);
+  const canonicalWorktree = assertSafeWritableRoot(worktreePath, 'worktreePath', env);
+  if (isSameOrInsidePath(canonicalWorktree, canonicalRepo) || isSameOrInsidePath(canonicalRepo, canonicalWorktree)) {
+    throw new SubagentError(
+      'WORKTREE_ERROR',
+      `worktreePath '${canonicalWorktree}' must sit outside tracked repo '${canonicalRepo}' (RULE-034)`,
+    );
+  }
+  return { canonicalRepo, canonicalWorktree };
+}
+
+async function createTicketWorktree(
   options: {
     repoPath: string;
     worktreePath: string;
@@ -1715,42 +1828,38 @@ export async function createTicketWorktree(
   },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ worktreePath: string; branch: string; baseRef: string }> {
-  const resolvedRepo = path.resolve(options.repoPath);
-  const resolvedWorktree = path.resolve(options.worktreePath);
-
-  if (resolvedWorktree === resolvedRepo || resolvedWorktree.startsWith(`${resolvedRepo}${path.sep}`)) {
-    throw new SubagentError(
-      'WORKTREE_ERROR',
-      `worktreePath '${resolvedWorktree}' must sit outside tracked repo '${resolvedRepo}' (RULE-034)`,
-    );
+  const branch = validateRefName(options.branch, 'branch');
+  if (!branch) {
+    throw new SubagentError('INVALID_INPUT', 'branch is required');
   }
-  if (fs.existsSync(resolvedWorktree)) {
-    throw new SubagentError('WORKTREE_ERROR', `worktreePath already exists: ${resolvedWorktree}`);
+  const { canonicalRepo, canonicalWorktree } = assertWorktreeOutsideRepo(options.repoPath, options.worktreePath, env);
+  if (fs.existsSync(canonicalWorktree)) {
+    throw new SubagentError('WORKTREE_ERROR', `worktreePath already exists: ${canonicalWorktree}`);
   }
 
   const baseRef = await resolveWorktreeBaseRef(
-    resolvedRepo,
+    canonicalRepo,
     validateRefName(options.baseRef, 'baseRef'),
     Boolean(options.skipFetch),
     env,
   );
 
-  fs.mkdirSync(path.dirname(resolvedWorktree), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.dirname(canonicalWorktree), { recursive: true, mode: 0o700 });
   const addRes = await runHelperCommand(
     'git',
-    ['-C', resolvedRepo, 'worktree', 'add', '-b', options.branch, resolvedWorktree, baseRef],
+    ['-C', canonicalRepo, 'worktree', 'add', '-b', branch, '--', canonicalWorktree, baseRef],
     { env },
   );
   if (addRes.code !== 0) {
     throw new SubagentError(
       'WORKTREE_ERROR',
-      `git worktree add failed for ${options.branch}: ${addRes.stderr || addRes.error || 'unknown error'}`,
+      `git worktree add failed for ${branch}: ${addRes.stderr || addRes.error || 'unknown error'}`,
     );
   }
-  return { worktreePath: resolvedWorktree, branch: options.branch, baseRef };
+  return { worktreePath: canonicalWorktree, branch, baseRef };
 }
 
-export async function removeTicketWorktree(
+async function removeTicketWorktree(
   options: {
     repoPath: string;
     worktreePath: string;
@@ -1759,31 +1868,32 @@ export async function removeTicketWorktree(
   },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
-  const resolvedRepo = path.resolve(options.repoPath);
-  const resolvedWorktree = path.resolve(options.worktreePath);
-
+  const { canonicalRepo, canonicalWorktree } = assertWorktreeOutsideRepo(options.repoPath, options.worktreePath, env);
   const removeRes = await runHelperCommand(
     'git',
-    ['-C', resolvedRepo, 'worktree', 'remove', '--force', resolvedWorktree],
+    ['-C', canonicalRepo, 'worktree', 'remove', '--force', '--', canonicalWorktree],
     { env },
   );
-  if (removeRes.code !== 0 && fs.existsSync(resolvedWorktree)) {
+  if (removeRes.code !== 0 && fs.existsSync(canonicalWorktree)) {
     try {
-      fs.rmSync(resolvedWorktree, { recursive: true, force: true });
+      fs.rmSync(canonicalWorktree, { recursive: true, force: true });
     } catch (error) {
-      logErr(`failed to rm lingering worktree ${resolvedWorktree}`, error);
+      logErr(`failed to rm lingering worktree ${canonicalWorktree}`, error);
     }
   }
 
-  const pruneRes = await runHelperCommand('git', ['-C', resolvedRepo, 'worktree', 'prune'], { env });
+  const pruneRes = await runHelperCommand('git', ['-C', canonicalRepo, 'worktree', 'prune'], { env });
   if (pruneRes.code !== 0) {
     logErr('git worktree prune failed', pruneRes.stderr || pruneRes.error || `code ${pruneRes.code}`);
   }
 
   if (options.deleteBranch && options.branch) {
-    const branchRes = await runHelperCommand('git', ['-C', resolvedRepo, 'branch', '-D', options.branch], { env });
-    if (branchRes.code !== 0 && !branchRes.stderr.includes('not found')) {
-      logErr(`failed to delete local branch ${options.branch}`, branchRes.stderr || branchRes.error);
+    const branch = validateRefName(options.branch, 'branch');
+    if (branch) {
+      const branchRes = await runHelperCommand('git', ['-C', canonicalRepo, 'branch', '-D', '--', branch], { env });
+      if (branchRes.code !== 0 && !branchRes.stderr.includes('not found')) {
+        logErr(`failed to delete local branch ${branch}`, branchRes.stderr || branchRes.error);
+      }
     }
   }
 }
@@ -1834,7 +1944,7 @@ function buildTicketWorkerPrompt(params: {
     `Owned files: ${params.ownedFiles.join(', ') || '(exclusive lock)'}`,
     'Active sibling agents (do not touch their branches or files, RULE-034):',
     siblingLines,
-    'Stop at Mode 2 PR-ready (PR open with Refs #' + params.issue + ', step 4 reviews and step 6 tests green) and report status, PR URL, branch, and test summary.',
+    `Stop at Mode 2 PR-ready (PR open with Refs #${params.issue}, step 4 reviews and step 6 tests green) and report status, PR URL, branch, and test summary.`,
   ]
     .filter((line) => line.length > 0)
     .join('\n');
@@ -1851,11 +1961,21 @@ export async function dispatchTicket(
     );
   }
 
+  // Validate all inputs and filesystem boundaries before acquiring remote claims or reserving slots (PROG-064).
   const issue = validateIssueNumber(options.issue);
   const slug = sanitizeSlug(options.slug);
   const thinking = mapTierToThinking(options.tier);
   const repoSlug = validateRepoSlug(options.repo);
-  const resolvedRepoPath = path.resolve(options.repoPath);
+  const baseRef = validateRefName(options.baseRef, 'baseRef');
+  const model = validateModelName(options.model);
+  const ttlMinutes = validateTtlMinutes(options.ttlMinutes);
+  const timeoutMs = validatePositiveMs(options.timeoutMs, DEFAULT_WORKER_TIMEOUT_MS, 'timeoutMs');
+  const abortGraceMs = validatePositiveMs(options.abortGraceMs, DEFAULT_ABORT_GRACE_MS, 'abortGraceMs');
+  const termGraceMs = validatePositiveMs(options.termGraceMs, DEFAULT_TERM_GRACE_MS, 'termGraceMs');
+  const settleGraceMs = validatePositiveMs(options.settleGraceMs, DEFAULT_SETTLE_GRACE_MS, 'settleGraceMs');
+  const handoffReason = validateSingleLine(options.handoffReason ?? 'Mode 2 merge train handoff', 'handoffReason');
+
+  const resolvedRepoPath = canonicalizePath(options.repoPath);
   const ownedFiles = normalizeOwnedFileList(options.ownedFiles, resolvedRepoPath);
   const effectiveFiles = effectiveOwnedFiles(ownedFiles, resolvedRepoPath);
 
@@ -1872,19 +1992,27 @@ export async function dispatchTicket(
 
   const repoBaseName = path.basename(resolvedRepoPath).replace(/[^A-Za-z0-9._-]/g, '-') || 'repo';
   const branch = `${branchHandle}/${issue}-${slug}`;
-  const worktreesRoot = path.resolve(
+  const worktreesRoot = assertSafeWritableRoot(
     options.worktreesRoot ?? path.join(path.dirname(resolvedRepoPath), '.worktrees'),
+    'worktreesRoot',
+    runtime.env,
   );
   const worktreePath = resolveContainedPath(worktreesRoot, `${repoBaseName}-${issue}-${slug}`);
-  const scratchpadRoot = path.resolve(
+  assertWorktreeOutsideRepo(resolvedRepoPath, worktreePath, runtime.env);
+  if (fs.existsSync(worktreePath)) {
+    throw new SubagentError('WORKTREE_ERROR', `worktreePath already exists: ${worktreePath}`);
+  }
+
+  const scratchpadRoot = assertSafeWritableRoot(
     options.scratchpadRoot ?? path.join(os.tmpdir(), `${repoBaseName}-scratchpad`),
+    'scratchpadRoot',
+    runtime.env,
   );
   const scratchDir = resolveContainedPath(scratchpadRoot, `${issue}-${slug}`);
 
-  // Pre-flight guard verification before acquiring claims or reserving slots (PROG-064).
-  verifyGuardExtension(runtime.guardExtensionPath);
+  verifyRegularExtensionFile(runtime.guardExtensionPath, 'owo-guard.ts');
+  verifyRegularExtensionFile(runtime.subagentExtensionPath, 'owo-subagent.ts');
 
-  // Check exact file-set collision against both runtime active slots and caller-reported siblings.
   const allActive: ActiveSlot[] = [
     ...runtime.activeSlots.values(),
     ...(options.activeTickets ?? []).filter((slot) => !runtime.activeSlots.has(slot.issue)),
@@ -1897,7 +2025,11 @@ export async function dispatchTicket(
       collidingFilesSet.add('*');
       continue;
     }
-    const overlaps = hasFileCollision(effectiveFiles, effectiveOwnedFiles(active.ownedFiles, resolvedRepoPath), resolvedRepoPath);
+    const overlaps = hasFileCollision(
+      effectiveFiles,
+      effectiveOwnedFiles(active.ownedFiles, resolvedRepoPath),
+      resolvedRepoPath,
+    );
     if (overlaps.length > 0) {
       collidingIssues.push(active.issue);
       for (const overlap of overlaps) {
@@ -1930,8 +2062,7 @@ export async function dispatchTicket(
   let worktreeCreated = false;
 
   const repoArgs = repoSlug ? ['--repo', repoSlug] : [];
-  const ttlArgs =
-    options.ttlMinutes !== undefined ? ['--ttl', String(options.ttlMinutes)] : [];
+  const ttlArgs = ttlMinutes !== undefined ? ['--ttl', String(ttlMinutes)] : [];
 
   try {
     const claim = await runTicketCli(
@@ -1942,7 +2073,7 @@ export async function dispatchTicket(
     if (!claim.ok) {
       return {
         ok: false,
-        status: claim.code === 'CLAIM_FENCED' ? 'fenced' : 'claim_conflict',
+        status: claimStatusFromCode(claim.code),
         code: claim.code ?? 'CLAIM_ERROR',
         issue,
         thinking,
@@ -1959,7 +2090,7 @@ export async function dispatchTicket(
         repoPath: resolvedRepoPath,
         worktreePath,
         branch,
-        baseRef: options.baseRef,
+        baseRef,
         skipFetch: options.skipFetch,
       },
       runtime.env,
@@ -1989,12 +2120,12 @@ export async function dispatchTicket(
         prompt,
         cwd: worktreePath,
         thinking,
-        model: options.model,
+        model,
         depth: runtime.currentDepth + 1,
-        timeoutMs: options.timeoutMs ?? DEFAULT_WORKER_TIMEOUT_MS,
-        abortGraceMs: options.abortGraceMs,
-        termGraceMs: options.termGraceMs,
-        settleGraceMs: options.settleGraceMs,
+        timeoutMs,
+        abortGraceMs,
+        termGraceMs,
+        settleGraceMs,
         signal: options.signal,
         extraEnv: {
           ...(options.extraEnv ?? {}),
@@ -2026,12 +2157,7 @@ export async function dispatchTicket(
           : rpc.status === 'timed_out'
             ? 'timed_out'
             : 'failed';
-      const code: SubagentErrorCode =
-        rpc.status === 'aborted'
-          ? 'WORKER_ABORTED'
-          : rpc.status === 'timed_out'
-            ? 'WORKER_TIMED_OUT'
-            : 'WORKER_EXITED_EARLY';
+      const code: SubagentErrorCode = rpc.errorCode ?? 'WORKER_EXITED_EARLY';
 
       return {
         ok: false,
@@ -2071,7 +2197,7 @@ export async function dispatchTicket(
       worktreeCreated = false;
       return {
         ok: false,
-        status: 'fenced',
+        status: claimStatusFromCode(verified.code),
         code: verified.code ?? 'CLAIM_FENCED',
         issue,
         branch,
@@ -2098,16 +2224,29 @@ export async function dispatchTicket(
           '--to',
           driverActor,
           '--reason',
-          options.handoffReason ?? 'Mode 2 merge train handoff',
+          handoffReason ?? 'Mode 2 merge train handoff',
           ...ttlArgs,
           ...repoArgs,
         ],
         resolvedRepoPath,
       );
       if (!handoff.ok) {
+        await cleanupFailedDispatch({
+          runtime,
+          repoPath: resolvedRepoPath,
+          worktreePath,
+          branch,
+          worktreeCreated,
+          claimAcquired: handoff.code !== 'CLAIM_FENCED',
+          issue,
+          workerActor,
+          repoArgs,
+        });
+        worktreeCreated = false;
+        claimAcquired = false;
         return {
           ok: false,
-          status: handoff.code === 'CLAIM_FENCED' ? 'fenced' : 'failed',
+          status: claimStatusFromCode(handoff.code),
           code: handoff.code ?? 'CLAIM_ERROR',
           issue,
           branch,
@@ -2207,8 +2346,17 @@ async function cleanupFailedDispatch(params: {
 function writeFileAtomically(targetPath: string, content: string): void {
   const dir = path.dirname(targetPath);
   const tmpPath = path.join(dir, `.tmp-${path.basename(targetPath)}-${crypto.randomBytes(4).toString('hex')}`);
-  fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmpPath, targetPath);
+  try {
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, targetPath);
+  } catch (error) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch (unlinkErr) {
+      logErr(`failed to unlink temp file ${tmpPath}`, unlinkErr);
+    }
+    throw error;
+  }
 }
 
 function buildReviewPrompt(params: {
@@ -2238,12 +2386,18 @@ export async function runReviewFanout(
   options: ReviewFanoutOptions,
   runtime: SubagentRuntime = createSubagentRuntime(),
 ): Promise<ReviewFanoutResult> {
+  // Validate all inputs, guard, and depth before creating directories or spawning reviewers (PROG-064).
   const issue = validateIssueNumber(options.issue);
   const slug = sanitizeSlug(options.slug);
   const thinking = mapTierToThinking(options.tier ?? 'Standard');
   const baseRef = validateRefName(options.baseRef ?? 'origin/main', 'baseRef') ?? 'origin/main';
+  const model = validateModelName(options.model);
+  const timeoutMs = validatePositiveMs(options.timeoutMs, DEFAULT_REVIEW_TIMEOUT_MS, 'timeoutMs');
+  const abortGraceMs = validatePositiveMs(options.abortGraceMs, DEFAULT_ABORT_GRACE_MS, 'abortGraceMs');
+  const termGraceMs = validatePositiveMs(options.termGraceMs, DEFAULT_TERM_GRACE_MS, 'termGraceMs');
+  const settleGraceMs = validatePositiveMs(options.settleGraceMs, DEFAULT_SETTLE_GRACE_MS, 'settleGraceMs');
   const resolvedWorkdir = path.resolve(options.workdir);
-  const resolvedScratchRoot = path.resolve(options.scratchpadRoot);
+  const resolvedScratchRoot = assertSafeWritableRoot(options.scratchpadRoot, 'scratchpadRoot', runtime.env);
   const reviewsDir = resolveContainedPath(resolvedScratchRoot, `${issue}-${slug}`, 'reviews');
 
   const laneSpecs: ReviewLaneSpec[] = [];
@@ -2261,18 +2415,25 @@ export async function runReviewFanout(
     }
   }
 
-  // Verify guard and nesting depth before creating directories or launching any reviewer (PROG-064).
-  verifyGuardExtension(runtime.guardExtensionPath);
-  const reviewDepth = runtime.currentDepth + 1;
-  if (reviewDepth > MAX_SUBAGENT_DEPTH) {
+  verifyRegularExtensionFile(runtime.guardExtensionPath, 'owo-guard.ts');
+  if (runtime.currentDepth >= MAX_SUBAGENT_DEPTH) {
     throw new SubagentError(
       'RECURSION_BLOCKED',
-      `refusing review fan-out at depth ${reviewDepth} (max ${MAX_SUBAGENT_DEPTH})`,
+      `refusing review fan-out at depth ${runtime.currentDepth + 1} (max ${MAX_SUBAGENT_DEPTH})`,
     );
   }
+  // Review workers are always leaf read-only sessions (depth = MAX_SUBAGENT_DEPTH, loading owo-guard.ts only).
+  const reviewDepth = MAX_SUBAGENT_DEPTH;
 
+  // Verify realpath containment before and after mkdirSync so intermediate symlinks cannot escape scratchpadRoot.
+  const canonicalBefore = canonicalizePath(reviewsDir);
+  if (!isSameOrInsidePath(canonicalBefore, resolvedScratchRoot)) {
+    throw new SubagentError('INVALID_INPUT', `refusing symlinked path outside scratchpadRoot: ${reviewsDir}`);
+  }
   fs.mkdirSync(reviewsDir, { recursive: true, mode: 0o700 });
-  if (fs.lstatSync(reviewsDir).isSymbolicLink()) {
+  const realScratchRoot = fs.realpathSync(resolvedScratchRoot);
+  const realReviewsDir = fs.realpathSync(reviewsDir);
+  if (fs.lstatSync(reviewsDir).isSymbolicLink() || !isSameOrInsidePath(realReviewsDir, realScratchRoot)) {
     throw new SubagentError('INVALID_INPUT', `refusing symlinked reviews directory ${reviewsDir}`);
   }
 
@@ -2286,52 +2447,65 @@ export async function runReviewFanout(
         planSummary: options.planSummary,
       });
 
-      const rpc = await runPiRpcSession(
-        {
-          prompt,
-          cwd: resolvedWorkdir,
-          thinking,
-          model: options.model,
-          depth: reviewDepth,
-          timeoutMs: options.timeoutMs ?? DEFAULT_REVIEW_TIMEOUT_MS,
-          abortGraceMs: options.abortGraceMs,
-          termGraceMs: options.termGraceMs,
-          settleGraceMs: options.settleGraceMs,
-          signal: options.signal,
-          extraEnv: options.extraEnv,
-        },
-        runtime,
-      );
+      const outputPath = resolveContainedPath(realReviewsDir, lane.filename);
+      try {
+        const rpc = await runPiRpcSession(
+          {
+            prompt,
+            cwd: resolvedWorkdir,
+            thinking,
+            model,
+            depth: reviewDepth,
+            timeoutMs,
+            abortGraceMs,
+            termGraceMs,
+            settleGraceMs,
+            signal: options.signal,
+            extraEnv: options.extraEnv,
+          },
+          runtime,
+        );
 
-      const outputPath = resolveContainedPath(reviewsDir, lane.filename);
-      const header = [
-        `# Step-4 Review: ${lane.title} (#${issue} ${slug})`,
-        `- Lane: \`${lane.id}\``,
-        `- Thinking: \`${thinking}\``,
-        `- Status: \`${rpc.status}\``,
-        `- Duration: \`${rpc.durationMs}ms\``,
-        rpc.error ? `- Error: ${rpc.error}` : '',
-        '',
-        '---',
-        '',
-      ]
-        .filter((line) => line !== '' || true)
-        .join('\n');
+        const headerLines = [
+          `# Step-4 Review: ${lane.title} (#${issue} ${slug})`,
+          `- Lane: \`${lane.id}\``,
+          `- Thinking: \`${thinking}\``,
+          `- Status: \`${rpc.status}\``,
+          `- Duration: \`${rpc.durationMs}ms\``,
+          ...(rpc.error ? [`- Error: ${rpc.error}`] : []),
+          '',
+          '---',
+          '',
+        ];
+        const header = `${headerLines.join('\n')}\n`;
+        const body = rpc.finalText || (rpc.error ? `Review failed: ${rpc.error}\n` : '(no review text emitted)\n');
+        writeFileAtomically(outputPath, `${header}${body.endsWith('\n') ? body : `${body}\n`}`);
 
-      const body = rpc.finalText || (rpc.error ? `Review failed: ${rpc.error}\n` : '(no review text emitted)\n');
-      writeFileAtomically(outputPath, `${header}${body.endsWith('\n') ? body : `${body}\n`}`);
-
-      const ratchetLines = extractRatchetCandidates(body);
-      return {
-        lane: lane.id,
-        title: lane.title,
-        outputPath,
-        ok: rpc.ok,
-        status: rpc.status,
-        durationMs: rpc.durationMs,
-        ratchetLines,
-        error: rpc.error,
-      };
+        const ratchetLines = extractRatchetCandidates(body);
+        return {
+          lane: lane.id,
+          title: lane.title,
+          outputPath,
+          ok: rpc.ok,
+          status: rpc.status,
+          durationMs: rpc.durationMs,
+          ratchetLines,
+          error: rpc.error,
+        };
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        logErr(`review lane ${lane.id} failed`, error);
+        return {
+          lane: lane.id,
+          title: lane.title,
+          outputPath,
+          ok: false,
+          status: 'failed',
+          durationMs: 0,
+          ratchetLines: [],
+          error: detail,
+        };
+      }
     }),
   );
 
@@ -2348,7 +2522,7 @@ export async function runReviewFanout(
     ok: laneResults.every((lane) => lane.ok),
     issue,
     thinking,
-    reviewsDir,
+    reviewsDir: realReviewsDir,
     lanes: laneResults,
     ratchetLines: allRatchetLines,
   };
@@ -2366,7 +2540,7 @@ export async function runDriveLoop<T extends TicketCandidate>(
     );
   }
 
-  const activeSlots = new Map<number, ActiveSlot>();
+  const loopSlots = new Map<number, ActiveSlot>();
   const running = new Map<
     number,
     Promise<{ ticket: T; result: Record<string, unknown> & { ok: boolean; status?: string } }>
@@ -2376,90 +2550,135 @@ export async function runDriveLoop<T extends TicketCandidate>(
   const failed: Array<{ issue: number; result: Record<string, unknown> }> = [];
   let lastBlocked: BlockedTicket[] = [];
   let lastHeld: HeldTicket[] = [];
-  let handoffChain: Promise<void> = Promise.resolve();
 
-  const enqueueHandoff = (ticket: T, result: Record<string, unknown>): Promise<void> => {
-    if (!options.onHandoff) return Promise.resolve();
-    const fn = options.onHandoff;
-    handoffChain = handoffChain.then(() => fn(ticket, result));
-    return handoffChain;
+  const mergedActiveSlots = (): ActiveSlot[] => {
+    const merged = new Map<number, ActiveSlot>(runtime.activeSlots);
+    for (const [issueNum, slot] of loopSlots) {
+      merged.set(issueNum, slot);
+    }
+    return [...merged.values()];
   };
 
-  while (!options.signal?.aborted) {
-    const rawCandidates = await options.survey();
-    const eligible = rawCandidates.filter((c) => !attempted.has(c.issue) && !activeSlots.has(c.issue));
-    const selection = selectDispatchableTickets(eligible, [...activeSlots.values()], maxConcurrency);
-    lastBlocked = selection.blocked;
-    lastHeld = selection.held;
-
-    for (const ticket of selection.selected) {
-      if (options.signal?.aborted) break;
-      attempted.add(ticket.issue);
-      const siblingsSnapshot = [...activeSlots.values()];
-      activeSlots.set(ticket.issue, {
-        issue: ticket.issue,
-        ownedFiles: effectiveOwnedFiles(ticket.ownedFiles),
-      });
-      options.onProgress?.({
-        kind: 'dispatch',
-        issue: ticket.issue,
-        detail: `dispatched #${ticket.issue} (${ticket.slug})`,
-      });
-
-      const workerPromise = options
-        .dispatch(ticket, siblingsSnapshot)
-        .catch((error: unknown) => ({
-          ok: false,
-          status: 'failed',
-          error: error instanceof Error ? error.message : String(error),
-        }))
-        .then((result) => ({ ticket, result }));
-      running.set(ticket.issue, workerPromise);
-    }
-
-    if (running.size === 0) {
-      break;
-    }
-
-    // Continuous DAG refill: process the first worker that settles, release its slot, and re-survey immediately.
-    const finished = await Promise.race(running.values());
-    running.delete(finished.ticket.issue);
-
-    try {
-      if (finished.result.ok) {
-        await enqueueHandoff(finished.ticket, finished.result);
-        completed.push({ issue: finished.ticket.issue, result: finished.result });
-        options.onProgress?.({
-          kind: 'completed',
-          issue: finished.ticket.issue,
-          detail: `completed #${finished.ticket.issue}`,
-        });
-      } else {
-        failed.push({ issue: finished.ticket.issue, result: finished.result });
-        options.onProgress?.({
-          kind: 'failed',
-          issue: finished.ticket.issue,
-          detail: `failed #${finished.ticket.issue}: ${String(finished.result.error ?? finished.result.status ?? 'unknown')}`,
-        });
-      }
-    } finally {
-      activeSlots.delete(finished.ticket.issue);
-    }
+  let abortWakeResolve: (() => void) | null = null;
+  const abortWakePromise = new Promise<'aborted'>((res) => {
+    abortWakeResolve = () => res('aborted');
+  });
+  const onAbort = (): void => {
+    void runtime.processes.shutdownAll();
+    abortWakeResolve?.();
+  };
+  if (options.signal?.aborted) {
+    onAbort();
+  } else {
+    options.signal?.addEventListener('abort', onAbort, { once: true });
   }
 
-  if (options.signal?.aborted && running.size > 0) {
-    await runtime.processes.shutdownAll();
-    const settledRemaining = await Promise.allSettled(running.values());
-    for (const entry of settledRemaining) {
-      if (entry.status === 'fulfilled') {
-        failed.push({ issue: entry.value.ticket.issue, result: entry.value.result });
+  try {
+    while (!options.signal?.aborted) {
+      const rawCandidates = await options.survey();
+      const activeSnapshot = mergedActiveSlots();
+      const activeIds = new Set(activeSnapshot.map((s) => s.issue));
+      const eligible = rawCandidates.filter((c) => !attempted.has(c.issue) && !activeIds.has(c.issue));
+      const selection = selectDispatchableTickets(eligible, activeSnapshot, maxConcurrency);
+      lastBlocked = selection.blocked;
+      lastHeld = selection.held;
+
+      for (const ticket of selection.selected) {
+        if (options.signal?.aborted) break;
+        attempted.add(ticket.issue);
+        const siblingsSnapshot = mergedActiveSlots();
+        loopSlots.set(ticket.issue, {
+          issue: ticket.issue,
+          ownedFiles: effectiveOwnedFiles(ticket.ownedFiles),
+        });
+        options.onProgress?.({
+          kind: 'dispatch',
+          issue: ticket.issue,
+          detail: `dispatched #${ticket.issue} (${ticket.slug})`,
+        });
+
+        const workerPromise = options
+          .dispatch(ticket, siblingsSnapshot)
+          .catch((error: unknown) => ({
+            ok: false,
+            status: 'failed',
+            error: error instanceof Error ? error.message : String(error),
+          }))
+          .then((result) => ({ ticket, result }));
+        running.set(ticket.issue, workerPromise);
+      }
+
+      if (running.size === 0) {
+        break;
+      }
+
+      const raceResult = await Promise.race([...running.values(), abortWakePromise]);
+      if (raceResult === 'aborted') {
+        break;
+      }
+
+      running.delete(raceResult.ticket.issue);
+      try {
+        if (raceResult.result.ok) {
+          if (options.onHandoff) {
+            try {
+              await options.onHandoff(raceResult.ticket, raceResult.result);
+              completed.push({ issue: raceResult.ticket.issue, result: raceResult.result });
+              options.onProgress?.({
+                kind: 'completed',
+                issue: raceResult.ticket.issue,
+                detail: `completed #${raceResult.ticket.issue}`,
+              });
+            } catch (error) {
+              const detail = error instanceof Error ? error.message : String(error);
+              failed.push({
+                issue: raceResult.ticket.issue,
+                result: { ...raceResult.result, ok: false, status: 'failed', error: detail },
+              });
+              options.onProgress?.({
+                kind: 'failed',
+                issue: raceResult.ticket.issue,
+                detail: `handoff failed #${raceResult.ticket.issue}: ${detail}`,
+              });
+            }
+          } else {
+            completed.push({ issue: raceResult.ticket.issue, result: raceResult.result });
+            options.onProgress?.({
+              kind: 'completed',
+              issue: raceResult.ticket.issue,
+              detail: `completed #${raceResult.ticket.issue}`,
+            });
+          }
+        } else {
+          failed.push({ issue: raceResult.ticket.issue, result: raceResult.result });
+          options.onProgress?.({
+            kind: 'failed',
+            issue: raceResult.ticket.issue,
+            detail: `failed #${raceResult.ticket.issue}: ${String(raceResult.result.error ?? raceResult.result.status ?? 'unknown')}`,
+          });
+        }
+      } finally {
+        loopSlots.delete(raceResult.ticket.issue);
       }
     }
-    running.clear();
-    activeSlots.clear();
+  } finally {
+    options.signal?.removeEventListener('abort', onAbort);
+    if (running.size > 0) {
+      await runtime.processes.shutdownAll();
+      const settledRemaining = await Promise.allSettled(running.values());
+      for (const entry of settledRemaining) {
+        if (entry.status === 'fulfilled') {
+          if (entry.value.result.ok) {
+            completed.push({ issue: entry.value.ticket.issue, result: entry.value.result });
+          } else {
+            failed.push({ issue: entry.value.ticket.issue, result: entry.value.result });
+          }
+        }
+      }
+      running.clear();
+    }
+    loopSlots.clear();
   }
-
-  await handoffChain;
 
   return {
     completed,
@@ -2470,7 +2689,7 @@ export async function runDriveLoop<T extends TicketCandidate>(
   };
 }
 
-async function surveyGitHubTickets(
+export async function surveyGitHubTickets(
   runtime: SubagentRuntime,
   cwd: string,
   options: { repo?: string; includeOthers: boolean },
@@ -2501,13 +2720,27 @@ async function surveyGitHubTickets(
   const record = parsed as Record<string, unknown>;
   const rawIssues = Array.isArray(record.issues) ? record.issues : [];
   const candidates: TicketCandidate[] = [];
+  const repoApi = options.repo ?? '{owner}/{repo}';
 
   for (const item of rawIssues) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
     const num = typeof rec.number === 'number' ? rec.number : typeof rec.issue === 'number' ? rec.issue : NaN;
     if (!Number.isSafeInteger(num) || num <= 0) continue;
-    if (rec.claimed === true || rec.claim) continue;
+
+    // Match tools/ticket/ownership.py:cmd_survey schema (blocked, ready-for-human, active vs expired claim).
+    const labels = Array.isArray(rec.labels)
+      ? rec.labels.filter((l): l is string => typeof l === 'string')
+      : [];
+    if (rec.blocked === true || labels.includes('ready-for-human')) {
+      continue;
+    }
+    const rawClaim = rec.claim;
+    if (rawClaim && typeof rawClaim === 'object' && !Array.isArray(rawClaim)) {
+      if ((rawClaim as Record<string, unknown>).expired !== true) {
+        continue;
+      }
+    }
 
     const title = typeof rec.title === 'string' ? rec.title : `ticket-${num}`;
     let body = typeof rec.body === 'string' ? rec.body : '';
@@ -2515,23 +2748,60 @@ async function surveyGitHubTickets(
       const ghArgs = ['issue', 'view', String(num), '--json', 'body,title'];
       if (options.repo) ghArgs.push('-R', options.repo);
       const ghRes = await runHelperCommand('gh', ghArgs, { cwd, env: runtime.env });
-      if (ghRes.code === 0 && ghRes.stdout) {
-        try {
-          const detail = JSON.parse(ghRes.stdout) as Record<string, unknown>;
-          if (typeof detail.body === 'string') body = detail.body;
-        } catch (error) {
-          logErr(`failed to parse gh issue view #${num} JSON`, error);
+      if (ghRes.code !== 0 || ghRes.error) {
+        throw new SubagentError(
+          'CLAIM_ERROR',
+          `gh issue view #${num} failed (RULE-018 stop on failed reads): ${ghRes.stderr || ghRes.error || `exit ${ghRes.code}`}`,
+        );
+      }
+      try {
+        const detail = JSON.parse(ghRes.stdout) as Record<string, unknown>;
+        body = typeof detail.body === 'string' ? detail.body : '';
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new SubagentError('CLAIM_ERROR', `gh issue view #${num} returned invalid JSON: ${detail}`);
+      }
+    }
+
+    let blockers: number[] = [];
+    if (Array.isArray(rec.blockers)) {
+      blockers = rec.blockers.filter((b): b is number => typeof b === 'number' && Number.isSafeInteger(b) && b > 0);
+    } else {
+      const depRes = await runHelperCommand(
+        'gh',
+        ['api', `repos/${repoApi}/issues/${num}/dependencies/blocked_by`],
+        { cwd, env: runtime.env },
+      );
+      if (depRes.code !== 0 || depRes.error) {
+        throw new SubagentError(
+          'CLAIM_ERROR',
+          `gh api blocked_by for #${num} failed (RULE-018 stop on failed reads): ${depRes.stderr || depRes.error || `exit ${depRes.code}`}`,
+        );
+      }
+      try {
+        const deps: unknown = JSON.parse(depRes.stdout || '[]');
+        if (Array.isArray(deps)) {
+          for (const dep of deps) {
+            if (dep && typeof dep === 'object' && !Array.isArray(dep)) {
+              const depRec = dep as Record<string, unknown>;
+              if (depRec.state === 'open' && typeof depRec.number === 'number' && Number.isSafeInteger(depRec.number)) {
+                blockers.push(depRec.number);
+              }
+            }
+          }
         }
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new SubagentError('CLAIM_ERROR', `gh api blocked_by for #${num} returned invalid JSON: ${detail}`);
       }
     }
 
     const ownedFiles = parseOwnedFilesFromIssueBody(body);
-    const slug = sanitizeSlug(title.slice(0, 48).replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '') || `ticket-${num}`);
+    const slug = sanitizeSlug(
+      title.slice(0, 48).replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '') || `ticket-${num}`,
+    );
     const tierMatch = /\bTier:\s*(Small|Standard|Operational|Research)\b/i.exec(body);
     const tier = tierMatch ? tierMatch[1] : 'Standard';
-    const blockers = Array.isArray(rec.blockers)
-      ? rec.blockers.filter((b): b is number => typeof b === 'number' && Number.isSafeInteger(b) && b > 0)
-      : [];
 
     candidates.push({
       issue: num,
@@ -2561,171 +2831,215 @@ function resolveCtxCwd(ctx?: PiContext): string {
   return process.cwd();
 }
 
-export default function owoSubagentExtension(pi: PiExtensionAPI): void {
-  const runtime = createSubagentRuntime();
+function compactDispatchSummary(result: DispatchTicketResult): Record<string, unknown> {
+  const summary: Record<string, unknown> = {
+    ok: result.ok,
+    status: result.status,
+    issue: result.issue,
+  };
+  if (result.code) summary.code = result.code;
+  if (result.branch) summary.branch = result.branch;
+  if (result.worktreePath) summary.worktreePath = result.worktreePath;
+  if (result.scratchDir) summary.scratchDir = result.scratchDir;
+  if (result.thinking) summary.thinking = result.thinking;
+  if (result.workerActor) summary.workerActor = result.workerActor;
+  if (result.driverActor) summary.driverActor = result.driverActor;
+  if (result.handoff) summary.handoff = { ok: result.handoff.ok, epoch: result.handoff.epoch };
+  if (result.collidingWithIssues) summary.collidingWithIssues = result.collidingWithIssues;
+  if (result.collidingFiles) summary.collidingFiles = result.collidingFiles;
+  if (result.error) summary.error = result.error;
+  if (result.rpc) {
+    // Omit raw rpc.messages array to keep driver context clean (RULE-052).
+    const trimmedText =
+      Buffer.byteLength(result.rpc.finalText, 'utf8') > MAX_TOOL_TEXT_BYTES
+        ? `${result.rpc.finalText.slice(0, MAX_TOOL_TEXT_BYTES)}...(truncated)`
+        : result.rpc.finalText;
+    summary.rpc = {
+      ok: result.rpc.ok,
+      status: result.rpc.status,
+      durationMs: result.rpc.durationMs,
+      eventsCount: result.rpc.eventsCount,
+      exitCode: result.rpc.exitCode,
+      escalatedSignal: result.rpc.escalatedSignal,
+      abortSent: result.rpc.abortSent,
+      finalText: trimmedText,
+      error: result.rpc.error,
+    };
+  }
+  return summary;
+}
+
+export default function owoSubagentExtension(
+  pi: PiExtensionAPI,
+  runtimeOverride?: SubagentRuntime,
+): void {
+  const runtime = runtimeOverride ?? createSubagentRuntime();
 
   if (typeof pi.registerTool === 'function') {
-    pi.registerTool({
-      name: 'owo_dispatch_ticket',
-      label: 'OwO Dispatch Ticket',
-      description:
-        'Deterministically claim a ticket, gate exact file-set collisions (RULE-053), create an isolated git worktree (RULE-034), and drive an isolated `pi --mode rpc --no-session` worker with OWO_PI_SUBAGENT=1 and verified owo-guard.ts.',
-      parameters: {
-        type: 'object',
-        required: ['issue', 'slug', 'tier', 'owned_files'],
-        properties: {
-          issue: { type: 'integer', description: 'GitHub issue number (positive integer).' },
-          slug: { type: 'string', description: 'Short kebab-case slug for branch/worktree/scratchpad.' },
-          tier: {
-            type: 'string',
-            enum: ['Small', 'Standard', 'Operational', 'Research'],
-            description: 'Ticket tier mapped to Pi thinking effort (Small=low, Standard=medium, Research=high).',
-          },
-          owned_files: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'Repo-relative paths owned by this ticket for exact collision gating.',
-          },
-          prompt: { type: 'string', description: 'Optional worker brief; defaults to structured ticket-runbook prompt.' },
-          repo: { type: 'string', description: 'Optional GitHub owner/repo slug.' },
-          repo_path: { type: 'string', description: 'Local repository root (defaults to session cwd).' },
-          worktrees_root: { type: 'string', description: 'Parent directory for isolated ticket worktrees.' },
-          scratchpad_root: { type: 'string', description: 'Scratchpad root directory.' },
-          driver_actor: { type: 'string', description: 'Driver actor ID for ticket.sh claim/handoff.' },
-          worker_actor: { type: 'string', description: 'Worker actor ID for ticket.sh claim.' },
-          branch_handle: { type: 'string', description: 'Branch handle prefix (RULE-033).' },
-          base_ref: { type: 'string', description: 'Base git ref (defaults to origin/main -> main -> HEAD).' },
-          model: { type: 'string', description: 'Optional Pi model override.' },
-          timeout_ms: { type: 'integer', description: 'Worker wall-clock timeout in milliseconds.' },
-          handoff_to_driver: {
-            type: 'boolean',
-            description: 'When true, executes Mode 2 `ticket.sh handoff` to fence worker on PR-ready completion.',
-          },
-        },
-      },
-      async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-        try {
-          const result = await dispatchTicket(
-            {
-              issue: validateIssueNumber(params.issue),
-              slug: sanitizeSlug(params.slug),
-              tier: String(params.tier ?? ''),
-              ownedFiles: asStringArray(params.owned_files, 'owned_files'),
-              prompt: typeof params.prompt === 'string' ? params.prompt : undefined,
-              repo: typeof params.repo === 'string' ? params.repo : undefined,
-              repoPath: typeof params.repo_path === 'string' ? params.repo_path : resolveCtxCwd(ctx),
-              worktreesRoot: typeof params.worktrees_root === 'string' ? params.worktrees_root : undefined,
-              scratchpadRoot: typeof params.scratchpad_root === 'string' ? params.scratchpad_root : undefined,
-              driverActor: typeof params.driver_actor === 'string' ? params.driver_actor : undefined,
-              workerActor: typeof params.worker_actor === 'string' ? params.worker_actor : undefined,
-              branchHandle: typeof params.branch_handle === 'string' ? params.branch_handle : undefined,
-              baseRef: typeof params.base_ref === 'string' ? params.base_ref : undefined,
-              model: typeof params.model === 'string' ? params.model : undefined,
-              timeoutMs: typeof params.timeout_ms === 'number' ? params.timeout_ms : undefined,
-              handoffToDriver: params.handoff_to_driver === true,
-              signal,
-            },
-            runtime,
-          );
-          return {
-            content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-            details: result as unknown as Record<string, unknown>,
-            isError: !result.ok,
-          };
-        } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
-          const code = error instanceof SubagentError ? error.code : 'INVALID_INPUT';
-          return {
-            content: [{ type: 'text', text: JSON.stringify({ ok: false, code, error: detail }) }],
-            details: { ok: false, code, error: detail },
-            isError: true,
-          };
-        }
-      },
-    });
-
-    pi.registerTool({
-      name: 'owo_review_fanout',
-      label: 'OwO Step-4 Review Fan-Out',
-      description:
-        'Run Step-4 4-way parallel independent diff reviews (correctness, spec-standards, smallest-fix, blast-radius) in isolated `pi --mode rpc --no-session` processes, writing raw outputs to <scratchpad>/<NN-slug>/reviews/.',
-      parameters: {
-        type: 'object',
-        required: ['issue', 'slug', 'scratchpad_root'],
-        properties: {
-          issue: { type: 'integer', description: 'GitHub issue number.' },
-          slug: { type: 'string', description: 'Ticket slug (<NN-slug>).' },
-          tier: {
-            type: 'string',
-            enum: ['Small', 'Standard', 'Operational', 'Research'],
-            description: 'Ticket tier mapped to Pi thinking effort (defaults to Standard=medium).',
-          },
-          workdir: { type: 'string', description: 'Worktree directory to review (defaults to session cwd).' },
-          scratchpad_root: { type: 'string', description: 'Scratchpad root directory.' },
-          base_ref: { type: 'string', description: 'Diff base ref (defaults to origin/main).' },
-          plan_summary: { type: 'string', description: 'Optional short summary of the ticket plan.' },
-          lanes: {
-            type: 'array',
-            items: {
+    if (runtime.currentDepth === 0) {
+      pi.registerTool({
+        name: 'owo_dispatch_ticket',
+        label: 'OwO Dispatch Ticket',
+        description:
+          'Deterministically claim a ticket, gate exact file-set collisions (RULE-053), create an isolated git worktree (RULE-034), and drive an isolated `pi --mode rpc --no-session --no-extensions` worker with OWO_PI_SUBAGENT=1 and verified owo-guard.ts.',
+        parameters: {
+          type: 'object',
+          required: ['issue', 'slug', 'tier', 'owned_files'],
+          properties: {
+            issue: { type: 'integer', description: 'GitHub issue number (positive integer).' },
+            slug: { type: 'string', description: 'Short kebab-case slug for branch/worktree/scratchpad.' },
+            tier: {
               type: 'string',
-              enum: ['correctness', 'spec-standards', 'smallest-fix', 'blast-radius'],
+              enum: ['Small', 'Standard', 'Operational', 'Research'],
+              description: 'Ticket tier mapped to Pi thinking effort (Small=low, Standard=medium, Research=high).',
             },
-            description: 'Optional subset of review lanes (defaults to all 4).',
+            owned_files: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Repo-relative paths owned by this ticket for exact collision gating.',
+            },
+            prompt: { type: 'string', description: 'Optional worker brief; defaults to structured ticket-runbook prompt.' },
+            repo: { type: 'string', description: 'Optional GitHub owner/repo slug.' },
+            repo_path: { type: 'string', description: 'Local repository root (defaults to session cwd).' },
+            worktrees_root: { type: 'string', description: 'Parent directory for isolated ticket worktrees.' },
+            scratchpad_root: { type: 'string', description: 'Scratchpad root directory.' },
+            driver_actor: { type: 'string', description: 'Driver actor ID for ticket.sh claim/handoff.' },
+            worker_actor: { type: 'string', description: 'Worker actor ID for ticket.sh claim.' },
+            branch_handle: { type: 'string', description: 'Branch handle prefix (RULE-033).' },
+            base_ref: { type: 'string', description: 'Base git ref (defaults to origin/main -> main -> HEAD).' },
+            model: { type: 'string', description: 'Optional Pi model override.' },
+            timeout_ms: { type: 'integer', description: 'Worker wall-clock timeout in milliseconds.' },
+            skip_fetch: { type: 'boolean', description: 'Skip git fetch origin before worktree creation.' },
+            handoff_to_driver: {
+              type: 'boolean',
+              description: 'When true, executes Mode 2 `ticket.sh handoff` to fence worker on PR-ready completion.',
+            },
           },
-          model: { type: 'string', description: 'Optional Pi model override.' },
-          timeout_ms: { type: 'integer', description: 'Per-lane wall-clock timeout in milliseconds.' },
         },
-      },
-      async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-        try {
-          if (typeof params.scratchpad_root !== 'string' || params.scratchpad_root.trim().length === 0) {
-            throw new SubagentError('INVALID_INPUT', 'scratchpad_root is required');
+        async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+          try {
+            const result = await dispatchTicket(
+              {
+                issue: validateIssueNumber(params.issue),
+                slug: sanitizeSlug(params.slug),
+                tier: String(params.tier ?? ''),
+                ownedFiles: asStringArray(params.owned_files, 'owned_files'),
+                prompt: typeof params.prompt === 'string' ? params.prompt : undefined,
+                repo: typeof params.repo === 'string' ? params.repo : undefined,
+                repoPath: typeof params.repo_path === 'string' ? params.repo_path : resolveCtxCwd(ctx),
+                worktreesRoot: typeof params.worktrees_root === 'string' ? params.worktrees_root : undefined,
+                scratchpadRoot: typeof params.scratchpad_root === 'string' ? params.scratchpad_root : undefined,
+                driverActor: typeof params.driver_actor === 'string' ? params.driver_actor : undefined,
+                workerActor: typeof params.worker_actor === 'string' ? params.worker_actor : undefined,
+                branchHandle: typeof params.branch_handle === 'string' ? params.branch_handle : undefined,
+                baseRef: typeof params.base_ref === 'string' ? params.base_ref : undefined,
+                model: typeof params.model === 'string' ? params.model : undefined,
+                timeoutMs: typeof params.timeout_ms === 'number' ? params.timeout_ms : undefined,
+                skipFetch: params.skip_fetch === true,
+                handoffToDriver: params.handoff_to_driver === true,
+                signal,
+              },
+              runtime,
+            );
+            const compact = compactDispatchSummary(result);
+            return {
+              content: [{ type: 'text', text: JSON.stringify(compact, null, 2) }],
+              details: compact,
+              isError: !result.ok,
+            };
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            const code = error instanceof SubagentError ? error.code : 'INVALID_INPUT';
+            return {
+              content: [{ type: 'text', text: JSON.stringify({ ok: false, code, error: detail }) }],
+              details: { ok: false, code, error: detail },
+              isError: true,
+            };
           }
-          const result = await runReviewFanout(
-            {
-              issue: validateIssueNumber(params.issue),
-              slug: sanitizeSlug(params.slug),
-              tier: typeof params.tier === 'string' ? params.tier : 'Standard',
-              workdir: typeof params.workdir === 'string' ? params.workdir : resolveCtxCwd(ctx),
-              scratchpadRoot: params.scratchpad_root,
-              baseRef: typeof params.base_ref === 'string' ? params.base_ref : 'origin/main',
-              planSummary: typeof params.plan_summary === 'string' ? params.plan_summary : undefined,
-              lanes: Array.isArray(params.lanes)
-                ? (asStringArray(params.lanes, 'lanes') as ReviewLaneId[])
-                : undefined,
-              model: typeof params.model === 'string' ? params.model : undefined,
-              timeoutMs: typeof params.timeout_ms === 'number' ? params.timeout_ms : undefined,
-              signal,
+        },
+      });
+    }
+
+    if (runtime.currentDepth < MAX_SUBAGENT_DEPTH) {
+      pi.registerTool({
+        name: 'owo_review_fanout',
+        label: 'OwO Step-4 Review Fan-Out',
+        description:
+          'Run Step-4 4-way parallel independent diff reviews (correctness, spec-standards, smallest-fix, blast-radius) in isolated `pi --mode rpc --no-session --no-extensions` processes, writing raw outputs to <scratchpad>/<NN-slug>/reviews/.',
+        parameters: {
+          type: 'object',
+          required: ['issue', 'slug', 'scratchpad_root'],
+          properties: {
+            issue: { type: 'integer', description: 'GitHub issue number.' },
+            slug: { type: 'string', description: 'Ticket slug (<NN-slug>).' },
+            tier: {
+              type: 'string',
+              enum: ['Small', 'Standard', 'Operational', 'Research'],
+              description: 'Ticket tier mapped to Pi thinking effort (defaults to Standard=medium).',
             },
-            runtime,
-          );
-          return {
-            content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-            details: result as unknown as Record<string, unknown>,
-            isError: !result.ok,
-          };
-        } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
-          const code = error instanceof SubagentError ? error.code : 'INVALID_INPUT';
-          return {
-            content: [{ type: 'text', text: JSON.stringify({ ok: false, code, error: detail }) }],
-            details: { ok: false, code, error: detail },
-            isError: true,
-          };
-        }
-      },
-    });
+            workdir: { type: 'string', description: 'Worktree directory to review (defaults to session cwd).' },
+            scratchpad_root: { type: 'string', description: 'Scratchpad root directory.' },
+            base_ref: { type: 'string', description: 'Diff base ref (defaults to origin/main).' },
+            plan_summary: { type: 'string', description: 'Optional short summary of the ticket plan.' },
+            lanes: {
+              type: 'array',
+              items: {
+                type: 'string',
+                enum: ['correctness', 'spec-standards', 'smallest-fix', 'blast-radius'],
+              },
+              description: 'Optional subset of review lanes (defaults to all 4).',
+            },
+            model: { type: 'string', description: 'Optional Pi model override.' },
+            timeout_ms: { type: 'integer', description: 'Per-lane wall-clock timeout in milliseconds.' },
+          },
+        },
+        async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+          try {
+            if (typeof params.scratchpad_root !== 'string' || params.scratchpad_root.trim().length === 0) {
+              throw new SubagentError('INVALID_INPUT', 'scratchpad_root is required');
+            }
+            const result = await runReviewFanout(
+              {
+                issue: validateIssueNumber(params.issue),
+                slug: sanitizeSlug(params.slug),
+                tier: typeof params.tier === 'string' ? params.tier : 'Standard',
+                workdir: typeof params.workdir === 'string' ? params.workdir : resolveCtxCwd(ctx),
+                scratchpadRoot: params.scratchpad_root,
+                baseRef: typeof params.base_ref === 'string' ? params.base_ref : 'origin/main',
+                planSummary: typeof params.plan_summary === 'string' ? params.plan_summary : undefined,
+                lanes: Array.isArray(params.lanes)
+                  ? (asStringArray(params.lanes, 'lanes') as ReviewLaneId[])
+                  : undefined,
+                model: typeof params.model === 'string' ? params.model : undefined,
+                timeoutMs: typeof params.timeout_ms === 'number' ? params.timeout_ms : undefined,
+                signal,
+              },
+              runtime,
+            );
+            return {
+              content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+              details: result as unknown as Record<string, unknown>,
+              isError: !result.ok,
+            };
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            const code = error instanceof SubagentError ? error.code : 'INVALID_INPUT';
+            return {
+              content: [{ type: 'text', text: JSON.stringify({ ok: false, code, error: detail }) }],
+              details: { ok: false, code, error: detail },
+              isError: true,
+            };
+          }
+        },
+      });
+    }
   }
 
-  if (typeof pi.registerCommand === 'function') {
+  if (typeof pi.registerCommand === 'function' && runtime.currentDepth === 0) {
     pi.registerCommand('owo-drive', {
       description:
         'Drive authored open tickets continuously via Pi RPC workers with file-collision gating and Mode 2 handoffs',
       handler: async (rawArgs, ctx) => {
-        if (runtime.currentDepth >= 1) {
-          ctx?.ui?.notify?.('/owo-drive is driver-only and cannot run inside an OWO_PI_SUBAGENT=1 worker.', 'error');
-          return;
-        }
         const parsed = parseDriveCommandArgs(rawArgs);
         if (!parsed.ok) {
           ctx?.ui?.notify?.(`/owo-drive: ${parsed.error}`, 'warning');
@@ -2733,6 +3047,10 @@ export default function owoSubagentExtension(pi: PiExtensionAPI): void {
         }
 
         const cwd = resolveCtxCwd(ctx);
+        const branchHandle = resolveBranchHandle(undefined, runtime.env);
+        const driverActor = validateActorId(`${branchHandle}@${defaultHostSlug()}/pi-driver`, 'driver');
+        const repoArgs = parsed.repo ? ['--repo', parsed.repo] : [];
+
         try {
           if (parsed.dryRun) {
             const candidates = await surveyGitHubTickets(runtime, cwd, {
@@ -2764,12 +3082,36 @@ export default function owoSubagentExtension(pi: PiExtensionAPI): void {
                     ownedFiles: ticket.ownedFiles,
                     repo: parsed.repo,
                     repoPath: cwd,
+                    driverActor,
                     timeoutMs: parsed.timeoutMs,
-                    handoffToDriver: true,
+                    handoffToDriver: false,
                     activeTickets: [...activeSlots],
                   },
                   runtime,
                 ),
+              onHandoff: async (ticket) => {
+                const outcome = await runTicketCli(
+                  runtime,
+                  [
+                    'handoff',
+                    String(ticket.issue),
+                    '--driver',
+                    driverActor,
+                    '--to',
+                    driverActor,
+                    '--reason',
+                    'Mode 2 merge train handoff',
+                    ...repoArgs,
+                  ],
+                  cwd,
+                );
+                if (!outcome.ok) {
+                  throw new SubagentError(
+                    outcome.code ?? 'CLAIM_ERROR',
+                    outcome.stderr || `ticket.sh handoff failed for #${ticket.issue}`,
+                  );
+                }
+              },
               onProgress: (ev) => {
                 ctx?.ui?.notify?.(`/owo-drive: ${ev.detail}`, ev.kind === 'failed' ? 'error' : 'info');
               },
