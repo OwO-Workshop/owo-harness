@@ -40,6 +40,8 @@ assert_executable() {
 # ---------------------------------------------------------------------------
 
 check "plugin.json exists" assert_file_exists "$repo_root/plugin.json"
+check "package.json exists" assert_file_exists "$repo_root/package.json"
+check ".pi/extensions/owo-guard.ts exists" assert_file_exists "$repo_root/.pi/extensions/owo-guard.ts"
 check "hooks.json exists" assert_file_exists "$repo_root/hooks.json"
 check "hooks/hooks.json does NOT exist" test ! -e "$repo_root/hooks/hooks.json"
 check ".claude-plugin/plugin.json exists" assert_file_exists "$repo_root/.claude-plugin/plugin.json"
@@ -154,9 +156,23 @@ assert codex["version"] == pj["version"], (codex["version"], pj["version"])
 assert codex["skills"] == "./skills/", codex
 assert codex["hooks"] == "./hooks/claude-codex-hooks.json", codex
 
+# .agents/plugins/marketplace.json
 am = load_json(".agents/plugins/marketplace.json")
 assert am["name"] == "owo-harness", am
 assert any(p.get("name") == "owo-harness" for p in am.get("plugins", [])), am
+
+# Root package.json (Pi native package, zero dependencies, zero lockfile)
+pkg = load_json("package.json")
+assert pkg["name"] == "@owo-workshop/owo-harness", pkg
+assert pkg["version"] == pj["version"], (pkg["version"], pj["version"])
+assert pkg["private"] is True, pkg
+assert pkg["license"] == "MIT", pkg
+assert "pi-package" in pkg.get("keywords", []), pkg
+assert pkg.get("pi") == {"extensions": ["./.pi/extensions"], "skills": ["./skills"]}, pkg
+for dep_section in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+    assert not pkg.get(dep_section), f"package.json must have zero {dep_section}: {pkg}"
+for lockfile in ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"):
+    assert not os.path.exists(os.path.join(root, lockfile)), f"unexpected JS lockfile: {lockfile}"
 
 # hooks/claude-codex-hooks.json
 cch = load_json("hooks/claude-codex-hooks.json")
@@ -584,6 +600,372 @@ assert.equal(byName['trailing-space'].description, 'with spaces');
 assert.equal(byName['trailing-space'].content, 'Body text');
 assert.equal(byName['bodyless'].description, 'no body');
 assert.equal(byName['bodyless'].content, '');
+JS
+fi
+
+# ---------------------------------------------------------------------------
+# 4b. Pi extension checks (static + live Node behavioral tests when node exists)
+# ---------------------------------------------------------------------------
+
+check "Pi extension uses zero npm deps, erasable TS, fail-closed hooks, and no empty catch" python3 - "$repo_root/.pi/extensions/owo-guard.ts" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    src = fh.read()
+
+imports = re.findall(r"""from\s+['"]([^'"]+)['"]""", src)
+assert imports, "expected node:* imports in owo-guard.ts"
+for spec in imports:
+    assert spec.startswith("node:"), f"forbidden non-builtin import in owo-guard.ts: {spec}"
+
+for token in (
+    "export default function",
+    "pi.on('tool_call'",
+    "pi.on('before_agent_start'",
+    "pi.on('session_start'",
+    "secret-guard.sh",
+    "git-guard.sh",
+    "session-checks.sh",
+    "OWO_PI_SUBAGENT",
+    "__PLUGIN_ROOT__",
+    "ponytail",
+):
+    assert token in src, f"missing expected token in owo-guard.ts: {token}"
+
+assert not re.search(r"catch\s*(?:\([^)]*\))?\s*\{\s*\}", src), "empty catch block violates RULE-025"
+PY
+
+if command -v node >/dev/null 2>&1; then
+    check "Pi extension owo-guard.ts enforces RULE-036/039/033/035, subagent mode, session_start, and fail-closed under Node" node --experimental-strip-types --input-type=module - "$repo_root/.pi/extensions/owo-guard.ts" "$repo_root" "$scratch_dir" <<'JS'
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [extPath, expectedRoot, scratchRoot] = process.argv.slice(2);
+const mod = await import(pathToFileURL(extPath).href);
+assert.equal(typeof mod.default, 'function', 'owo-guard.ts must export a default extension function');
+
+const handlers = Object.create(null);
+const mockPi = {
+  on(eventName, fn) {
+    handlers[eventName] = fn;
+  },
+};
+mod.default(mockPi);
+
+assert.equal(typeof handlers.tool_call, 'function');
+assert.equal(typeof handlers.before_agent_start, 'function');
+assert.equal(typeof handlers.session_start, 'function');
+
+// Hermetic filesystem + git repo + fake gh CLI
+const piHome = path.join(scratchRoot, 'pi-guard-home');
+const piOwo = path.join(piHome, '.owo');
+const piProj = path.join(scratchRoot, 'pi-guard-proj');
+const piRefRepo = path.join(piOwo, 'repos', 'ref-repo');
+const piPonytailDir = path.join(piOwo, 'packs', 'ponytail');
+const piBin = path.join(scratchRoot, 'pi-guard-bin');
+
+fs.mkdirSync(path.join(piHome, '.ssh'), { recursive: true });
+fs.mkdirSync(path.join(piHome, '.aws'), { recursive: true });
+fs.mkdirSync(piRefRepo, { recursive: true });
+fs.mkdirSync(piPonytailDir, { recursive: true });
+fs.mkdirSync(path.join(piProj, 'src'), { recursive: true });
+fs.mkdirSync(piBin, { recursive: true });
+
+fs.writeFileSync(path.join(piHome, '.ssh', 'id_rsa'), 'PRIVATE\n');
+fs.writeFileSync(path.join(piHome, '.aws', 'credentials'), 'KEY\n');
+fs.writeFileSync(path.join(piRefRepo, 'README.md'), '# ref\n');
+fs.writeFileSync(path.join(piProj, 'src', 'app.js'), 'export const ok = 1;\n');
+fs.writeFileSync(path.join(piOwo, 'machine.env'), 'BRANCH_HANDLE=cde\n');
+fs.writeFileSync(path.join(piPonytailDir, 'AGENTS.md'), '# Ponytail Sentinel Rules\nKeep diffs tiny.\n');
+
+fs.writeFileSync(
+  path.join(piBin, 'gh'),
+  `#!/bin/bash
+if [ "\${1:-}" = "issue" ] && [ "\${2:-}" = "view" ]; then
+  case "\${3:-}" in
+    70) printf 'enhancement\\nrunbook:07-pr\\n'; exit 0 ;;
+    99) printf 'enhancement\\nready-for-agent\\n'; exit 0 ;;
+    *) echo "gh: not found" >&2; exit 1 ;;
+  esac
+fi
+exit 0
+`,
+  { mode: 0o755 },
+);
+
+execFileSync('git', ['init', '-q', '-b', 'main', piProj]);
+execFileSync('git', ['-C', piProj, 'config', 'user.email', 'test@example.com']);
+execFileSync('git', ['-C', piProj, 'config', 'user.name', 'Test']);
+execFileSync('git', ['-C', piProj, 'add', '.']);
+execFileSync('git', ['-C', piProj, 'commit', '-q', '-m', 'init']);
+
+const prevEnv = {
+  HOME: process.env.HOME,
+  OWO_HOME: process.env.OWO_HOME,
+  PATH: process.env.PATH,
+  PLUGIN_ROOT: process.env.PLUGIN_ROOT,
+  CLAUDE_PLUGIN_ROOT: process.env.CLAUDE_PLUGIN_ROOT,
+  CODEX_PLUGIN_ROOT: process.env.CODEX_PLUGIN_ROOT,
+  OWO_PI_SUBAGENT: process.env.OWO_PI_SUBAGENT,
+};
+process.env.HOME = piHome;
+process.env.OWO_HOME = piOwo;
+process.env.PATH = `${piBin}:${prevEnv.PATH || ''}`;
+delete process.env.PLUGIN_ROOT;
+delete process.env.CLAUDE_PLUGIN_ROOT;
+delete process.env.CODEX_PLUGIN_ROOT;
+delete process.env.OWO_PI_SUBAGENT;
+
+const assertBlocked = (res, pattern, msg) => {
+  assert.ok(res && res.block === true, `${msg}: expected { block: true }, got ${JSON.stringify(res)}`);
+  assert.equal(typeof res.reason, 'string', `${msg}: expected string reason`);
+  assert.match(res.reason, pattern, `${msg}: reason ${JSON.stringify(res.reason)} did not match ${pattern}`);
+};
+
+const assertAllowed = (res, msg) => {
+  assert.equal(res, undefined, `${msg}: expected allow (undefined), got ${JSON.stringify(res)}`);
+};
+
+try {
+  // 1. before_agent_start (driver mode + ponytail AGENTS.md)
+  const driverPrompt = await handlers.before_agent_start({ systemPrompt: 'BASE_PROMPT' }, { cwd: piProj });
+  assert.ok(driverPrompt && typeof driverPrompt.systemPrompt === 'string');
+  assert.ok(driverPrompt.systemPrompt.startsWith('BASE_PROMPT\n\n'));
+  assert.ok(!driverPrompt.systemPrompt.includes('__PLUGIN_ROOT__'), 'must expand __PLUGIN_ROOT__');
+  assert.ok(driverPrompt.systemPrompt.includes(path.join(expectedRoot, 'guides', 'programming.md')));
+  assert.ok(driverPrompt.systemPrompt.includes('## Workflow'), 'driver mode must keep ## Workflow');
+  assert.ok(driverPrompt.systemPrompt.includes('RULE-003'), 'driver mode must keep RULE-003');
+  assert.ok(driverPrompt.systemPrompt.includes('Ponytail Sentinel Rules'), 'must append $OWO_HOME/packs/ponytail/AGENTS.md');
+
+  // Array systemPrompt form preserved
+  const arrayPrompt = await handlers.before_agent_start({ systemPrompt: ['BASE_PART'] }, { cwd: piProj });
+  assert.ok(Array.isArray(arrayPrompt.systemPrompt) && arrayPrompt.systemPrompt.length === 2);
+  assert.equal(arrayPrompt.systemPrompt[0], 'BASE_PART');
+  assert.ok(!arrayPrompt.systemPrompt[1].includes('__PLUGIN_ROOT__'));
+
+  // 2. before_agent_start (OWO_PI_SUBAGENT=1 strips ## Workflow)
+  process.env.OWO_PI_SUBAGENT = '1';
+  const subPrompt = await handlers.before_agent_start({ systemPrompt: 'SUB_BASE' }, { cwd: piProj });
+  assert.ok(subPrompt && typeof subPrompt.systemPrompt === 'string');
+  assert.ok(!subPrompt.systemPrompt.includes('## Workflow'), 'OWO_PI_SUBAGENT=1 must strip ## Workflow');
+  assert.ok(!subPrompt.systemPrompt.includes('RULE-003'), 'OWO_PI_SUBAGENT=1 must strip RULE-003');
+  assert.ok(!subPrompt.systemPrompt.includes('RULE-009'), 'OWO_PI_SUBAGENT=1 must strip RULE-009');
+  assert.ok(subPrompt.systemPrompt.includes('## Judgment'), 'OWO_PI_SUBAGENT=1 must preserve ## Judgment');
+  assert.ok(subPrompt.systemPrompt.includes('Ponytail Sentinel Rules'), 'subagent still gets ponytail rules');
+  delete process.env.OWO_PI_SUBAGENT;
+
+  // Missing ponytail file degrades cleanly
+  fs.unlinkSync(path.join(piPonytailDir, 'AGENTS.md'));
+  const noPonytailPrompt = await handlers.before_agent_start({ systemPrompt: 'BASE' }, { cwd: piProj });
+  assert.ok(!noPonytailPrompt.systemPrompt.includes('Ponytail Sentinel Rules'));
+
+  // 3. tool_call behavioral tests against real secret-guard.sh and git-guard.sh
+  const invokeTool = async (toolName, input, cwd = piProj) => {
+    const snap = input && typeof input === 'object' ? structuredClone(input) : input;
+    try {
+      return await handlers.tool_call({ toolName, input }, { cwd });
+    } finally {
+      if (input && typeof input === 'object') {
+        assert.deepEqual(input, snap, `tool_call must not mutate input for ${toolName}`);
+      }
+    }
+  };
+
+  // RULE-036 secret blocks across Pi tools
+  assertBlocked(await invokeTool('read', { path: '~/.ssh/id_rsa' }), /RULE-036/, 'read ~/.ssh/id_rsa');
+  assertBlocked(await invokeTool('read', { path: path.join(piProj, '.env') }), /RULE-036/, 'read .env');
+  assertBlocked(await invokeTool('grep', { pattern: 'SECRET', glob: '**/.env', path: piProj }), /RULE-036/, 'grep glob **/.env');
+  assertBlocked(await invokeTool('grep', { pattern: 'SECRET', include: '**/.env', path: piProj }), /RULE-036/, 'grep include **/.env');
+  assertBlocked(await invokeTool('find', { pattern: '*', path: path.join(piHome, '.aws') }), /RULE-036/, 'find ~/.aws');
+  assertBlocked(await invokeTool('ls', { path: path.join(piHome, '.ssh') }), /RULE-036/, 'ls ~/.ssh');
+  assertBlocked(await invokeTool('ls', {}, path.join(piHome, '.ssh')), /RULE-036/, 'ls with cwd ~/.ssh');
+  assertBlocked(await invokeTool('bash', { command: 'cat .env' }), /RULE-036/, 'bash cat .env');
+  assertBlocked(await invokeTool('bash', { command: 'cat ~/.ssh/id_rsa' }), /RULE-036/, 'bash cat ~/.ssh/id_rsa');
+
+  // RULE-039 read-only $OWO_HOME/repos and __PLUGIN_ROOT__ blocks
+  for (const writeTool of ['write', 'edit']) {
+    assertBlocked(
+      await invokeTool(writeTool, { path: path.join(piRefRepo, 'README.md') }),
+      /RULE-039/,
+      `${writeTool} into $OWO_HOME/repos`,
+    );
+    assertBlocked(
+      await invokeTool(writeTool, { path: path.join(expectedRoot, 'rules', 'AGENTS.md') }),
+      /RULE-039/,
+      `${writeTool} into __PLUGIN_ROOT__`,
+    );
+  }
+
+  // RULE-035, RULE-033, and bare gh issue close on runbook:* blocks
+  assertBlocked(
+    await invokeTool('bash', { command: 'git commit --allow-empty -m "nope"' }),
+    /RULE-035/,
+    'bash git commit on main',
+  );
+  assertBlocked(
+    await invokeTool('bash', { command: 'git push origin main' }),
+    /RULE-035/,
+    'bash git push origin main',
+  );
+  assertBlocked(
+    await invokeTool('bash', { command: 'git switch -c wrong-branch' }),
+    /RULE-033/,
+    'bash invalid branch name',
+  );
+  assertBlocked(
+    await invokeTool('bash', { command: 'gh issue close 70' }),
+    /ticket-close\.sh/,
+    'bash bare gh issue close on runbook:*',
+  );
+
+  // Conflicting aliases & invalid inputs fail closed
+  assertBlocked(
+    await invokeTool('read', { path: path.join(piProj, 'src', 'app.js'), file_path: '~/.ssh/id_rsa' }),
+    /conflicting tool arguments/,
+    'conflicting path and file_path',
+  );
+  assertBlocked(
+    await invokeTool('read', { filePath: path.join(piProj, 'src', 'app.js'), file_path: '~/.ssh/id_rsa' }),
+    /conflicting tool arguments/,
+    'conflicting filePath and file_path',
+  );
+  assertBlocked(
+    await invokeTool('read', { path: path.join(piProj, 'src', 'app.js'), Path: '~/.ssh/id_rsa' }),
+    /conflicting tool arguments/,
+    'conflicting path and Path',
+  );
+  assertBlocked(
+    await invokeTool('read', { file_path: path.join(piProj, 'src', 'app.js'), Path: '~/.ssh/id_rsa' }),
+    /conflicting tool arguments/,
+    'conflicting file_path and Path',
+  );
+  assertBlocked(
+    await invokeTool('bash', { command: 'git status', workdir: piProj, cwd: piHome }),
+    /conflicting tool arguments/,
+    'conflicting workdir and cwd',
+  );
+  assertBlocked(
+    await invokeTool('bash', 'cat ~/.ssh/id_rsa'),
+    /fail-closed/,
+    'non-object string input',
+  );
+  assertBlocked(
+    await handlers.tool_call({ toolName: '', input: {} }, { cwd: piProj }),
+    /fail-closed/,
+    'empty toolName',
+  );
+
+  // Allowed calls across Pi tools
+  assertAllowed(await invokeTool('read', { path: path.join(piProj, 'src', 'app.js') }), 'allowed read');
+  assertAllowed(await invokeTool('write', { path: path.join(piProj, 'src', 'app.js') }), 'allowed write');
+  assertAllowed(await invokeTool('edit', { path: path.join(piProj, 'src', 'app.js') }), 'allowed edit');
+  assertAllowed(await invokeTool('grep', { pattern: 'ok', glob: '*.js', path: piProj }), 'allowed grep');
+  assertAllowed(await invokeTool('find', { pattern: '*.js', path: piProj }), 'allowed find');
+  assertAllowed(await invokeTool('ls', { path: piProj }), 'allowed ls');
+  assertAllowed(await invokeTool('bash', { command: 'git status' }), 'allowed bash git status');
+  assertAllowed(await invokeTool('bash', { command: 'git switch -c cde/ok-branch' }), 'allowed bash handle branch');
+  assertAllowed(await invokeTool('bash', { command: 'gh issue close 99' }), 'allowed bash non-runbook gh issue close');
+  assertAllowed(await invokeTool('constructor', { path: path.join(piProj, 'src', 'app.js') }), 'prototype toolName safe');
+
+  // session_start against real session-checks.sh does not throw even before Wave 1 adds pi mode
+  await handlers.session_start({}, { cwd: piProj });
+} finally {
+  for (const [key, val] of Object.entries(prevEnv)) {
+    if (val === undefined) delete process.env[key];
+    else process.env[key] = val;
+  }
+}
+
+// 4. Fail-closed + session_start fixture tests
+const makePiFixture = (name, secretBody, gitBody, sessionChecksBody = null) => {
+  const dir = path.join(scratchRoot, `pi-fail-${name}`);
+  fs.mkdirSync(path.join(dir, 'rules'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+  fs.mkdirSync(path.join(dir, '.pi', 'extensions'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n');
+  fs.writeFileSync(path.join(dir, 'rules', 'AGENTS.md'), '# Rules __PLUGIN_ROOT__\n\n## Workflow\nDriver only\n\n## Judgment\nKeep going\n');
+  fs.copyFileSync(extPath, path.join(dir, '.pi', 'extensions', 'owo-guard.ts'));
+  if (secretBody !== null) {
+    fs.writeFileSync(path.join(dir, 'scripts', 'secret-guard.sh'), secretBody, { mode: 0o755 });
+  }
+  if (gitBody !== null) {
+    fs.writeFileSync(path.join(dir, 'scripts', 'git-guard.sh'), gitBody, { mode: 0o755 });
+  }
+  if (sessionChecksBody !== null) {
+    fs.writeFileSync(path.join(dir, 'scripts', 'session-checks.sh'), sessionChecksBody, { mode: 0o755 });
+  }
+  return path.join(dir, '.pi', 'extensions', 'owo-guard.ts');
+};
+
+// Fail-closed matrix (including timeout)
+const failCases = [
+  ['missing-secret', null, '#!/bin/bash\nexit 0\n', 'read', { path: 'a.txt' }],
+  ['missing-git', '#!/bin/bash\nprintf "{}\\n"\n', null, 'bash', { command: 'echo hi' }],
+  ['nonzero-secret', '#!/bin/bash\necho boom >&2\nexit 1\n', '#!/bin/bash\nexit 0\n', 'read', { path: 'a.txt' }],
+  ['nonzero-git', '#!/bin/bash\nprintf "{}\\n"\n', '#!/bin/bash\necho boom >&2\nexit 2\n', 'bash', { command: 'echo hi' }],
+  ['empty-secret', '#!/bin/bash\nexit 0\n', '#!/bin/bash\nexit 0\n', 'read', { path: 'a.txt' }],
+  ['malformed-secret', '#!/bin/bash\nprintf "not-json\\n"\n', '#!/bin/bash\nexit 0\n', 'read', { path: 'a.txt' }],
+  ['malformed-git', '#!/bin/bash\nprintf "{}\\n"\n', '#!/bin/bash\nprintf "not-json\\n"\n', 'bash', { command: 'echo hi' }],
+  ['unexpected-secret', '#!/bin/bash\nprintf "{\\"ok\\":true}\\n"\n', '#!/bin/bash\nexit 0\n', 'read', { path: 'a.txt' }],
+  ['timeout-secret', '#!/bin/bash\nsleep 10\n', '#!/bin/bash\nexit 0\n', 'read', { path: 'a.txt' }],
+];
+
+await Promise.all(
+  failCases.map(async ([name, secretBody, gitBody, toolName, input]) => {
+    const fixPath = makePiFixture(name, secretBody, gitBody);
+    const fixMod = await import(pathToFileURL(fixPath).href);
+    const fixHandlers = Object.create(null);
+    fixMod.default({ on: (ev, fn) => { fixHandlers[ev] = fn; } });
+    const res = await fixHandlers.tool_call({ toolName, input }, { cwd: scratchRoot });
+    assertBlocked(res, /fail-closed/, `Pi fail-closed expected for ${name}`);
+    if (name === 'timeout-secret') {
+      assert.match(res.reason, /timed out/, 'timeout reason must mention timed out');
+    }
+  }),
+);
+
+// session_start invokes session-checks.sh pi on driver and skips on OWO_PI_SUBAGENT=1
+const scSentinel = path.join(scratchRoot, 'pi-session-checks.log');
+const scFixture = makePiFixture(
+  'session-checks',
+  '#!/bin/bash\nprintf "{}\\n"\n',
+  '#!/bin/bash\nexit 0\n',
+  `#!/bin/bash
+printf '%s\\n' "$*" >> ${JSON.stringify(scSentinel)}
+printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Pi drift note"}}\\n'
+`,
+);
+const scMod = await import(pathToFileURL(scFixture).href);
+const scHandlers = Object.create(null);
+scMod.default({ on: (ev, fn) => { scHandlers[ev] = fn; } });
+
+const prevSubagent = process.env.OWO_PI_SUBAGENT;
+try {
+  process.env.OWO_PI_SUBAGENT = '1';
+  await scHandlers.session_start({}, { cwd: scratchRoot });
+  assert.equal(fs.existsSync(scSentinel), false, 'OWO_PI_SUBAGENT=1 must skip session-checks.sh');
+
+  delete process.env.OWO_PI_SUBAGENT;
+  const notices = [];
+  await scHandlers.session_start({}, {
+    cwd: scratchRoot,
+    ui: { notify: (msg, level) => notices.push({ msg, level }) },
+  });
+  assert.equal(fs.readFileSync(scSentinel, 'utf8').trim(), 'pi', 'session_start must pass "pi" mode');
+  assert.deepEqual(notices, [{ msg: 'Pi drift note', level: 'info' }]);
+
+  const turn1 = await scHandlers.before_agent_start({ systemPrompt: 'BASE' }, { cwd: scratchRoot });
+  assert.ok(turn1.systemPrompt.includes('Pi drift note'), 'first turn should include one-shot session note');
+  const turn2 = await scHandlers.before_agent_start({ systemPrompt: 'BASE' }, { cwd: scratchRoot });
+  assert.ok(!turn2.systemPrompt.includes('Pi drift note'), 'second turn must not repeat one-shot session note');
+} finally {
+  if (prevSubagent === undefined) delete process.env.OWO_PI_SUBAGENT;
+  else process.env.OWO_PI_SUBAGENT = prevSubagent;
+}
 JS
 fi
 
@@ -1128,6 +1510,71 @@ for retired in (
     "owo_control_get_status",
 ):
     assert retired not in text, f"skills/owo/SKILL.md must not reference retired v1 route: {retired}"
+PY
+
+check "all 10 skills/*/SKILL.md pass agentskills.io frontmatter validation" python3 - "$repo_root" <<'PY'
+import json
+import os
+import re
+import sys
+
+root = sys.argv[1]
+NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+ALLOWED_KEYS = {
+    "name",
+    "description",
+    "license",
+    "compatibility",
+    "metadata",
+    "allowed-tools",
+    "disable-model-invocation",
+}
+
+with open(os.path.join(root, "plugin.json"), "r", encoding="utf-8") as fh:
+    pj = json.load(fh)
+
+skills_dir = os.path.join(root, "skills")
+actual_dirs = sorted(
+    d for d in os.listdir(skills_dir) if os.path.isdir(os.path.join(skills_dir, d))
+)
+expected_dirs = sorted(os.path.basename(p.rstrip("/")) for p in pj["skills"])
+assert actual_dirs == expected_dirs, (actual_dirs, expected_dirs)
+assert len(actual_dirs) == 10, f"expected 10 skills, found {len(actual_dirs)}: {actual_dirs}"
+
+for skill_dir in actual_dirs:
+    skill_path = os.path.join(skills_dir, skill_dir, "SKILL.md")
+    assert os.path.isfile(skill_path), f"missing {skill_path}"
+    with open(skill_path, "r", encoding="utf-8") as fh:
+        text = fh.read().replace("\r\n", "\n")
+    m = re.match(r"^---\n([\s\S]*?)\n---[^\S\n]*(?:\n|$)([\s\S]*)$", text)
+    assert m, f"{skill_path}: missing valid YAML frontmatter"
+    fm, body = m.group(1), m.group(2)
+    assert body.strip(), f"{skill_path}: skill body must not be empty"
+
+    keys = {}
+    for line in fm.splitlines():
+        if not line.strip():
+            continue
+        km = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        assert km, f"{skill_path}: invalid frontmatter line: {line!r}"
+        k, v = km.group(1), km.group(2).strip()
+        assert k not in keys, f"{skill_path}: duplicate frontmatter key {k!r}"
+        if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+            v = v[1:-1]
+        keys[k] = v
+
+    unknown = set(keys.keys()) - ALLOWED_KEYS
+    assert not unknown, f"{skill_path}: unsupported frontmatter keys {sorted(unknown)}"
+    assert keys.get("name") == skill_dir, f"{skill_path}: name {keys.get('name')!r} != dir {skill_dir!r}"
+    assert 1 <= len(keys["name"]) <= 64 and NAME_RE.fullmatch(keys["name"]), (
+        f"{skill_path}: invalid agentskills.io name {keys['name']!r}"
+    )
+    desc = keys.get("description", "").strip()
+    assert 1 <= len(desc) <= 1024, f"{skill_path}: invalid description length ({len(desc)})"
+    if "disable-model-invocation" in keys:
+        assert keys["disable-model-invocation"] in ("true", "false"), (
+            f"{skill_path}: disable-model-invocation must be true/false, got {keys['disable-model-invocation']!r}"
+        )
 PY
 
 # 9. cleanup-comments ratchet: only a new keep raises the ceiling, by one, in the commit that adds it.
