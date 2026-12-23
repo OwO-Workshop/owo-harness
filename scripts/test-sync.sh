@@ -1418,6 +1418,13 @@ cat > "$f25/home/.pi/agent/mcp.json" <<'JSON'
     "github": {
       "command": "gh-mcp",
       "args": []
+    },
+    "owo": {
+      "command": "/old/owo",
+      "args": ["mcp"],
+      "env": {
+        "CUSTOM_FLAG": "keep"
+      }
     }
   }
 }
@@ -1469,9 +1476,9 @@ d = json.load(open(mcp_path, encoding="utf-8"))
 assert d.get("customTop") is True, d
 servers = d.get("mcpServers", {})
 assert servers.get("github") == {"command": "gh-mcp", "args": []}, servers
-assert servers.get("owo") == {"command": expected_owo, "args": ["mcp"]}, servers
+assert servers.get("owo") == {"command": expected_owo, "args": ["mcp"], "env": {"CUSTOM_FLAG": "keep"}}, servers
 PY
-check "Pi mcp.json merges owo MCP server while preserving user servers" [ "$pi_mcp25_ok" -eq 1 ]
+check "Pi mcp.json merges owo MCP server while preserving user servers and custom owo keys" [ "$pi_mcp25_ok" -eq 1 ]
 
 # Pi on PATH when ~/.pi does not exist yet (and no owo installed -> no mcp.json created)
 f25b="$scratch_root/case-pi-on-path"
@@ -1581,17 +1588,74 @@ doc27_dis_rc=0
 env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc27_dis_rc=$?
 set -e
 check "Pi --doctor fails when package disables extensions (owo-guard.ts)" [ "$doc27_dis_rc" -ne 0 ]
+
+# Allowlist omitting owo-guard.ts, glob exclusion, and conflicting duplicate entries all fail doctor
+printf '{"packages": [{"source": "%s", "extensions": ["./other.ts"]}]}\n' "$f27/home/.owo/harness" > "$f27/home/.pi/agent/settings.json"
+set +e
+doc27_allow_rc=0
+env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc27_allow_rc=$?
+set -e
+check "Pi --doctor fails on allowlist omitting owo-guard.ts" [ "$doc27_allow_rc" -ne 0 ]
+
+printf '{"packages": [{"source": "%s", "extensions": ["!*.ts"]}]}\n' "$f27/home/.owo/harness" > "$f27/home/.pi/agent/settings.json"
+set +e
+doc27_glob_rc=0
+env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc27_glob_rc=$?
+set -e
+check "Pi --doctor fails on glob exclusion disabling owo-guard.ts" [ "$doc27_glob_rc" -ne 0 ]
+
+printf '{"packages": ["%s", {"source": "%s", "extensions": []}]}\n' "$f27/home/.owo/harness" "$f27/home/.owo/harness" > "$f27/home/.pi/agent/settings.json"
+set +e
+doc27_conflict_rc=0
+env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc27_conflict_rc=$?
+set -e
+check "Pi --doctor fails on conflicting duplicate package entry disabling extensions" [ "$doc27_conflict_rc" -ne 0 ]
+
+# Tilde path in packages resolves cleanly in doctor
+printf '{"packages": ["~/.owo/harness"]}\n' > "$f27/home/.pi/agent/settings.json"
+set +e
+doc27_tilde_rc=0
+env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc27_tilde_rc=$?
+set -e
+check "Pi --doctor accepts tilde-expanded ~/.owo/harness package path" [ "$doc27_tilde_rc" -eq 0 ]
+
+# Symlinked owo-guard.ts fails doctor
+mv -- "$f27/home/.owo/harness/.pi/extensions/owo-guard.ts" "$f27/real-guard.ts"
+ln -s -- "$f27/real-guard.ts" "$f27/home/.owo/harness/.pi/extensions/owo-guard.ts"
+set +e
+doc27_symguard_rc=0
+env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc27_symguard_rc=$?
+set -e
+check "Pi --doctor fails when owo-guard.ts is a symlink" [ "$doc27_symguard_rc" -ne 0 ]
+rm -f -- "$f27/home/.owo/harness/.pi/extensions/owo-guard.ts"
+mv -- "$f27/real-guard.ts" "$f27/home/.owo/harness/.pi/extensions/owo-guard.ts"
 cp -- "$f27/settings.good.json" "$f27/home/.pi/agent/settings.json"
 
-# Duplicate harness prose in ~/.pi/agent/AGENTS.md fails doctor
-printf '# Master context\n**RULE-001 - Scope**\n' > "$f27/home/.pi/agent/AGENTS.md"
+# Duplicate harness prose in ~/.pi/agent/AGENTS.md fails doctor and --migrate resolves it cleanly
+printf '# Master context\n**RULE-001 - Scope**\n## My rules\n- Healthy Pi.\n' > "$f27/home/.pi/agent/AGENTS.md"
+orig_pi_agents27="$(cat "$f27/home/.pi/agent/AGENTS.md")"
 set +e
 doc27_dup_out="$(env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
 doc27_dup_rc=$?
 set -e
 check "Pi --doctor fails when ~/.pi/agent/AGENTS.md contains duplicate harness prose" [ "$doc27_dup_rc" -ne 0 ]
 check_contains "Pi --doctor names ~/.pi/agent/AGENTS.md" ".pi/agent/AGENTS.md" "$doc27_dup_out"
-cp -- "$f27/home/.owo/extensions/rules.md" "$f27/home/.pi/agent/AGENTS.md"
+check_contains "Pi --doctor advises owo-sync --migrate" "owo-sync --migrate" "$doc27_dup_out"
+env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --migrate >/dev/null
+check_eq "owo-sync --migrate strips duplicated harness prose from ~/.pi/agent/AGENTS.md" \
+    "$(cat "$f27/home/.owo/extensions/rules.md")" "$(cat "$f27/home/.pi/agent/AGENTS.md")"
+backup27="$(find "$f27/home/.owo/backups" -mindepth 1 -maxdepth 1 -type d -name 'migrate-*' | head -n 1)"
+check "owo-sync --migrate backs up pi-AGENTS.md" [ -f "$backup27/pi-AGENTS.md" ]
+check_eq "backed up pi-AGENTS.md matches pre-migration content" "$orig_pi_agents27" "$(cat "$backup27/pi-AGENTS.md")"
+
+# Unreadable ~/.pi/agent/AGENTS.md fails closed in doctor
+chmod 000 "$f27/home/.pi/agent/AGENTS.md"
+set +e
+doc27_unreadable_rc=0
+env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc27_unreadable_rc=$?
+set -e
+chmod 0644 "$f27/home/.pi/agent/AGENTS.md"
+check "Pi --doctor fails closed on unreadable ~/.pi/agent/AGENTS.md" [ "$doc27_unreadable_rc" -ne 0 ]
 
 # Invalid mcp.json fails doctor
 cp -- "$f27/home/.pi/agent/mcp.json" "$f27/mcp.good.json"
@@ -1602,6 +1666,14 @@ doc27_badmcp_rc=$?
 set -e
 check "Pi --doctor fails on invalid ~/.pi/agent/mcp.json" [ "$doc27_badmcp_rc" -ne 0 ]
 check_contains "Pi --doctor reports invalid mcp.json" "mcp.json" "$doc27_badmcp_out"
+
+# Valid mcp.json with invalid owo args (non-list) fails doctor
+printf '{"mcpServers": {"owo": {"command": "/bin/owo", "args": "mcp"}}}\n' > "$f27/home/.pi/agent/mcp.json"
+set +e
+doc27_badargs_rc=0
+env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc27_badargs_rc=$?
+set -e
+check "Pi --doctor fails when mcpServers.owo.args is not a list containing mcp" [ "$doc27_badargs_rc" -ne 0 ]
 
 # Valid mcp.json missing "owo" while owo is installed fails doctor
 printf '{"mcpServers": {"github": {"command": "gh-mcp"}}}\n' > "$f27/home/.pi/agent/mcp.json"
