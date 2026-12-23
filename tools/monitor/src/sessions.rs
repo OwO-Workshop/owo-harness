@@ -1,10 +1,14 @@
 //! Pure-Rust streaming JSONL session transcript scanner for `owo-monitor`.
 //! Replaces the Phase 1 `python3 -c` subprocess with bounded, symlink-refusing Rust I/O.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+/// Default relative glob for Pi v3 session transcripts scanned alongside `SESSION_LOGS_GLOB`.
+const DEFAULT_PI_SESSIONS_GLOB: &str = ".pi/agent/sessions/**/*.jsonl";
 
 /// Maximum age (seconds) for a transcript to be considered an active session (30 minutes).
 const MAX_SESSION_AGE_SECS: u64 = 1800;
@@ -61,7 +65,24 @@ pub(crate) fn scan_sessions_at(glob_pattern: &str, home: &Path, now: SystemTime)
         return Vec::new();
     }
     let resolved_pattern = expand_glob_pattern(trimmed, home);
-    let paths = expand_glob(&resolved_pattern, MAX_GLOB_FILES, now);
+    let mut paths = expand_glob(&resolved_pattern, MAX_GLOB_FILES, now);
+    let normalized_home: PathBuf = home.components().collect();
+    let normalized_pattern: PathBuf = Path::new(&resolved_pattern).components().collect();
+    let merge_pi = !Path::new(trimmed).is_absolute()
+        || normalized_pattern.starts_with(&normalized_home);
+    let pi_pattern = expand_glob_pattern(DEFAULT_PI_SESSIONS_GLOB, home);
+    let normalized_pi_pattern: PathBuf = Path::new(&pi_pattern).components().collect();
+    if merge_pi && normalized_pi_pattern != normalized_pattern && paths.len() < MAX_GLOB_FILES {
+        let mut seen: HashSet<PathBuf> = paths.iter().map(|p| p.components().collect()).collect();
+        for path in expand_glob(&pi_pattern, MAX_GLOB_FILES, now) {
+            if paths.len() >= MAX_GLOB_FILES {
+                break;
+            }
+            if seen.insert(path.components().collect()) {
+                paths.push(path);
+            }
+        }
+    }
     let mut sessions = Vec::new();
     for path in paths {
         if let Some(session) = scan_single_transcript(&path, now) {
@@ -395,7 +416,49 @@ fn open_regular_nofollow(path: &Path) -> Option<(File, fs::Metadata)> {
     Some((file, opened))
 }
 
-/// Scans one JSONL transcript file and returns a [`Session`] if active and non-empty.
+/// Detected transcript format for a JSONL session file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranscriptKind {
+    Unknown,
+    Claude,
+    PiV3,
+}
+
+/// Extracts plain text from a message's `content` (string or array of text blocks).
+fn extract_content_text(msg: &[(String, JsonValue)]) -> String {
+    match obj_get(msg, "content") {
+        Some(JsonValue::String(s)) => s.clone(),
+        Some(JsonValue::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                JsonValue::Object(obj)
+                    if obj_get(obj, "type").is_none()
+                        || matches!(obj_get(obj, "type"), Some(JsonValue::String(k)) if k == "text") =>
+                {
+                    obj_str(obj, "text")
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    }
+}
+
+/// Computes context token count from a Pi v3 assistant `message.usage` object.
+fn pi_v3_usage_tokens(usage: &[(String, JsonValue)]) -> u64 {
+    let total = nonneg_int(obj_get(usage, "totalTokens"));
+    if total > 0 {
+        return total;
+    }
+    ["input", "output", "cacheRead", "cacheWrite"]
+        .iter()
+        .fold(0_u64, |acc, key| {
+            acc.saturating_add(nonneg_int(obj_get(usage, key)))
+        })
+}
+
+/// Scans one JSONL transcript file (Claude Code or Pi v3) and returns a [`Session`] if active and non-empty.
 fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
     let (file, meta) = open_regular_nofollow(path)?;
     let modified = meta.modified().ok()?;
@@ -407,6 +470,7 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
     let size = meta.len();
 
     let mut reader = BufReader::new(file);
+    let mut kind = TranscriptKind::Unknown;
     let mut label = String::new();
     let mut fallback_cwd = String::new();
     let mut line_buf = Vec::new();
@@ -421,29 +485,43 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
         let Some(JsonValue::Object(record)) = parse_json(&line) else {
             continue;
         };
+        let rec_type = obj_str(&record, "type");
+        if kind == TranscriptKind::Unknown {
+            match rec_type {
+                Some("session") => match obj_get(&record, "version") {
+                    Some(JsonValue::Int(3)) => kind = TranscriptKind::PiV3,
+                    _ => return None,
+                },
+                Some("message") => kind = TranscriptKind::PiV3,
+                Some("user" | "assistant") => kind = TranscriptKind::Claude,
+                _ => {}
+            }
+        }
         if fallback_cwd.is_empty()
             && let Some(cwd) = obj_str(&record, "cwd").filter(|s| !s.is_empty())
         {
             fallback_cwd = cwd.to_string();
         }
-        if !label.is_empty() || obj_str(&record, "type") != Some("user") {
+        if !label.is_empty() {
             continue;
         }
-        let Some(JsonValue::Object(msg)) = obj_get(&record, "message") else {
+        let user_msg = match kind {
+            TranscriptKind::PiV3 if rec_type == Some("message") => match obj_get(&record, "message")
+            {
+                Some(JsonValue::Object(msg)) if obj_str(msg, "role") == Some("user") => Some(msg),
+                _ => None,
+            },
+            TranscriptKind::Claude if rec_type == Some("user") => match obj_get(&record, "message")
+            {
+                Some(JsonValue::Object(msg)) => Some(msg),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(msg) = user_msg else {
             continue;
         };
-        let text = match obj_get(msg, "content") {
-            Some(JsonValue::String(s)) => s.clone(),
-            Some(JsonValue::Array(items)) => items
-                .iter()
-                .filter_map(|item| match item {
-                    JsonValue::Object(obj) => obj_str(obj, "text"),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-            _ => String::new(),
-        };
+        let text = extract_content_text(msg);
         let collapsed = collapse_ws(&text);
         if !collapsed.is_empty() && !collapsed.starts_with('<') {
             label = collapsed.chars().take(MAX_LABEL_CHARS).collect();
@@ -468,6 +546,29 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
         let Some(JsonValue::Object(record)) = parse_json(line) else {
             continue;
         };
+        if kind == TranscriptKind::PiV3
+            || (kind == TranscriptKind::Unknown && obj_str(&record, "type") == Some("message"))
+        {
+            if obj_str(&record, "type") != Some("message") {
+                continue;
+            }
+            let Some(JsonValue::Object(msg)) = obj_get(&record, "message") else {
+                continue;
+            };
+            if obj_str(msg, "role") != Some("assistant") {
+                continue;
+            }
+            let Some(JsonValue::Object(usage)) = obj_get(msg, "usage") else {
+                continue;
+            };
+            let tokens = pi_v3_usage_tokens(usage);
+            if tokens == 0 && matches!(obj_str(msg, "stopReason"), Some("error" | "aborted")) {
+                continue;
+            }
+            ctx = tokens;
+            found_usage = true;
+            break;
+        }
         let Some(JsonValue::Object(msg)) = obj_get(&record, "message") else {
             continue;
         };
@@ -1003,6 +1104,156 @@ mod tests {
             let found = scan_sessions_at(&pattern.to_string_lossy(), root.path(), SystemTime::now());
             assert!(found.is_empty());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn scans_pi_v3_jsonl_alongside_claude_code_with_dedup_and_tail_seek() -> TestResult {
+        let root = TempDir::new("pi-v3")?;
+        let claude_dir = root.path().join(".claude/projects/alpha");
+        let pi_dir = root.path().join(".pi/agent/sessions/--Users-dev-repo--");
+        fs::create_dir_all(&claude_dir)?;
+        fs::create_dir_all(&pi_dir)?;
+
+        // Existing Claude Code session
+        let claude_log = claude_dir.join("claude-1.jsonl");
+        fs::write(
+            &claude_log,
+            concat!(
+                r#"{"type":"user","cwd":"/work/claude","message":{"content":"claude task"}}"#,
+                "\n",
+                r#"{"type":"assistant","cwd":"/work/claude","message":{"usage":{"input_tokens":800,"cache_read_input_tokens":200}}}"#,
+                "\n"
+            ),
+        )?;
+
+        // Pi v3 session > 64 KiB (tests head cwd + label preserved across tail seek, plus totalTokens)
+        let pi_log = pi_dir.join("2026-12-23T10-00-00Z_abc.jsonl");
+        let mut pi_body = String::new();
+        pi_body.push_str(
+            r#"{"type":"session","version":3,"id":"abc","timestamp":"2026-12-23T10:00:00.000Z","cwd":"/work/pi-alpha"}"#,
+        );
+        pi_body.push('\n');
+        pi_body.push_str(
+            r#"{"type":"message","id":"m1","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"build   pi\ttelemetry"}]}}"#,
+        );
+        pi_body.push('\n');
+        let padding = "p".repeat(4096);
+        for i in 0..20 {
+            pi_body.push_str(&format!(
+                r#"{{"type":"custom","id":"c{i}","data":"{padding}"}}"#
+            ));
+            pi_body.push('\n');
+        }
+        // Valid assistant turn followed by an aborted zero-token stub that should not clobber tokens
+        pi_body.push_str(
+            r#"{"type":"message","id":"m2","parentId":"m1","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input":1250,"output":140,"cacheRead":800,"cacheWrite":200,"totalTokens":2390,"cost":{"total":0.0042}}}}"#,
+        );
+        pi_body.push('\n');
+        pi_body.push_str(
+            r#"{"type":"message","id":"m3","parentId":"m2","message":{"role":"assistant","stopReason":"aborted","content":[],"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0}}}"#,
+        );
+        pi_body.push('\n');
+        fs::write(&pi_log, pi_body)?;
+
+        // Second Pi v3 session with string content and component-sum fallback (no totalTokens)
+        let pi_log2 = pi_dir.join("2026-12-23T10-05-00Z_def.jsonl");
+        fs::write(
+            &pi_log2,
+            concat!(
+                r#"{"type":"session","version":3,"id":"def","timestamp":"2026-12-23T10:05:00.000Z","cwd":"/work/pi-beta"}"#,
+                "\n",
+                r#"{"type":"message","id":"u1","parentId":null,"message":{"role":"user","content":"<system-wrapper>"}}"#,
+                "\n",
+                r#"{"type":"message","id":"u2","parentId":"u1","message":{"role":"user","content":"ship pi monitor"}}"#,
+                "\n",
+                r#"{"type":"message","id":"a1","parentId":"u2","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input":500,"output":100,"cacheRead":400,"cacheWrite":-10}}}"#,
+                "\n"
+            ),
+        )?;
+
+        // Scanning Claude glob also discovers Pi sessions alongside Claude Code
+        let combined = scan_sessions(".claude/projects/*/*.jsonl", root.path());
+        assert_eq!(combined.len(), 3);
+        let claude_sess = combined.iter().find(|s| s.cwd == "/work/claude");
+        let pi_alpha = combined.iter().find(|s| s.cwd == "/work/pi-alpha");
+        let pi_beta = combined.iter().find(|s| s.cwd == "/work/pi-beta");
+        assert!(claude_sess.is_some());
+        assert_eq!(claude_sess.map(|s| (s.tokens, s.label.as_str())), Some((1000, "claude task")));
+        assert_eq!(pi_alpha.map(|s| (s.tokens, s.label.as_str())), Some((2390, "build pi telemetry")));
+        assert_eq!(pi_beta.map(|s| (s.tokens, s.label.as_str())), Some((1000, "ship pi monitor")));
+
+        // Scanning Pi glob directly (including with `./` prefix) deduplicates so each Pi session appears once
+        let pi_only = scan_sessions(".pi/agent/sessions/**/*.jsonl", root.path());
+        assert_eq!(pi_only.len(), 2);
+        let pi_dot = scan_sessions("./.pi/agent/sessions/**/*.jsonl", root.path());
+        assert_eq!(pi_dot.len(), 2);
+
+        // Explicit absolute glob outside `home` must not pull in `home`'s Pi sessions
+        let external = TempDir::new("ext-only")?;
+        fs::write(
+            external.path().join("only.jsonl"),
+            r#"{"type":"user","cwd":"/work/ext","message":{"content":"isolated"}}"#,
+        )?;
+        let ext_pattern = external.path().join("*.jsonl");
+        let ext_found = scan_sessions(&ext_pattern.to_string_lossy(), root.path());
+        assert_eq!(ext_found.len(), 1);
+        assert_eq!(ext_found[0].cwd, "/work/ext");
+        Ok(())
+    }
+
+    #[test]
+    fn handles_malformed_and_unsupported_pi_jsonl_gracefully() -> TestResult {
+        let root = TempDir::new("pi-malformed")?;
+        let pi_dir = root.path().join(".pi/agent/sessions/--Users-dev-bad--");
+        fs::create_dir_all(&pi_dir)?;
+
+        // Unsupported Pi version (v2)
+        fs::write(
+            pi_dir.join("v2.jsonl"),
+            concat!(
+                r#"{"type":"session","version":2,"id":"old","cwd":"/work/old"}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":"legacy"}}"#,
+                "\n"
+            ),
+        )?;
+
+        // Header-only Pi v3 session (no messages, no usage)
+        fs::write(
+            pi_dir.join("empty-v3.jsonl"),
+            r#"{"type":"session","version":3,"id":"empty","cwd":"/work/empty"}"#,
+        )?;
+
+        // Mixed malformed JSON, non-object message/usage, bad token types -> still parses valid records
+        let mixed = pi_dir.join("mixed-v3.jsonl");
+        fs::write(
+            &mixed,
+            concat!(
+                r#"{"type":"session","version":3,"id":"mix","cwd":"/work/mixed"}"#,
+                "\n",
+                "{truncated-json\n",
+                r#"{"type":"message","message":"not-an-object"}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":[{"type":"thinking","text":"ignored"},{"type":"text","text":"real prompt"}]}}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"assistant","usage":"bad-usage"}}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"assistant","usage":{"input":"nan","cacheRead":300,"output":50}}}"#,
+                "\n"
+            ),
+        )?;
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&mixed, pi_dir.join("link-v3.jsonl"))?;
+        }
+
+        let parsed = scan_sessions(".pi/agent/sessions/**/*.jsonl", root.path());
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].cwd, "/work/mixed");
+        assert_eq!(parsed[0].label, "real prompt");
+        assert_eq!(parsed[0].tokens, 350);
         Ok(())
     }
 }
