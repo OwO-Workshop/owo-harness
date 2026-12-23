@@ -213,8 +213,10 @@ make_harness_repo() {
     local bare_dir="$base_dir/bare-harness.git"
 
     git_init_repo "$seed_dir"
-    mkdir -p -- "$seed_dir/rules" "$seed_dir/tools/lib" "$seed_dir/skills/ticket-runbook"
+    mkdir -p -- "$seed_dir/rules" "$seed_dir/tools/lib" "$seed_dir/skills/ticket-runbook" "$seed_dir/.pi/extensions"
     printf '{"name": "owo-harness", "version": "1.0.0"}\n' > "$seed_dir/plugin.json"
+    printf '{"name": "@owo-workshop/owo-harness", "version": "1.0.0", "pi": {"extensions": ["./.pi/extensions"], "skills": ["./skills"]}}\n' > "$seed_dir/package.json"
+    printf 'export default function owoGuardExtension() {}\n' > "$seed_dir/.pi/extensions/owo-guard.ts"
     printf '# Master context\n\n**RULE-001 - Scope**\n\nCore rules. See `__PLUGIN_ROOT__/guides/programming.md`.\n' > "$seed_dir/rules/AGENTS.md"
     printf '# Ticket Runbook\n' > "$seed_dir/skills/ticket-runbook/SKILL.md"
     cp -- "$repo_root/tools/lib/owo-home.sh" "$seed_dir/tools/lib/owo-home.sh"
@@ -301,7 +303,7 @@ clean_system_path() {
     local filter_bin="$1"
     mkdir -p -- "$filter_bin"
     local tool
-    for tool in bash sh git python3 mkdir rm mv cp ln chmod cat ls date grep awk sed tr cut head tail mktemp dirname basename pwd uname find diff env touch; do
+    for tool in bash sh git python3 mkdir rm mv cp ln chmod cat ls date grep awk sed tr cut head tail mktemp dirname basename pwd uname find diff cmp env touch; do
         local resolved
         resolved="$(command -v "$tool" 2>/dev/null || true)"
         if [ -n "$resolved" ]; then
@@ -1364,6 +1366,416 @@ fi
 # Ensure ponytail's existing root plugin.json is preserved (not overwritten by .claude-plugin/plugin.json)
 check_contains "existing root plugin.json is preserved for ponytail" \
     '"name": "ponytail"' "$(cat "$f23/home/.gemini/config/plugins/ponytail/plugin.json")"
+
+# ---------------------------------------------------------------------------
+# 24. Pi absent: zero behavioral change when pi and ~/.pi do not exist
+# ---------------------------------------------------------------------------
+f24="$scratch_root/case-pi-absent"
+mkdir -p -- "$f24/home/.owo/extensions" "$f24/home/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$f24/home/.local/bin/owo"
+chmod +x "$f24/home/.local/bin/owo"
+IFS=$'\t' read -r mp24_bare mp24_work mp24_sha < <(make_upstream_pack "$f24" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt24_bare pt24_work pt24_sha < <(make_upstream_pack "$f24" "ponytail" "ponytail")
+make_harness_repo "$f24" "$f24/home/.owo/harness" "$mp24_sha" "$pt24_sha" >/dev/null
+printf '## My rules\n- No Pi here.\n' > "$f24/home/.owo/extensions/rules.md"
+
+env -i HOME="$f24/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp24_bare,ponytail=$pt24_bare" \
+    "$owo_sync_bin" >/dev/null
+check "sync does not create ~/.pi when pi and ~/.pi are absent" [ ! -e "$f24/home/.pi" ]
+set +e
+doc24_out="$(env -i HOME="$f24/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc24_rc=$?
+set -e
+check "--doctor exits 0 when pi and ~/.pi are absent" [ "$doc24_rc" -eq 0 ]
+check "--doctor does not create ~/.pi when absent" [ ! -e "$f24/home/.pi" ]
+env -i HOME="$f24/home" PATH="$base_clean_path" "$owo_sync_bin" --uninstall >/dev/null
+check "--uninstall does not create ~/.pi when absent" [ ! -e "$f24/home/.pi" ]
+
+# ---------------------------------------------------------------------------
+# 25. Pi online sync: settings.json (0600, dedup, user keys), skills, AGENTS.md, mcp.json (0600), no ~/.agents/skills pollution
+# ---------------------------------------------------------------------------
+f25="$scratch_root/case-pi-sync"
+mkdir -p -- "$f25/home/.pi/agent" "$f25/home/.owo/extensions" "$f25/home/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$f25/home/.local/bin/owo"
+chmod +x "$f25/home/.local/bin/owo"
+IFS=$'\t' read -r mp25_bare mp25_work mp25_sha < <(make_upstream_pack "$f25" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt25_bare pt25_work pt25_sha < <(make_upstream_pack "$f25" "ponytail" "ponytail")
+make_harness_repo "$f25" "$f25/home/.owo/harness" "$mp25_sha" "$pt25_sha" >/dev/null
+printf '## My rules\n- Pi personal rule.\n' > "$f25/home/.owo/extensions/rules.md"
+
+cat > "$f25/home/.pi/agent/settings.json" <<'JSON'
+{
+  "defaultProvider": "anthropic",
+  "packages": ["/user/custom-pkg"],
+  "skills": ["/user/my-skills"]
+}
+JSON
+cat > "$f25/home/.pi/agent/mcp.json" <<'JSON'
+{
+  "customTop": true,
+  "mcpServers": {
+    "github": {
+      "command": "gh-mcp",
+      "args": []
+    }
+  }
+}
+JSON
+
+# Run sync twice to prove deduplication & idempotency
+env -i HOME="$f25/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp25_bare,ponytail=$pt25_bare" \
+    "$owo_sync_bin" >/dev/null
+env -i HOME="$f25/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp25_bare,ponytail=$pt25_bare" \
+    "$owo_sync_bin" >/dev/null
+
+check_eq "Pi settings.json has mode 0600" "0600" "$(file_octal_mode "$f25/home/.pi/agent/settings.json")"
+check_eq "Pi mcp.json has mode 0600" "0600" "$(file_octal_mode "$f25/home/.pi/agent/mcp.json")"
+check "Pi sync does not pollute ~/.agents/skills" [ ! -e "$f25/home/.agents" ]
+check_eq "Pi sync mirrors ONLY personal rules to ~/.pi/agent/AGENTS.md" \
+    "$(cat "$f25/home/.owo/extensions/rules.md")" "$(cat "$f25/home/.pi/agent/AGENTS.md")"
+check_not_contains "~/.pi/agent/AGENTS.md has no harness concatenation" \
+    "# Master context" "$(cat "$f25/home/.pi/agent/AGENTS.md")"
+
+pi_settings25_ok=0
+python3 - "$f25/home/.pi/agent/settings.json" "$f25/home/.owo/harness" "$f25/home/.owo/packs" <<'PY' && pi_settings25_ok=1 || true
+import json, os, sys
+settings_path, repo_dir, packs_dir = sys.argv[1:4]
+d = json.load(open(settings_path, encoding="utf-8"))
+assert d.get("defaultProvider") == "anthropic", d
+pkgs = d.get("packages", [])
+assert "/user/custom-pkg" in pkgs, pkgs
+repo_real = os.path.realpath(repo_dir)
+matches = [p for p in pkgs if isinstance(p, str) and os.path.realpath(p) == repo_real]
+assert len(matches) == 1, f"expected deduplicated repo_dir in packages, got {pkgs}"
+skills = d.get("skills", [])
+assert "/user/my-skills" in skills, skills
+mp_skill = os.path.realpath(os.path.join(packs_dir, "mattpocock-skills", "skills"))
+pt_pack = os.path.realpath(os.path.join(packs_dir, "ponytail"))
+mp_matches = [s for s in skills if isinstance(s, str) and os.path.realpath(s) == mp_skill]
+pt_matches = [s for s in skills if isinstance(s, str) and os.path.realpath(s) == pt_pack]
+assert len(mp_matches) == 1, f"expected mattpocock-skills/skills once in skills, got {skills}"
+assert len(pt_matches) == 1, f"expected ponytail pack once in skills, got {skills}"
+PY
+check "Pi settings.json registers repo_dir & pinned packs (deduplicated) while preserving user keys" [ "$pi_settings25_ok" -eq 1 ]
+
+pi_mcp25_ok=0
+python3 - "$f25/home/.pi/agent/mcp.json" "$f25/home/.local/bin/owo" <<'PY' && pi_mcp25_ok=1 || true
+import json, sys
+mcp_path, expected_owo = sys.argv[1:3]
+d = json.load(open(mcp_path, encoding="utf-8"))
+assert d.get("customTop") is True, d
+servers = d.get("mcpServers", {})
+assert servers.get("github") == {"command": "gh-mcp", "args": []}, servers
+assert servers.get("owo") == {"command": expected_owo, "args": ["mcp"]}, servers
+PY
+check "Pi mcp.json merges owo MCP server while preserving user servers" [ "$pi_mcp25_ok" -eq 1 ]
+
+# Pi on PATH when ~/.pi does not exist yet (and no owo installed -> no mcp.json created)
+f25b="$scratch_root/case-pi-on-path"
+mkdir -p -- "$f25b/home/.owo/extensions" "$f25b/pi-bin"
+printf '#!/bin/sh\nexit 0\n' > "$f25b/pi-bin/pi"
+chmod +x "$f25b/pi-bin/pi"
+make_harness_repo "$f25b" "$f25b/home/.owo/harness" "$mp25_sha" "$pt25_sha" >/dev/null
+printf '## My rules\n- Fresh Pi.\n' > "$f25b/home/.owo/extensions/rules.md"
+
+env -i HOME="$f25b/home" PATH="$f25b/pi-bin:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp25_bare,ponytail=$pt25_bare" \
+    "$owo_sync_bin" >/dev/null
+check "pi on PATH creates ~/.pi/agent/settings.json even when ~/.pi was absent" \
+    [ -f "$f25b/home/.pi/agent/settings.json" ]
+check_eq "fresh ~/.pi/agent/settings.json has mode 0600" \
+    "0600" "$(file_octal_mode "$f25b/home/.pi/agent/settings.json")"
+check "fresh Pi sync without owo does not create ~/.pi/agent/mcp.json" \
+    [ ! -e "$f25b/home/.pi/agent/mcp.json" ]
+
+# ---------------------------------------------------------------------------
+# 26. Pi --dry-run, --offline, preflight concatenated-rules guard, and malformed JSON fail-closed
+# ---------------------------------------------------------------------------
+f26="$scratch_root/case-pi-offline-dryrun"
+mkdir -p -- "$f26/home/.pi/agent" "$f26/home/.owo/extensions" "$f26/home/.owo/packs" "$f26/home/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$f26/home/.local/bin/owo"
+chmod +x "$f26/home/.local/bin/owo"
+IFS=$'\t' read -r mp26_bare mp26_work mp26_sha < <(make_upstream_pack "$f26" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt26_bare pt26_work pt26_sha < <(make_upstream_pack "$f26" "ponytail" "ponytail")
+make_harness_repo "$f26" "$f26/home/.owo/harness" "$mp26_sha" "$pt26_sha" >/dev/null
+git clone -q "$mp26_bare" "$f26/home/.owo/packs/mattpocock-skills"
+git clone -q "$pt26_bare" "$f26/home/.owo/packs/ponytail"
+printf '## My rules\n- Offline Pi.\n' > "$f26/home/.owo/extensions/rules.md"
+
+dry26_out="$(env -i HOME="$f26/home" PATH="$base_clean_path" "$owo_sync_bin" --offline --dry-run 2>&1)"
+check "Pi --dry-run does not create settings.json" [ ! -e "$f26/home/.pi/agent/settings.json" ]
+check "Pi --dry-run does not create mcp.json" [ ! -e "$f26/home/.pi/agent/mcp.json" ]
+check "Pi --dry-run does not create AGENTS.md" [ ! -e "$f26/home/.pi/agent/AGENTS.md" ]
+check_contains "Pi --dry-run reports planned settings.json update" "settings.json" "$dry26_out"
+
+# Offline sync works with zero network (no OWO_SYNC_UPSTREAM_MAP)
+env -i HOME="$f26/home" PATH="$base_clean_path" "$owo_sync_bin" --offline >/dev/null
+check "Pi --offline creates settings.json" [ -f "$f26/home/.pi/agent/settings.json" ]
+check "Pi --offline creates mcp.json" [ -f "$f26/home/.pi/agent/mcp.json" ]
+check_eq "Pi --offline mirrors personal rules" \
+    "$(cat "$f26/home/.owo/extensions/rules.md")" "$(cat "$f26/home/.pi/agent/AGENTS.md")"
+
+# Concatenated-rules preflight guard catches ~/.pi/agent/AGENTS.md
+printf '# Master context\n**RULE-001 - Scope**\n- Unsaved Pi edit\n' > "$f26/home/.pi/agent/AGENTS.md"
+before26_agents="$(cat "$f26/home/.pi/agent/AGENTS.md")"
+set +e
+clobber26_out="$(env -i HOME="$f26/home" PATH="$base_clean_path" "$owo_sync_bin" --offline 2>&1)"
+clobber26_rc=$?
+set -e
+check "cmd_sync refuses concatenated harness rules in ~/.pi/agent/AGENTS.md" [ "$clobber26_rc" -ne 0 ]
+check_contains "Pi clobber guard tells user to migrate" \
+    "existing global rules contain concatenated harness rules" "$clobber26_out"
+check_eq "Pi clobber guard leaves ~/.pi/agent/AGENTS.md untouched" \
+    "$before26_agents" "$(cat "$f26/home/.pi/agent/AGENTS.md")"
+cp -- "$f26/home/.owo/extensions/rules.md" "$f26/home/.pi/agent/AGENTS.md"
+
+# Malformed settings.json fails closed without clobbering
+printf '{broken json\n' > "$f26/home/.pi/agent/settings.json"
+set +e
+bad_set26_out="$(env -i HOME="$f26/home" PATH="$base_clean_path" "$owo_sync_bin" --offline 2>&1)"
+bad_set26_rc=$?
+set -e
+check "cmd_sync fails closed on malformed ~/.pi/agent/settings.json" [ "$bad_set26_rc" -ne 0 ]
+check_eq "malformed ~/.pi/agent/settings.json is never clobbered" "{broken json" "$(cat "$f26/home/.pi/agent/settings.json")"
+
+# ---------------------------------------------------------------------------
+# 27. Pi --doctor: healthy, missing/disabled owo-guard.ts, duplicate prose, mcp.json checks
+# ---------------------------------------------------------------------------
+f27="$scratch_root/case-pi-doctor"
+mkdir -p -- "$f27/home/.pi/agent" "$f27/home/.owo/extensions" "$f27/home/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$f27/home/.local/bin/owo"
+chmod +x "$f27/home/.local/bin/owo"
+IFS=$'\t' read -r mp27_bare mp27_work mp27_sha < <(make_upstream_pack "$f27" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt27_bare pt27_work pt27_sha < <(make_upstream_pack "$f27" "ponytail" "ponytail")
+make_harness_repo "$f27" "$f27/home/.owo/harness" "$mp27_sha" "$pt27_sha" >/dev/null
+printf '## My rules\n- Healthy Pi.\n' > "$f27/home/.owo/extensions/rules.md"
+
+env -i HOME="$f27/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp27_bare,ponytail=$pt27_bare" \
+    "$owo_sync_bin" >/dev/null
+
+set +e
+doc27_ok_out="$(env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc27_ok_rc=$?
+set -e
+check "Pi --doctor exits 0 on healthy Pi install" [ "$doc27_ok_rc" -eq 0 ]
+check_contains "Pi --doctor confirms owo-guard.ts registration" "owo-guard.ts" "$doc27_ok_out"
+
+# Missing owo-harness in packages fails doctor
+cp -- "$f27/home/.pi/agent/settings.json" "$f27/settings.good.json"
+printf '{"packages": ["/tmp/not-owo"]}\n' > "$f27/home/.pi/agent/settings.json"
+set +e
+doc27_noguard_out="$(env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc27_noguard_rc=$?
+set -e
+check "Pi --doctor fails when owo-guard.ts package is not registered" [ "$doc27_noguard_rc" -ne 0 ]
+check_contains "Pi --doctor reports missing owo-guard.ts" "owo-guard.ts" "$doc27_noguard_out"
+
+# Object package entry disabling extensions fails doctor
+printf '{"packages": [{"source": "%s", "extensions": []}]}\n' "$f27/home/.owo/harness" > "$f27/home/.pi/agent/settings.json"
+set +e
+doc27_dis_rc=0
+env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc27_dis_rc=$?
+set -e
+check "Pi --doctor fails when package disables extensions (owo-guard.ts)" [ "$doc27_dis_rc" -ne 0 ]
+cp -- "$f27/settings.good.json" "$f27/home/.pi/agent/settings.json"
+
+# Duplicate harness prose in ~/.pi/agent/AGENTS.md fails doctor
+printf '# Master context\n**RULE-001 - Scope**\n' > "$f27/home/.pi/agent/AGENTS.md"
+set +e
+doc27_dup_out="$(env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc27_dup_rc=$?
+set -e
+check "Pi --doctor fails when ~/.pi/agent/AGENTS.md contains duplicate harness prose" [ "$doc27_dup_rc" -ne 0 ]
+check_contains "Pi --doctor names ~/.pi/agent/AGENTS.md" ".pi/agent/AGENTS.md" "$doc27_dup_out"
+cp -- "$f27/home/.owo/extensions/rules.md" "$f27/home/.pi/agent/AGENTS.md"
+
+# Invalid mcp.json fails doctor
+cp -- "$f27/home/.pi/agent/mcp.json" "$f27/mcp.good.json"
+printf '{invalid\n' > "$f27/home/.pi/agent/mcp.json"
+set +e
+doc27_badmcp_out="$(env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc27_badmcp_rc=$?
+set -e
+check "Pi --doctor fails on invalid ~/.pi/agent/mcp.json" [ "$doc27_badmcp_rc" -ne 0 ]
+check_contains "Pi --doctor reports invalid mcp.json" "mcp.json" "$doc27_badmcp_out"
+
+# Valid mcp.json missing "owo" while owo is installed fails doctor
+printf '{"mcpServers": {"github": {"command": "gh-mcp"}}}\n' > "$f27/home/.pi/agent/mcp.json"
+set +e
+doc27_noowo_out="$(env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc27_noowo_rc=$?
+set -e
+check "Pi --doctor fails when mcp.json misses owo while owo is installed" [ "$doc27_noowo_rc" -ne 0 ]
+check_contains "Pi --doctor reports missing owo server" "owo" "$doc27_noowo_out"
+
+# Missing mcp.json when owo is NOT installed passes doctor
+rm -f -- "$f27/home/.pi/agent/mcp.json" "$f27/home/.local/bin/owo"
+set +e
+doc27_noowobin_rc=0
+env -i HOME="$f27/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc27_noowobin_rc=$?
+set -e
+check "Pi --doctor passes when mcp.json and owo binary are both absent" [ "$doc27_noowobin_rc" -eq 0 ]
+
+# ---------------------------------------------------------------------------
+# 28. Pi --uninstall: removes only owo-harness, pinned packs, and owo MCP entry; preserves user data
+# ---------------------------------------------------------------------------
+f28="$scratch_root/case-pi-uninstall"
+mkdir -p -- "$f28/home/.pi/agent" "$f28/home/.owo/extensions" "$f28/home/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$f28/home/.local/bin/owo"
+chmod +x "$f28/home/.local/bin/owo"
+IFS=$'\t' read -r mp28_bare mp28_work mp28_sha < <(make_upstream_pack "$f28" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt28_bare pt28_work pt28_sha < <(make_upstream_pack "$f28" "ponytail" "ponytail")
+make_harness_repo "$f28" "$f28/home/.owo/harness" "$mp28_sha" "$pt28_sha" >/dev/null
+printf '## My rules\n- Keep.\n' > "$f28/home/.owo/extensions/rules.md"
+cat > "$f28/home/.pi/agent/settings.json" <<'JSON'
+{
+  "defaultModel": "claude-sonnet-4-5",
+  "packages": ["/user/keep-pkg"],
+  "skills": ["/user/keep-skill"]
+}
+JSON
+cat > "$f28/home/.pi/agent/mcp.json" <<'JSON'
+{
+  "keepTop": "yes",
+  "mcpServers": {
+    "github": {
+      "command": "gh-mcp",
+      "args": []
+    }
+  }
+}
+JSON
+
+env -i HOME="$f28/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp28_bare,ponytail=$pt28_bare" \
+    "$owo_sync_bin" >/dev/null
+
+# --uninstall --dry-run must not mutate
+before28_settings="$(cat "$f28/home/.pi/agent/settings.json")"
+before28_mcp="$(cat "$f28/home/.pi/agent/mcp.json")"
+env -i HOME="$f28/home" PATH="$base_clean_path" "$owo_sync_bin" --uninstall --dry-run >/dev/null
+check_eq "Pi --uninstall --dry-run leaves settings.json untouched" \
+    "$before28_settings" "$(cat "$f28/home/.pi/agent/settings.json")"
+check_eq "Pi --uninstall --dry-run leaves mcp.json untouched" \
+    "$before28_mcp" "$(cat "$f28/home/.pi/agent/mcp.json")"
+
+# Real --uninstall
+env -i HOME="$f28/home" PATH="$base_clean_path" "$owo_sync_bin" --uninstall >/dev/null
+check_eq "Pi --uninstall keeps settings.json mode 0600" \
+    "0600" "$(file_octal_mode "$f28/home/.pi/agent/settings.json")"
+check_eq "Pi --uninstall keeps mcp.json mode 0600" \
+    "0600" "$(file_octal_mode "$f28/home/.pi/agent/mcp.json")"
+
+pi_un28_ok=0
+python3 - "$f28/home/.pi/agent/settings.json" "$f28/home/.pi/agent/mcp.json" <<'PY' && pi_un28_ok=1 || true
+import json, sys
+s = json.load(open(sys.argv[1], encoding="utf-8"))
+m = json.load(open(sys.argv[2], encoding="utf-8"))
+assert s.get("defaultModel") == "claude-sonnet-4-5", s
+assert s.get("packages") == ["/user/keep-pkg"], s
+assert s.get("skills") == ["/user/keep-skill"], s
+assert m.get("keepTop") == "yes", m
+assert m.get("mcpServers") == {"github": {"command": "gh-mcp", "args": []}}, m
+PY
+check "Pi --uninstall removes only owo-harness, pinned packs, and owo MCP server while preserving user config" [ "$pi_un28_ok" -eq 1 ]
+
+# ---------------------------------------------------------------------------
+# 29. Pi symlink refusal (sync, doctor, uninstall)
+# ---------------------------------------------------------------------------
+f29="$scratch_root/case-pi-symlinks"
+mkdir -p -- "$f29/home/.pi/agent" "$f29/home/.owo/extensions" "$f29/home/.owo/packs" "$f29/home/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$f29/home/.local/bin/owo"
+chmod +x "$f29/home/.local/bin/owo"
+IFS=$'\t' read -r mp29_bare mp29_work mp29_sha < <(make_upstream_pack "$f29" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt29_bare pt29_work pt29_sha < <(make_upstream_pack "$f29" "ponytail" "ponytail")
+make_harness_repo "$f29" "$f29/home/.owo/harness" "$mp29_sha" "$pt29_sha" >/dev/null
+git clone -q "$mp29_bare" "$f29/home/.owo/packs/mattpocock-skills"
+git clone -q "$pt29_bare" "$f29/home/.owo/packs/ponytail"
+printf '## My rules\n- Safe.\n' > "$f29/home/.owo/extensions/rules.md"
+printf '{"victim": true}\n' > "$f29/victim.json"
+
+# 29a: symlink at ~/.pi/agent/settings.json
+ln -s -- "$f29/victim.json" "$f29/home/.pi/agent/settings.json"
+set +e
+sym29_set_out="$(env -i HOME="$f29/home" PATH="$base_clean_path" "$owo_sync_bin" --offline 2>&1)"
+sym29_set_rc=$?
+doc29_set_rc=0
+env -i HOME="$f29/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc29_set_rc=$?
+un29_set_rc=0
+env -i HOME="$f29/home" PATH="$base_clean_path" "$owo_sync_bin" --uninstall >/dev/null 2>&1 || un29_set_rc=$?
+set -e
+check "Pi sync refuses symlink at ~/.pi/agent/settings.json" [ "$sym29_set_rc" -ne 0 ]
+check_contains "Pi settings.json symlink error mentions symlink" "symlink" "$(printf '%s' "$sym29_set_out" | tr 'A-Z' 'a-z')"
+check "Pi --doctor fails on symlinked ~/.pi/agent/settings.json" [ "$doc29_set_rc" -ne 0 ]
+check "Pi --uninstall refuses symlinked ~/.pi/agent/settings.json" [ "$un29_set_rc" -ne 0 ]
+check_eq "symlinked settings.json victim file is untouched" '{"victim": true}' "$(cat "$f29/victim.json")"
+rm -f -- "$f29/home/.pi/agent/settings.json"
+
+# 29b: symlink at ~/.pi/agent/mcp.json
+ln -s -- "$f29/victim.json" "$f29/home/.pi/agent/mcp.json"
+set +e
+sym29_mcp_rc=0
+env -i HOME="$f29/home" PATH="$base_clean_path" "$owo_sync_bin" --offline >/dev/null 2>&1 || sym29_mcp_rc=$?
+set -e
+check "Pi sync refuses symlink at ~/.pi/agent/mcp.json" [ "$sym29_mcp_rc" -ne 0 ]
+check_eq "symlinked mcp.json victim file is untouched" '{"victim": true}' "$(cat "$f29/victim.json")"
+rm -f -- "$f29/home/.pi/agent/mcp.json"
+
+# 29c: symlink at ~/.pi/agent/AGENTS.md
+printf 'victim-agents\n' > "$f29/victim-agents.md"
+ln -s -- "$f29/victim-agents.md" "$f29/home/.pi/agent/AGENTS.md"
+set +e
+sym29_ag_rc=0
+env -i HOME="$f29/home" PATH="$base_clean_path" "$owo_sync_bin" --offline >/dev/null 2>&1 || sym29_ag_rc=$?
+set -e
+check "Pi sync refuses symlink at ~/.pi/agent/AGENTS.md" [ "$sym29_ag_rc" -ne 0 ]
+check_eq "symlinked AGENTS.md victim file is untouched" "victim-agents" "$(cat "$f29/victim-agents.md")"
+rm -f -- "$f29/home/.pi/agent/AGENTS.md"
+
+# 29d: symlink at ~/.pi
+rm -rf -- "$f29/home/.pi"
+mkdir -p -- "$f29/victim-pi-dir"
+ln -s -- "$f29/victim-pi-dir" "$f29/home/.pi"
+set +e
+sym29_root_rc=0
+env -i HOME="$f29/home" PATH="$base_clean_path" "$owo_sync_bin" --offline >/dev/null 2>&1 || sym29_root_rc=$?
+set -e
+check "Pi sync refuses symlink at ~/.pi" [ "$sym29_root_rc" -ne 0 ]
+check "symlinked ~/.pi target directory stays untouched" [ ! -e "$f29/victim-pi-dir/agent" ]
+
+# ---------------------------------------------------------------------------
+# 30. scripts/session-checks.sh pi mode: personal rules drift against ~/.pi/agent/AGENTS.md
+# ---------------------------------------------------------------------------
+f30="$scratch_root/case-session-checks-pi"
+mkdir -p -- "$f30/home/.pi/agent" "$f30/home/.owo/extensions" "$f30/plugin"
+printf '## My rules\n- Pi canonical rule.\n' > "$f30/home/.owo/extensions/rules.md"
+checks_script="$repo_root/scripts/session-checks.sh"
+
+# Missing ~/.pi/agent/AGENTS.md emits drift note
+sc30_miss="$(printf '{"cwd":"%s"}' "$f30" | env -i HOME="$f30/home" OWO_HOME="$f30/home/.owo" PLUGIN_ROOT="$f30/plugin" PATH="$base_clean_path" bash "$checks_script" pi)"
+check_contains "session-checks.sh pi flags missing ~/.pi/agent/AGENTS.md" "rules.md" "$sc30_miss"
+check_contains "session-checks.sh pi emits hookSpecificOutput.additionalContext JSON" "additionalContext" "$sc30_miss"
+
+# Drifted ~/.pi/agent/AGENTS.md emits drift note
+printf '## My rules\n- Stale rule.\n' > "$f30/home/.pi/agent/AGENTS.md"
+sc30_drift="$(printf '{"cwd":"%s"}' "$f30" | env -i HOME="$f30/home" OWO_HOME="$f30/home/.owo" PLUGIN_ROOT="$f30/plugin" PATH="$base_clean_path" bash "$checks_script" pi)"
+check_contains "session-checks.sh pi flags drifted ~/.pi/agent/AGENTS.md" "run owo-sync" "$sc30_drift"
+
+# Matching ~/.pi/agent/AGENTS.md emits {} (zero tokens)
+cp -- "$f30/home/.owo/extensions/rules.md" "$f30/home/.pi/agent/AGENTS.md"
+sc30_clean="$(printf '{"cwd":"%s"}' "$f30" | env -i HOME="$f30/home" OWO_HOME="$f30/home/.owo" PLUGIN_ROOT="$f30/plugin" PATH="$base_clean_path" bash "$checks_script" pi)"
+check_eq "session-checks.sh pi emits {} when ~/.pi/agent/AGENTS.md matches" "{}" "$sc30_clean"
+
+# Invalid mode still exits 2
+set +e
+bash "$checks_script" bogus >/dev/null 2>&1
+sc30_bad_rc=$?
+set -e
+check_eq "session-checks.sh still exits 2 on invalid mode" "2" "$sc30_bad_rc"
 
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"

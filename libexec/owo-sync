@@ -70,6 +70,18 @@ refuse_symlink() {
     fi
 }
 
+pi_is_present() {
+    command -v pi >/dev/null 2>&1 || [ -d "$HOME/.pi" ] || [ -L "$HOME/.pi" ]
+}
+
+refuse_pi_symlinks() {
+    refuse_symlink "$HOME/.pi"
+    refuse_symlink "$HOME/.pi/agent"
+    refuse_symlink "$HOME/.pi/agent/settings.json"
+    refuse_symlink "$HOME/.pi/agent/mcp.json"
+    refuse_symlink "$HOME/.pi/agent/AGENTS.md"
+}
+
 resolve_repo_dir() {
     local explicit_repo="$1"
     if [ -n "$explicit_repo" ]; then
@@ -505,6 +517,562 @@ validate_agy_plugin() {
     return 0
 }
 
+sync_pi_settings() {
+    local repo_dir="$1"
+    local dry_run="$2"
+    local pack_names_nl="$3"
+
+    local pi_agent_dir="$HOME/.pi/agent"
+    local settings_file="$pi_agent_dir/settings.json"
+
+    if [ "$dry_run" -eq 1 ]; then
+        info "[dry-run] register $repo_dir and pinned skill packs in $settings_file (0600)"
+        return 0
+    fi
+
+    refuse_symlink "$HOME/.pi"
+    refuse_symlink "$pi_agent_dir"
+    refuse_symlink "$settings_file"
+    mkdir -p -- "$pi_agent_dir"
+
+    local tmp_file
+    tmp_file="$(mktemp "$pi_agent_dir/.owo-sync.XXXXXX")"
+    register_cleanup "$tmp_file"
+
+    python3 - "$settings_file" "$tmp_file" "$repo_dir" "$OWO_HOME/packs" "$pack_names_nl" <<'PY'
+import json
+import os
+import sys
+
+settings_path, tmp_path, repo_dir, packs_root, pack_names_raw = sys.argv[1:6]
+pi_agent_dir = os.path.dirname(settings_path)
+pack_names = [line.strip() for line in pack_names_raw.splitlines() if line.strip()]
+
+if os.path.exists(settings_path):
+    try:
+        with open(settings_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(f"owo-sync: error: failed to parse {settings_path}: {exc}\n")
+        sys.exit(1)
+    if not isinstance(data, dict):
+        sys.stderr.write(f"owo-sync: error: {settings_path} must contain a JSON object\n")
+        sys.exit(1)
+else:
+    data = {}
+
+if "packages" in data:
+    if not isinstance(data["packages"], list):
+        sys.stderr.write(f"owo-sync: error: \"packages\" in {settings_path} must be a JSON array\n")
+        sys.exit(1)
+    existing_packages = data["packages"]
+else:
+    existing_packages = []
+
+if "skills" in data:
+    if not isinstance(data["skills"], list):
+        sys.stderr.write(f"owo-sync: error: \"skills\" in {settings_path} must be a JSON array\n")
+        sys.exit(1)
+    existing_skills = data["skills"]
+else:
+    existing_skills = []
+
+REMOTE_PREFIXES = ("npm:", "git:", "http://", "https://", "ssh://")
+
+def resolve_local(raw):
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    if not stripped or stripped.startswith(REMOTE_PREFIXES):
+        return None
+    expanded = os.path.expanduser(stripped)
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(pi_agent_dir, expanded)
+    return (os.path.normpath(expanded), os.path.realpath(expanded))
+
+def dict_enables_guard(entry):
+    if "extensions" not in entry:
+        return True
+    exts = entry.get("extensions")
+    if not isinstance(exts, list) or len(exts) == 0:
+        return False
+    for item in exts:
+        if isinstance(item, str) and item.startswith(("!", "-")) and "owo-guard" in item:
+            return False
+    return True
+
+repo_targets = {os.path.normpath(repo_dir), os.path.realpath(repo_dir)}
+new_packages = []
+seen_repo = False
+for entry in existing_packages:
+    if isinstance(entry, str):
+        resolved = resolve_local(entry)
+        if resolved and (resolved[0] in repo_targets or resolved[1] in repo_targets):
+            if not seen_repo:
+                new_packages.append(repo_dir)
+                seen_repo = True
+            continue
+        new_packages.append(entry)
+    elif isinstance(entry, dict):
+        resolved = resolve_local(entry.get("source"))
+        if resolved and (resolved[0] in repo_targets or resolved[1] in repo_targets):
+            if dict_enables_guard(entry) and not seen_repo:
+                new_packages.append(entry)
+                seen_repo = True
+            continue
+        new_packages.append(entry)
+    else:
+        new_packages.append(entry)
+
+if not seen_repo:
+    new_packages.append(repo_dir)
+data["packages"] = new_packages
+
+pack_targets = {}
+alias_to_pack = {}
+for pname in pack_names:
+    pack_dir = os.path.join(packs_root, pname)
+    skills_sub = os.path.join(pack_dir, "skills")
+    canonical = skills_sub if (os.path.isdir(skills_sub) and not os.path.islink(skills_sub)) else pack_dir
+    pack_targets[pname] = canonical
+    for candidate in (pack_dir, skills_sub):
+        alias_to_pack[os.path.normpath(candidate)] = pname
+        alias_to_pack[os.path.realpath(candidate)] = pname
+
+new_skills = []
+emitted_packs = set()
+for entry in existing_skills:
+    resolved = resolve_local(entry) if isinstance(entry, str) else None
+    matched_pack = None
+    if resolved:
+        matched_pack = alias_to_pack.get(resolved[0]) or alias_to_pack.get(resolved[1])
+    if matched_pack is not None:
+        if matched_pack not in emitted_packs:
+            new_skills.append(pack_targets[matched_pack])
+            emitted_packs.add(matched_pack)
+        continue
+    new_skills.append(entry)
+
+for pname in pack_names:
+    if pname not in emitted_packs:
+        new_skills.append(pack_targets[pname])
+        emitted_packs.add(pname)
+
+if pack_names or "skills" in data:
+    data["skills"] = new_skills
+
+try:
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+except OSError as exc:
+    sys.stderr.write(f"owo-sync: error: failed to write {tmp_path}: {exc}\n")
+    sys.exit(1)
+PY
+
+    chmod -- 0600 "$tmp_file"
+    mv -f -- "$tmp_file" "$settings_file"
+}
+
+sync_pi_mcp() {
+    local dry_run="$1"
+
+    local resolved_owo=""
+    resolved_owo="$(owo_bin 2>/dev/null || true)"
+    [ -n "$resolved_owo" ] || return 0
+
+    local pi_agent_dir="$HOME/.pi/agent"
+    local mcp_file="$pi_agent_dir/mcp.json"
+
+    if [ "$dry_run" -eq 1 ]; then
+        info "[dry-run] merge owo MCP server ($resolved_owo mcp) into $mcp_file (0600)"
+        return 0
+    fi
+
+    refuse_symlink "$HOME/.pi"
+    refuse_symlink "$pi_agent_dir"
+    refuse_symlink "$mcp_file"
+    mkdir -p -- "$pi_agent_dir"
+
+    local tmp_file
+    tmp_file="$(mktemp "$pi_agent_dir/.owo-sync.XXXXXX")"
+    register_cleanup "$tmp_file"
+
+    python3 - "$mcp_file" "$tmp_file" "$resolved_owo" <<'PY'
+import json
+import os
+import sys
+
+mcp_path, tmp_path, resolved_owo = sys.argv[1:4]
+
+if os.path.exists(mcp_path):
+    try:
+        with open(mcp_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(f"owo-sync: error: failed to parse {mcp_path}: {exc}\n")
+        sys.exit(1)
+    if not isinstance(data, dict):
+        sys.stderr.write(f"owo-sync: error: {mcp_path} must contain a JSON object\n")
+        sys.exit(1)
+else:
+    data = {}
+
+if "mcpServers" in data:
+    if not isinstance(data["mcpServers"], dict):
+        sys.stderr.write(f"owo-sync: error: \"mcpServers\" in {mcp_path} must be a JSON object\n")
+        sys.exit(1)
+else:
+    data["mcpServers"] = {}
+
+data["mcpServers"]["owo"] = {
+    "command": resolved_owo,
+    "args": ["mcp"],
+}
+
+try:
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+except OSError as exc:
+    sys.stderr.write(f"owo-sync: error: failed to write {tmp_path}: {exc}\n")
+    sys.exit(1)
+PY
+
+    chmod -- 0600 "$tmp_file"
+    mv -f -- "$tmp_file" "$mcp_file"
+}
+
+check_pi_settings_guard() {
+    local settings_file="$1"
+    python3 - "$settings_file" <<'PY'
+import json
+import os
+import sys
+
+settings_path = sys.argv[1]
+pi_agent_dir = os.path.dirname(settings_path)
+REMOTE_PREFIXES = ("npm:", "git:", "http://", "https://", "ssh://")
+
+try:
+    with open(settings_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except (OSError, ValueError) as exc:
+    sys.stdout.write(f"invalid JSON in {settings_path}: {exc}\n")
+    sys.exit(1)
+
+if not isinstance(data, dict):
+    sys.stdout.write(f"{settings_path} must contain a JSON object\n")
+    sys.exit(1)
+
+packages = data.get("packages")
+if not isinstance(packages, list):
+    sys.stdout.write(f"owo-harness (containing .pi/extensions/owo-guard.ts) is not registered in {settings_path}\n")
+    sys.exit(1)
+
+def entry_source_if_active(entry):
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        src = entry.get("source")
+        if not isinstance(src, str):
+            return None
+        if "extensions" in entry:
+            exts = entry.get("extensions")
+            if not isinstance(exts, list) or len(exts) == 0:
+                return None
+            for item in exts:
+                if isinstance(item, str) and item.startswith(("!", "-")) and "owo-guard" in item:
+                    return None
+        return src
+    return None
+
+for entry in packages:
+    raw = entry_source_if_active(entry)
+    if not raw:
+        continue
+    stripped = raw.strip()
+    if not stripped or stripped.startswith(REMOTE_PREFIXES):
+        continue
+    expanded = os.path.expanduser(stripped)
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(pi_agent_dir, expanded)
+    guard_path = os.path.join(os.path.realpath(expanded), ".pi", "extensions", "owo-guard.ts")
+    if os.path.isfile(guard_path):
+        sys.stdout.write(f"Pi settings registers owo-harness with owo-guard.ts ({guard_path})\n")
+        sys.exit(0)
+
+sys.stdout.write(
+    f"owo-harness (containing .pi/extensions/owo-guard.ts) is not registered in {settings_path} (mandatory YOLO guard; run owo-sync)\n"
+)
+sys.exit(1)
+PY
+}
+
+check_pi_mcp_json() {
+    local mcp_file="$1"
+    local resolved_owo="$2"
+    python3 - "$mcp_file" "$resolved_owo" <<'PY'
+import json
+import sys
+
+mcp_path, resolved_owo = sys.argv[1:3]
+try:
+    with open(mcp_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except (OSError, ValueError) as exc:
+    sys.stdout.write(f"invalid JSON in {mcp_path}: {exc}\n")
+    sys.exit(1)
+
+if not isinstance(data, dict):
+    sys.stdout.write(f"{mcp_path} must contain a JSON object\n")
+    sys.exit(1)
+
+servers = data.get("mcpServers")
+if servers is not None and not isinstance(servers, dict):
+    sys.stdout.write(f"\"mcpServers\" in {mcp_path} must be a JSON object\n")
+    sys.exit(1)
+
+owo_entry = servers.get("owo") if isinstance(servers, dict) else None
+has_valid_owo = (
+    isinstance(owo_entry, dict)
+    and isinstance(owo_entry.get("command"), str)
+    and bool(owo_entry.get("command").strip())
+)
+
+if has_valid_owo:
+    sys.stdout.write(f"{mcp_path} registers \"owo\" MCP server\n")
+    sys.exit(0)
+
+if resolved_owo:
+    sys.stdout.write(f"{mcp_path} missing \"owo\" MCP server entry (run owo-sync)\n")
+    sys.exit(1)
+
+sys.stdout.write(f"{mcp_path} valid JSON (owo CLI not installed; \"owo\" server optional)\n")
+sys.exit(0)
+PY
+}
+
+uninstall_pi() {
+    local repo_dir="$1"
+    local dry_run="$2"
+
+    local pi_agent_dir="$HOME/.pi/agent"
+    local settings_file="$pi_agent_dir/settings.json"
+    local mcp_file="$pi_agent_dir/mcp.json"
+
+    refuse_symlink "$HOME/.pi"
+    refuse_symlink "$pi_agent_dir"
+    refuse_symlink "$settings_file"
+    refuse_symlink "$mcp_file"
+
+    local pack_names_nl=""
+    local marketplace_file="$repo_dir/.claude-plugin/marketplace.json"
+    if [ -f "$marketplace_file" ]; then
+        local ext_lines=""
+        ext_lines="$(parse_external_plugins "$marketplace_file" 2>/dev/null || true)"
+        if [ -n "$ext_lines" ]; then
+            local eline
+            while IFS= read -r eline; do
+                [ -n "$eline" ] || continue
+                local ep_name
+                IFS=$'\t' read -r ep_name _ <<EOF
+$eline
+EOF
+                pack_names_nl="${pack_names_nl}${ep_name}
+"
+            done <<EOF
+$ext_lines
+EOF
+        fi
+    fi
+
+    if [ -f "$settings_file" ]; then
+        local tmp_settings=""
+        if [ "$dry_run" -eq 0 ]; then
+            tmp_settings="$(mktemp "$pi_agent_dir/.owo-sync.XXXXXX")"
+            register_cleanup "$tmp_settings"
+        fi
+        local s_rc=0
+        set +e
+        python3 - "$settings_file" "$tmp_settings" "$repo_dir" "$OWO_HOME" "$pack_names_nl" "$dry_run" <<'PY'
+import json
+import os
+import sys
+
+settings_path, tmp_path, repo_dir, owo_home, pack_names_raw, dry_run_s = sys.argv[1:7]
+dry_run = dry_run_s == "1"
+pi_agent_dir = os.path.dirname(settings_path)
+REMOTE_PREFIXES = ("npm:", "git:", "http://", "https://", "ssh://")
+
+try:
+    with open(settings_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except (OSError, ValueError) as exc:
+    sys.stderr.write(f"owo-sync: error: failed to parse {settings_path}: {exc}\n")
+    sys.exit(2)
+
+if not isinstance(data, dict):
+    sys.stderr.write(f"owo-sync: error: {settings_path} must contain a JSON object\n")
+    sys.exit(2)
+
+def resolve_local(raw):
+    if not isinstance(raw, str):
+        return None
+    stripped = raw.strip()
+    if not stripped or stripped.startswith(REMOTE_PREFIXES):
+        return None
+    expanded = os.path.expanduser(stripped)
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(pi_agent_dir, expanded)
+    return (os.path.normpath(expanded), os.path.realpath(expanded))
+
+harness_targets = set()
+for base in (repo_dir, os.path.join(owo_home, "harness")):
+    if base:
+        harness_targets.add(os.path.normpath(base))
+        harness_targets.add(os.path.realpath(base))
+
+def is_owo_harness_pkg(entry):
+    raw = entry if isinstance(entry, str) else (entry.get("source") if isinstance(entry, dict) else None)
+    resolved = resolve_local(raw)
+    if not resolved:
+        return False
+    norm_p, real_p = resolved
+    if norm_p in harness_targets or real_p in harness_targets:
+        return True
+    if os.path.isfile(os.path.join(real_p, ".pi", "extensions", "owo-guard.ts")):
+        return True
+    pkg_json = os.path.join(real_p, "package.json")
+    if os.path.isfile(pkg_json):
+        try:
+            with open(pkg_json, "r", encoding="utf-8") as pfh:
+                pdata = json.load(pfh)
+            if isinstance(pdata, dict) and pdata.get("name") == "@owo-workshop/owo-harness":
+                return True
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"owo-sync: warn: could not read {pkg_json}: {exc}\n")
+    return False
+
+managed_packs = {"mattpocock-skills", "ponytail"}
+for line in pack_names_raw.splitlines():
+    name = line.strip()
+    if name:
+        managed_packs.add(name)
+
+skill_targets = set()
+packs_root = os.path.join(owo_home, "packs")
+for pname in managed_packs:
+    pdir = os.path.join(packs_root, pname)
+    for cand in (pdir, os.path.join(pdir, "skills")):
+        skill_targets.add(os.path.normpath(cand))
+        skill_targets.add(os.path.realpath(cand))
+
+changed = False
+if isinstance(data.get("packages"), list):
+    kept_pkgs = [e for e in data["packages"] if not is_owo_harness_pkg(e)]
+    if len(kept_pkgs) != len(data["packages"]):
+        data["packages"] = kept_pkgs
+        changed = True
+
+if isinstance(data.get("skills"), list):
+    kept_skills = []
+    skills_changed = False
+    for e in data["skills"]:
+        resolved = resolve_local(e) if isinstance(e, str) else None
+        if resolved and (resolved[0] in skill_targets or resolved[1] in skill_targets):
+            skills_changed = True
+            continue
+        kept_skills.append(e)
+    if skills_changed:
+        data["skills"] = kept_skills
+        changed = True
+
+if not changed:
+    sys.exit(10)
+
+if not dry_run:
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+    except OSError as exc:
+        sys.stderr.write(f"owo-sync: error: failed to write {tmp_path}: {exc}\n")
+        sys.exit(2)
+sys.exit(0)
+PY
+        s_rc=$?
+        set -e
+        if [ "$s_rc" -eq 0 ]; then
+            if [ "$dry_run" -eq 1 ]; then
+                info "[dry-run] would remove owo-harness and pinned packs from $settings_file"
+            else
+                chmod -- 0600 "$tmp_settings"
+                mv -f -- "$tmp_settings" "$settings_file"
+                info "removed owo-harness and pinned packs from $settings_file"
+            fi
+        elif [ "$s_rc" -ne 10 ]; then
+            die "failed updating $settings_file during uninstall"
+        fi
+    fi
+
+    if [ -f "$mcp_file" ]; then
+        local tmp_mcp=""
+        if [ "$dry_run" -eq 0 ]; then
+            tmp_mcp="$(mktemp "$pi_agent_dir/.owo-sync.XXXXXX")"
+            register_cleanup "$tmp_mcp"
+        fi
+        local m_rc=0
+        set +e
+        python3 - "$mcp_file" "$tmp_mcp" "$dry_run" <<'PY'
+import json
+import sys
+
+mcp_path, tmp_path, dry_run_s = sys.argv[1:4]
+dry_run = dry_run_s == "1"
+
+try:
+    with open(mcp_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except (OSError, ValueError) as exc:
+    sys.stderr.write(f"owo-sync: error: failed to parse {mcp_path}: {exc}\n")
+    sys.exit(2)
+
+if not isinstance(data, dict):
+    sys.stderr.write(f"owo-sync: error: {mcp_path} must contain a JSON object\n")
+    sys.exit(2)
+
+servers = data.get("mcpServers")
+if not isinstance(servers, dict) or "owo" not in servers:
+    sys.exit(10)
+
+del servers["owo"]
+if not dry_run:
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.write("\n")
+    except OSError as exc:
+        sys.stderr.write(f"owo-sync: error: failed to write {tmp_path}: {exc}\n")
+        sys.exit(2)
+sys.exit(0)
+PY
+        m_rc=$?
+        set -e
+        if [ "$m_rc" -eq 0 ]; then
+            if [ "$dry_run" -eq 1 ]; then
+                info "[dry-run] would remove \"owo\" MCP server from $mcp_file"
+            else
+                chmod -- 0600 "$tmp_mcp"
+                mv -f -- "$tmp_mcp" "$mcp_file"
+                info "removed \"owo\" MCP server from $mcp_file"
+            fi
+        elif [ "$m_rc" -ne 10 ]; then
+            die "failed updating $mcp_file during uninstall"
+        fi
+    fi
+}
+
 cmd_sync() {
     local repo_dir="$1"
     local offline="$2"
@@ -528,6 +1096,9 @@ cmd_sync() {
 
     # Preflight symlink and pre-migration clobber checks before mutating anything (fail closed).
     if [ "$dry_run" -eq 0 ]; then
+        if pi_is_present; then
+            refuse_pi_symlinks
+        fi
         if [ -f "$OWO_HOME/extensions/rules.md" ]; then
             if [ -d "$HOME/.gemini" ]; then
                 refuse_symlink "$HOME/.gemini"
@@ -545,6 +1116,11 @@ cmd_sync() {
                     fi
                 fi
             done
+            if pi_is_present && [ -f "$HOME/.pi/agent/AGENTS.md" ]; then
+                if grep -qE '^# Master context([[:space:]]*$)|RULE-001' -- "$HOME/.pi/agent/AGENTS.md"; then
+                    die "existing global rules contain concatenated harness rules — run owo-sync --migrate first ($HOME/.pi/agent/AGENTS.md)"
+                fi
+            fi
         fi
         if command -v agy >/dev/null 2>&1 || [ -d "$HOME/.gemini" ]; then
             refuse_symlink "$HOME/.gemini"
@@ -633,6 +1209,21 @@ EOF
         fi
     fi
 
+    # 3b. Register Pi package, pinned skill packs, and owo MCP server if pi / ~/.pi exists.
+    if pi_is_present; then
+        local pi_pack_names_nl=""
+        if [ "${#pack_names[@]}" -gt 0 ]; then
+            local p_idx=0
+            while [ "$p_idx" -lt "${#pack_names[@]}" ]; do
+                pi_pack_names_nl="${pi_pack_names_nl}${pack_names[$p_idx]}
+"
+                p_idx=$((p_idx + 1))
+            done
+        fi
+        sync_pi_settings "$repo_dir" "$dry_run" "$pi_pack_names_nl"
+        sync_pi_mcp "$dry_run"
+    fi
+
     # 4. Atomically mirror ONLY personal rules ($OWO_HOME/extensions/rules.md).
     local personal_rules="$OWO_HOME/extensions/rules.md"
     if [ -f "$personal_rules" ]; then
@@ -648,6 +1239,15 @@ EOF
                 info "[dry-run] mirror $personal_rules -> $HOME/.claude/CLAUDE.md"
             else
                 atomic_write_file "$personal_rules" "$HOME/.claude/CLAUDE.md" 0644
+            fi
+        fi
+        if pi_is_present; then
+            if [ "$dry_run" -eq 1 ]; then
+                info "[dry-run] mirror $personal_rules -> $HOME/.pi/agent/AGENTS.md"
+            else
+                refuse_symlink "$HOME/.pi"
+                refuse_symlink "$HOME/.pi/agent"
+                atomic_write_file "$personal_rules" "$HOME/.pi/agent/AGENTS.md" 0644
             fi
         fi
     fi
@@ -1711,6 +2311,80 @@ EOF
     # 6. Opt-in permissions.deny recommendations (read-only).
     print_permissions_deny_advice
 
+    # 7. Pi configuration & mandatory YOLO guard checks (gated on pi / ~/.pi presence).
+    if pi_is_present; then
+        local pi_agent_dir="$HOME/.pi/agent"
+        local pi_settings="$pi_agent_dir/settings.json"
+        local pi_agents="$pi_agent_dir/AGENTS.md"
+        local pi_mcp="$pi_agent_dir/mcp.json"
+
+        if [ -L "$HOME/.pi" ]; then
+            printf 'FAIL  %s must not be a symlink\n' "$HOME/.pi"
+            problems=$((problems + 1))
+        elif [ -L "$pi_agent_dir" ]; then
+            printf 'FAIL  %s must not be a symlink\n' "$pi_agent_dir"
+            problems=$((problems + 1))
+        else
+            if [ -L "$pi_settings" ]; then
+                printf 'FAIL  %s must not be a symlink\n' "$pi_settings"
+                problems=$((problems + 1))
+            elif [ ! -f "$pi_settings" ]; then
+                printf 'FAIL  Pi settings missing: %s (owo-guard.ts not registered; run owo-sync)\n' "$pi_settings"
+                problems=$((problems + 1))
+            else
+                local pi_set_out=""
+                local pi_set_rc=0
+                set +e
+                pi_set_out="$(check_pi_settings_guard "$pi_settings" 2>&1)"
+                pi_set_rc=$?
+                set -e
+                if [ "$pi_set_rc" -ne 0 ]; then
+                    printf 'FAIL  %s\n' "$pi_set_out"
+                    problems=$((problems + 1))
+                else
+                    printf 'OK    %s\n' "$pi_set_out"
+                fi
+            fi
+
+            if [ -L "$pi_agents" ]; then
+                printf 'FAIL  %s must not be a symlink\n' "$pi_agents"
+                problems=$((problems + 1))
+            elif [ -f "$pi_agents" ]; then
+                if grep -qE '^# Master context([[:space:]]*$)|RULE-001' -- "$pi_agents"; then
+                    printf 'FAIL  duplicate harness rules found in %s (run owo-sync)\n' "$pi_agents"
+                    problems=$((problems + 1))
+                else
+                    printf 'OK    no duplicate harness rules in %s\n' "$pi_agents"
+                fi
+            fi
+
+            local pi_owo_bin=""
+            pi_owo_bin="$(owo_bin 2>/dev/null || true)"
+            if [ -L "$pi_mcp" ]; then
+                printf 'FAIL  %s must not be a symlink\n' "$pi_mcp"
+                problems=$((problems + 1))
+            elif [ -f "$pi_mcp" ]; then
+                local pi_mcp_out=""
+                local pi_mcp_rc=0
+                set +e
+                pi_mcp_out="$(check_pi_mcp_json "$pi_mcp" "$pi_owo_bin" 2>&1)"
+                pi_mcp_rc=$?
+                set -e
+                if [ "$pi_mcp_rc" -ne 0 ]; then
+                    printf 'FAIL  %s\n' "$pi_mcp_out"
+                    problems=$((problems + 1))
+                else
+                    printf 'OK    %s\n' "$pi_mcp_out"
+                fi
+            elif [ -n "$pi_owo_bin" ]; then
+                printf 'FAIL  %s missing ("owo" MCP server not registered; run owo-sync)\n' "$pi_mcp"
+                problems=$((problems + 1))
+            else
+                printf 'OK    %s not configured (owo CLI not installed)\n' "$pi_mcp"
+            fi
+        fi
+    fi
+
     if [ "$problems" -gt 0 ]; then
         printf 'owo-sync --doctor: %d problem(s) found\n' "$problems" >&2
         return 1
@@ -1720,7 +2394,8 @@ EOF
 }
 
 cmd_uninstall() {
-    local dry_run="$1"
+    local repo_dir="$1"
+    local dry_run="$2"
 
     local backups_root="$OWO_HOME/backups"
     refuse_symlink "$backups_root"
@@ -1820,6 +2495,10 @@ EOF
         fi
     fi
 
+    if pi_is_present; then
+        uninstall_pi "$repo_dir" "$dry_run"
+    fi
+
     info "uninstall complete ($OWO_HOME personal data preserved)"
 }
 
@@ -1834,7 +2513,7 @@ Usage:
 
 Commands & flags:
   (default)          Sync harness repo, SHA-pinned upstream packs, Antigravity plugins,
-                     Claude Code marketplace/plugin, and personal rules mirror.
+                     Claude Code marketplace/plugin, Pi settings/MCP, and personal rules mirror.
   --migrate          Safely migrate existing machines (backup 0700, safety gate, prune
                      harness skill symlinks, detect/remove duplicate Claude plugins).
   --accept-personal  With --migrate: back up global rules first, then accept
@@ -1945,7 +2624,7 @@ main() {
             cmd_doctor "$repo_dir"
             ;;
         uninstall)
-            cmd_uninstall "$dry_run"
+            cmd_uninstall "$repo_dir" "$dry_run"
             ;;
         *)
             die "unsupported mode: $mode"
