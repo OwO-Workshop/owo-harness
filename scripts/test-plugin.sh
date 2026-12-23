@@ -43,6 +43,8 @@ check "plugin.json exists" assert_file_exists "$repo_root/plugin.json"
 check "package.json exists" assert_file_exists "$repo_root/package.json"
 check ".pi/extensions/owo-guard.ts exists" assert_file_exists "$repo_root/.pi/extensions/owo-guard.ts"
 check ".pi/extensions/owo-telemetry.ts exists" assert_file_exists "$repo_root/.pi/extensions/owo-telemetry.ts"
+check ".pi/extensions/owo-subagent.ts exists" assert_file_exists "$repo_root/.pi/extensions/owo-subagent.ts"
+check "docs/DESIGN-SUBAGENT-RUNNER.md exists" assert_file_exists "$repo_root/docs/DESIGN-SUBAGENT-RUNNER.md"
 check "hooks.json exists" assert_file_exists "$repo_root/hooks.json"
 check "hooks/hooks.json does NOT exist" test ! -e "$repo_root/hooks/hooks.json"
 check ".claude-plugin/plugin.json exists" assert_file_exists "$repo_root/.claude-plugin/plugin.json"
@@ -1352,6 +1354,1309 @@ echo "owo-sync ok: $*"
 JS
     else
         echo "skip  Pi telemetry Node behavioral tests require Node >= 22.6 (found $(node -v))" >&2
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# 4d. Pi subagent & Step-4 review runner checks (static + mock-RPC tests)
+# ---------------------------------------------------------------------------
+
+check "Pi subagent extension uses zero npm deps, strict 0x0A LF JSONL, no readline, no empty catch, no tautological filters, and no dead exports" python3 - "$repo_root/.pi/extensions/owo-subagent.ts" "$repo_root/scripts/test-plugin.sh" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    src = fh.read()
+with open(sys.argv[2], "r", encoding="utf-8") as fh:
+    test_src = fh.read()
+
+imports = re.findall(r"""(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]""", src)
+assert imports, "expected node:* imports in owo-subagent.ts"
+for spec in imports:
+    assert spec.startswith("node:"), f"forbidden non-builtin import in owo-subagent.ts: {spec}"
+    assert spec != "node:readline" and spec != "node:readline/promises", (
+        f"node:readline splits on U+2028/U+2029 and must not be used for strict 0x0A JSONL: {spec}"
+    )
+
+for token in (
+    "export default function",
+    "owo_dispatch_ticket",
+    "owo_review_fanout",
+    "owo-drive",
+    "OWO_PI_SUBAGENT",
+    "OWO_ACTOR_TYPE",
+    "owo-guard.ts",
+    "--mode",
+    "rpc",
+    "--no-session",
+    "--no-extensions",
+    "ticket.sh",
+    "session_shutdown",
+):
+    assert token in src, f"missing expected token in owo-subagent.ts: {token}"
+
+assert not re.search(r"catch\s*(?:\([^)]*\))?\s*\{\s*\}", src), "empty catch block violates RULE-025"
+assert not re.search(r"\|\|\s*true\b|&&\s*false\b", src), "tautological boolean predicate found in owo-subagent.ts"
+
+# Every named export in owo-subagent.ts must be exercised by scripts/test-plugin.sh
+named_exports = re.findall(r"^export\s+(?:async\s+)?(?:function|class|const)\s+([A-Za-z0-9_]+)\b", src, re.MULTILINE)
+assert named_exports, "expected named exports for unit testing"
+for sym in named_exports:
+    assert re.search(rf"\b{re.escape(sym)}\b", test_src), f"dead named export in owo-subagent.ts: {sym}"
+PY
+
+check "docs/DESIGN-SUBAGENT-RUNNER.md documents architecture, security invariants, and non-Pi compatibility" python3 - "$repo_root/docs/DESIGN-SUBAGENT-RUNNER.md" "$repo_root/skills/drive-to-clean-slate/SKILL.md" "$repo_root/skills/ticket-runbook/SKILL.md" <<'PY'
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    doc = fh.read()
+
+for required in (
+    "owo-subagent.ts",
+    "owo_dispatch_ticket",
+    "owo_review_fanout",
+    "/owo-drive",
+    "0x0A",
+    "U+2028",
+    "OWO_PI_SUBAGENT=1",
+    "--no-extensions",
+    "owo-guard.ts",
+    "RULE-034",
+    "RULE-053",
+    "ticket.sh",
+    "handoff",
+    "Small",
+    "Standard",
+    "Research",
+    "abort",
+    "SIGTERM",
+    "SIGKILL",
+    "Non-Pi",
+):
+    assert required in doc, f"docs/DESIGN-SUBAGENT-RUNNER.md missing required section/term: {required}"
+
+# Portable skills must remain usable without Pi-specific tool hardcoding
+for skill_path in sys.argv[2:]:
+    with open(skill_path, "r", encoding="utf-8") as fh:
+        skill = fh.read()
+    assert "owo_dispatch_ticket" not in skill, f"{skill_path} must remain portable and not require owo_dispatch_ticket"
+    assert "owo_review_fanout" not in skill, f"{skill_path} must remain portable and not require owo_review_fanout"
+    assert "/owo-drive" not in skill, f"{skill_path} must remain portable and not require /owo-drive"
+PY
+
+if command -v node >/dev/null 2>&1; then
+    if node --experimental-strip-types -e '' >/dev/null 2>&1; then
+    check "Pi extension owo-subagent.ts passes mock-RPC unit/integration tests (collision, refill, fencing, abort/timeout, 4-way review)" node --experimental-strip-types --input-type=module - "$repo_root/.pi/extensions/owo-subagent.ts" "$repo_root" "$scratch_dir" <<'JS'
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [extPath, expectedRoot, scratchRoot] = process.argv.slice(2);
+const mod = await import(pathToFileURL(extPath).href);
+assert.equal(typeof mod.default, 'function', 'owo-subagent.ts must export a default extension function');
+
+const {
+  LfJsonlDecoder,
+  mapTierToThinking,
+  normalizeOwnedFile,
+  hasFileCollision,
+  selectDispatchableTickets,
+  parseOwnedFilesFromIssueBody,
+  runPiRpcSession,
+  dispatchTicket,
+  runReviewFanout,
+  runDriveLoop,
+  surveyGitHubTickets,
+  createSubagentRuntime,
+} = mod;
+
+// -------------------------------------------------------------------------
+// 1. Pure unit checks: tier thinking mapping, path normalization, collision,
+//    strict 0x0A LF JSONL framing with embedded U+2028 / U+2029
+// -------------------------------------------------------------------------
+assert.equal(mapTierToThinking('Small'), 'low');
+assert.equal(mapTierToThinking('small'), 'low');
+assert.equal(mapTierToThinking('Standard'), 'medium');
+assert.equal(mapTierToThinking('Research'), 'high');
+assert.throws(() => mapTierToThinking('Ultra'), /INVALID_INPUT|tier/i);
+
+assert.equal(normalizeOwnedFile('./src//sub/a.ts'), 'src/sub/a.ts');
+assert.equal(normalizeOwnedFile('src\\win\\b.ts'), 'src/win/b.ts');
+assert.throws(() => normalizeOwnedFile('../escape.ts'), /INVALID_INPUT|escape|parent/i);
+assert.throws(() => normalizeOwnedFile('/etc/passwd'), /INVALID_INPUT|absolute/i);
+assert.equal(
+  normalizeOwnedFile('/tmp/repo/src/x.ts', '/tmp/repo'),
+  'src/x.ts',
+);
+
+assert.deepEqual(hasFileCollision(['src/a.ts'], ['src/b.ts']), []);
+assert.deepEqual(hasFileCollision(['src/a.ts'], ['./src/a.ts']), ['src/a.ts']);
+assert.deepEqual(hasFileCollision(['src/auth'], ['src/auth/login.ts']), ['src/auth/login.ts']);
+assert.deepEqual(hasFileCollision(['src/auth/login.ts'], ['src/auth/']), ['src/auth/login.ts']);
+assert.deepEqual(hasFileCollision(['src/a.ts'], ['src/ab.ts']), []);
+assert.ok(hasFileCollision(['*'], ['src/a.ts']).length > 0);
+
+// Selection keeps lower issue number on collision (RULE-053) and respects blockers/maxConcurrency
+const sel = selectDispatchableTickets(
+  [
+    { issue: 30, slug: 'thirty', tier: 'Standard', ownedFiles: ['src/shared.ts'] },
+    { issue: 10, slug: 'ten', tier: 'Small', ownedFiles: ['src/shared.ts'] },
+    { issue: 20, slug: 'twenty', tier: 'Research', ownedFiles: ['docs/guide.md'] },
+    { issue: 25, slug: 'blocked', tier: 'Small', ownedFiles: ['src/z.ts'], blockers: [10] },
+    { issue: 40, slug: 'active-overlap', tier: 'Small', ownedFiles: ['src/active.ts'] },
+  ],
+  [{ issue: 5, ownedFiles: ['src/active.ts'] }],
+  4,
+);
+assert.deepEqual(
+  sel.selected.map((t) => t.issue),
+  [10, 20],
+  'must pick lower issue 10 over colliding 30, plus non-colliding 20',
+);
+assert.deepEqual(
+  sel.held.map((h) => h.issue).sort((a, b) => a - b),
+  [30, 40],
+);
+assert.deepEqual(sel.blocked.map((b) => b.issue), [25]);
+
+// Empty ownedFiles serializes alone (never overlaps with active or sibling)
+const selEmpty = selectDispatchableTickets(
+  [
+    { issue: 50, slug: 'undeclared', tier: 'Standard', ownedFiles: [] },
+    { issue: 51, slug: 'normal', tier: 'Small', ownedFiles: ['a.ts'] },
+  ],
+  [],
+  4,
+);
+assert.deepEqual(selEmpty.selected.map((t) => t.issue), [50]);
+assert.deepEqual(selEmpty.held.map((h) => h.issue), [51]);
+
+const parsedOwned = parseOwnedFilesFromIssueBody(`
+## Context
+Test issue
+## Owned Files
+- \`.pi/extensions/owo-subagent.ts\` (new)
+- \`docs/DESIGN-SUBAGENT-RUNNER.md\` (new)
+- \`scripts/test-plugin.sh\` (mock RPC tests)
+## Requirements
+- Keep things clean
+`);
+assert.deepEqual(parsedOwned, [
+  '.pi/extensions/owo-subagent.ts',
+  'docs/DESIGN-SUBAGENT-RUNNER.md',
+  'scripts/test-plugin.sh',
+]);
+
+// Strict 0x0A LF JSONL decoder must NOT split on U+2028 or U+2029 and must handle chunked UTF-8 + CRLF
+const decoder = new LfJsonlDecoder();
+const jsonWithUnicodeSeps =
+  JSON.stringify({ type: 'message_end', text: 'line1\u2028line2\u2029end' }) + '\r\n' +
+  JSON.stringify({ type: 'agent_settled', ok: true }) + '\n';
+const rawBytes = Buffer.from(jsonWithUnicodeSeps, 'utf8');
+// Feed byte-by-byte across multi-byte UTF-8 boundaries
+const decoded = [];
+for (let i = 0; i < rawBytes.length; i += 3) {
+  decoded.push(...decoder.push(rawBytes.subarray(i, i + 3)));
+}
+decoded.push(...decoder.flush());
+assert.equal(decoded.length, 2, 'U+2028/U+2029 must NOT split JSONL records');
+assert.equal(decoded[0].ok, true);
+assert.equal(decoded[0].value.text, 'line1\u2028line2\u2029end');
+assert.equal(decoded[1].ok, true);
+assert.equal(decoded[1].value.type, 'agent_settled');
+
+// LfJsonlDecoder oversized frame cap + recovery, malformed JSON, non-object JSON, trailing frame without LF
+const smallDecoder = new LfJsonlDecoder(40);
+const edgeItems = [
+  ...smallDecoder.push(Buffer.from('{"a":"' + 'x'.repeat(60))),
+  ...smallDecoder.push(Buffer.from('yyy"}\n')),
+  ...smallDecoder.push(Buffer.from('{not-json\n[1,2,3]\n{"type":"agent_settled"}')),
+  ...smallDecoder.flush(),
+];
+assert.equal(edgeItems[0].ok, false);
+assert.match(edgeItems[0].error, /exceeded 40 byte cap/);
+assert.equal(edgeItems[1].ok, false);
+assert.match(edgeItems[1].error, /malformed/);
+assert.equal(edgeItems[2].ok, false);
+assert.match(edgeItems[2].error, /JSON object/);
+assert.equal(edgeItems[3].ok, true);
+assert.equal(edgeItems[3].value.type, 'agent_settled');
+
+// Duplicate candidate issue IDs are deduplicated in selectDispatchableTickets
+const selDup = selectDispatchableTickets(
+  [
+    { issue: 77, slug: 'a', tier: 'Small', ownedFiles: ['src/x.ts'] },
+    { issue: 77, slug: 'a-dup', tier: 'Small', ownedFiles: ['src/y.ts'] },
+  ],
+  [],
+  4,
+);
+assert.deepEqual(selDup.selected.map((t) => t.issue), [77]);
+assert.equal(selDup.held.length, 0);
+
+// -------------------------------------------------------------------------
+// 2. Hermetic fixture repo, fake `pi` RPC executable, and fake `ticket.sh`
+// -------------------------------------------------------------------------
+const subRoot = path.join(scratchRoot, 'pi-subagent-test');
+const repoDir = path.join(subRoot, 'repo');
+const worktreesRoot = path.join(subRoot, 'worktrees');
+const scratchpadRoot = path.join(subRoot, 'scratchpad');
+const binDir = path.join(subRoot, 'bin');
+const stateDir = path.join(subRoot, 'state');
+fs.mkdirSync(repoDir, { recursive: true });
+fs.mkdirSync(worktreesRoot, { recursive: true });
+fs.mkdirSync(scratchpadRoot, { recursive: true });
+fs.mkdirSync(binDir, { recursive: true });
+fs.mkdirSync(stateDir, { recursive: true });
+
+fs.writeFileSync(path.join(repoDir, 'README.md'), '# fixture\n');
+execFileSync('git', ['init', '-q', '-b', 'main', repoDir]);
+execFileSync('git', ['-C', repoDir, 'config', 'user.email', 'test@example.com']);
+execFileSync('git', ['-C', repoDir, 'config', 'user.name', 'Test']);
+execFileSync('git', ['-C', repoDir, 'add', '.']);
+execFileSync('git', ['-C', repoDir, 'commit', '-q', '-m', 'init']);
+
+// Deterministic fake `pi` executable speaking strict 0x0A LF JSONL RPC
+const fakePiScript = path.join(binDir, 'fake-pi.mjs');
+const fakePiPath = path.join(binDir, 'pi');
+const fakePiJs = `import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const mode = process.env.FAKE_PI_MODE || 'ok';
+const recordFile = process.env.FAKE_PI_RECORD || '';
+const pidFile = process.env.FAKE_PI_PID_FILE || '';
+const delayMs = Number(process.env.FAKE_PI_DELAY_MS || '0');
+const fenceStoreFile = process.env.FAKE_PI_FENCE_STORE || '';
+const fenceIssue = process.env.FAKE_PI_FENCE_ISSUE || '';
+
+if (pidFile) {
+  fs.writeFileSync(pidFile, String(process.pid));
+}
+
+const send = (obj) => {
+  process.stdout.write(Buffer.from(JSON.stringify(obj) + '\\n', 'utf8'));
+};
+
+let buf = Buffer.alloc(0);
+let abortReceived = false;
+let workTimer = null;
+
+if (mode === 'stubborn-timeout') {
+  process.on('SIGTERM', () => {
+    // Deliberately ignore SIGTERM to prove bounded escalation to SIGKILL
+    if (recordFile) {
+      fs.appendFileSync(recordFile, JSON.stringify({ event: 'sigterm_ignored', pid: process.pid }) + '\\n');
+    }
+  });
+}
+
+process.stdin.on('data', (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  let idx;
+  while ((idx = buf.indexOf(0x0a)) !== -1) {
+    const line = buf.subarray(0, idx).toString('utf8').replace(/\\r$/, '');
+    buf = buf.subarray(idx + 1);
+    if (!line) continue;
+    const cmd = JSON.parse(line);
+    if (recordFile) {
+      fs.appendFileSync(
+        recordFile,
+        JSON.stringify({
+          pid: process.pid,
+          cwd: process.cwd(),
+          args,
+          OWO_PI_SUBAGENT: process.env.OWO_PI_SUBAGENT,
+          OWO_PI_SUBAGENT_DEPTH: process.env.OWO_PI_SUBAGENT_DEPTH,
+          OWO_ACTOR_TYPE: process.env.OWO_ACTOR_TYPE,
+          OWO_SESSION_ID: process.env.OWO_SESSION_ID ?? null,
+          cmd,
+        }) + '\\n',
+      );
+    }
+
+    if (cmd.type === 'prompt') {
+      if (mode === 'prompt-error') {
+        send({ id: cmd.id, type: 'response', command: 'prompt', success: false, error: 'bad model rejected' });
+        continue;
+      }
+      if (mode === 'malformed-jsonl') {
+        send({ id: cmd.id, type: 'response', command: 'prompt', success: true });
+        process.stdout.write(Buffer.from('not-valid-json\\n', 'utf8'));
+        send({ type: 'agent_settled' });
+        continue;
+      }
+      if (mode === 'no-trailing-lf') {
+        send({ id: cmd.id, type: 'response', command: 'prompt', success: true });
+        send({ type: 'message_end', message: { role: 'assistant', content: 'TRAILING_OK' } });
+        process.stdout.write(Buffer.from(JSON.stringify({ type: 'agent_settled' }), 'utf8'));
+        process.exit(0);
+      }
+      send({ id: cmd.id, type: 'response', command: 'prompt', success: true, data: { disposition: 'started' } });
+      if (mode === 'hang-graceful-abort' || mode === 'stubborn-timeout') {
+        workTimer = setTimeout(() => {
+          send({ type: 'agent_settled' });
+        }, 60000);
+        continue;
+      }
+      const finish = () => {
+        if (fenceStoreFile && fenceIssue) {
+          const st = JSON.parse(fs.readFileSync(fenceStoreFile, 'utf8'));
+          st[fenceIssue] = { actor: 'hijacker@host/other', driver: null, epoch: 99 };
+          fs.writeFileSync(fenceStoreFile, JSON.stringify(st, null, 2));
+        }
+        // Exercise extension_ui_request round-trip + U+2028/U+2029 in assistant payload
+        send({ type: 'extension_ui_request', id: 'ui-1', method: 'confirm', title: 'headless?' });
+        const laneMatch = String(cmd.message || '').match(/Review lane:\\s*([a-z-]+)/i);
+        const text = laneMatch
+          ? \`# Review (\${laneMatch[1]})\\nChecked diff\\u2028clean\\u2029ok\\nratchet-candidate: \${laneMatch[1]}-guard -> add static check\\n\`
+          : \`PR_READY\\u2028branch-ok\\u2029cwd=\${process.cwd()}\`;
+        send({
+          type: 'message_end',
+          message: { role: 'assistant', content: [{ type: 'text', text }] },
+        });
+        send({ type: 'agent_end', messages: [] });
+        send({ type: 'agent_settled' });
+      };
+      if (delayMs > 0) {
+        workTimer = setTimeout(finish, delayMs);
+      } else {
+        finish();
+      }
+    } else if (cmd.type === 'abort') {
+      abortReceived = true;
+      send({ id: cmd.id, type: 'response', command: 'abort', success: true });
+      if (mode === 'hang-graceful-abort' || mode === 'prompt-error') {
+        if (workTimer) clearTimeout(workTimer);
+        send({ type: 'agent_settled', aborted: true });
+        process.exit(0);
+      }
+    } else if (cmd.type === 'extension_ui_response') {
+      // acknowledged
+    }
+  }
+});
+
+process.stdin.on('end', () => {
+  if (mode !== 'stubborn-timeout' && mode !== 'hang-graceful-abort') {
+    process.exit(0);
+  }
+  if (abortReceived && mode === 'hang-graceful-abort') {
+    process.exit(0);
+  }
+});
+`;
+fs.writeFileSync(fakePiScript, fakePiJs, { mode: 0o644 });
+fs.writeFileSync(fakePiPath, `#!/bin/bash\nexec node ${JSON.stringify(fakePiScript)} "$@"\n`, { mode: 0o755 });
+
+// Deterministic fake `ticket.sh` stateful lease simulator (claim/verify/handoff/release/survey)
+const fakeTicketScript = path.join(binDir, 'fake-ticket.mjs');
+const fakeTicketSh = path.join(binDir, 'ticket.sh');
+const claimStoreFile = path.join(stateDir, 'claims.json');
+const ticketLogFile = path.join(stateDir, 'ticket-calls.jsonl');
+fs.writeFileSync(claimStoreFile, '{}');
+fs.writeFileSync(
+  fakeTicketScript,
+  `import fs from 'node:fs';
+
+const storePath = ${JSON.stringify(claimStoreFile)};
+const logPath = ${JSON.stringify(ticketLogFile)};
+const args = process.argv.slice(2);
+const cmd = args[0];
+const issue = args[1];
+
+const getFlag = (flag) => {
+  const i = args.indexOf(flag);
+  return i !== -1 && i + 1 < args.length ? args[i + 1] : undefined;
+};
+
+fs.appendFileSync(logPath, JSON.stringify({ cmd, issue, args }) + '\\n');
+const store = JSON.parse(fs.readFileSync(storePath, 'utf8'));
+
+const save = () => fs.writeFileSync(storePath, JSON.stringify(store, null, 2));
+
+if (cmd === 'claim') {
+  if (process.env.FAKE_TICKET_TRANSPORT_ERR === issue) {
+    process.stderr.write('ticket: transport outage\\n');
+    process.exit(4);
+  }
+  const actor = getFlag('--actor') || 'unknown';
+  const driver = getFlag('--driver') || null;
+  const cur = store[issue];
+  if (cur && cur.actor !== actor) {
+    process.stderr.write(\`ticket: #\${issue} already claimed by \${cur.actor}\\n\`);
+    process.exit(3);
+  }
+  const epoch = cur ? cur.epoch + 1 : 1;
+  store[issue] = { actor, driver, epoch };
+  save();
+  process.stdout.write(\`claimed #\${issue} actor=\${actor} type=agent epoch=\${epoch} expires=2099-01-01T00:00:00Z\\n\`);
+  process.exit(0);
+}
+
+if (cmd === 'verify') {
+  const actor = getFlag('--actor') || 'unknown';
+  const cur = store[issue];
+  if (!cur) {
+    process.stderr.write(\`ticket: #\${issue} unclaimed\\n\`);
+    process.exit(3);
+  }
+  if (cur.actor !== actor) {
+    process.stderr.write(\`ticket: #\${issue} fenced (owned by \${cur.actor}, epoch=\${cur.epoch})\\n\`);
+    process.exit(5);
+  }
+  process.stdout.write(\`verified #\${issue} actor=\${actor} epoch=\${cur.epoch}\\n\`);
+  process.exit(0);
+}
+
+if (cmd === 'handoff') {
+  if (process.env.FAKE_TICKET_HANDOFF_FAIL === issue) {
+    process.stderr.write('ticket: handoff fenced\\n');
+    process.exit(5);
+  }
+  const driver = getFlag('--driver') || '';
+  const to = getFlag('--to') || '';
+  const cur = store[issue];
+  if (!cur) {
+    process.stderr.write(\`ticket: #\${issue} unclaimed\\n\`);
+    process.exit(3);
+  }
+  if (cur.driver !== driver) {
+    process.stderr.write(\`ticket: #\${issue} driver mismatch\\n\`);
+    process.exit(5);
+  }
+  cur.actor = to;
+  cur.epoch += 1;
+  save();
+  process.stdout.write(\`handed off #\${issue} to=\${to} epoch=\${cur.epoch}\\n\`);
+  process.exit(0);
+}
+
+if (cmd === 'release') {
+  const actor = getFlag('--actor') || '';
+  const cur = store[issue];
+  if (cur && cur.actor === actor) {
+    delete store[issue];
+    save();
+  }
+  process.stdout.write(\`released #\${issue}\\n\`);
+  process.exit(0);
+}
+
+if (cmd === 'survey') {
+  const fixturePath = process.env.FAKE_TICKET_SURVEY_FILE;
+  if (fixturePath && fs.existsSync(fixturePath)) {
+    process.stdout.write(fs.readFileSync(fixturePath, 'utf8'));
+  } else {
+    process.stdout.write(JSON.stringify({ login: 'testuser', issues: [], prs: [] }) + '\\n');
+  }
+  process.exit(0);
+}
+
+process.stderr.write(\`unknown ticket.sh command: \${cmd}\\n\`);
+process.exit(2);
+`,
+  { mode: 0o644 },
+);
+fs.writeFileSync(fakeTicketSh, `#!/bin/bash\nexec node ${JSON.stringify(fakeTicketScript)} "$@"\n`, { mode: 0o755 });
+
+const guardExtPath = path.join(expectedRoot, '.pi', 'extensions', 'owo-guard.ts');
+const subagentExtPath = extPath;
+
+// -------------------------------------------------------------------------
+// 3. Test OWO_PI_SUBAGENT=1, OWO_ACTOR_TYPE=agent, stripped OWO_SESSION_ID,
+//    --no-extensions + --extension owo-guard.ts + --extension owo-subagent.ts,
+//    --thinking mapping, isolated git worktree, and Mode 2 handoff fencing
+// -------------------------------------------------------------------------
+const record1 = path.join(stateDir, 'pi-record-1.jsonl');
+const runtime1 = createSubagentRuntime({
+  piBin: fakePiPath,
+  ticketScriptPath: fakeTicketSh,
+  guardExtensionPath: guardExtPath,
+  subagentExtensionPath: subagentExtPath,
+  env: { ...process.env, OWO_SESSION_ID: 'driver-sess-must-not-leak' },
+});
+
+const res1 = await dispatchTicket(
+  {
+    issue: 101,
+    slug: 'alpha-fix',
+    tier: 'Research',
+    ownedFiles: ['src/alpha.ts'],
+    repoPath: repoDir,
+    worktreesRoot,
+    scratchpadRoot,
+    driverActor: 'tester@host/driver1',
+    workerActor: 'tester@host/worker101',
+    branchHandle: 'tester',
+    baseRef: 'main',
+    skipFetch: true,
+    handoffToDriver: true,
+    extraEnv: {
+      FAKE_PI_RECORD: record1,
+      // Even if a caller tries to clear OWO_PI_SUBAGENT or inject OWO_SESSION_ID, runner enforces invariants
+      OWO_PI_SUBAGENT: '0',
+      OWO_ACTOR_TYPE: 'human',
+      OWO_SESSION_ID: 'injected-must-not-leak',
+    },
+  },
+  runtime1,
+);
+
+assert.equal(res1.ok, true, `expected dispatch 101 to succeed: ${JSON.stringify(res1)}`);
+assert.equal(res1.thinking, 'high', 'Research tier must map to high thinking');
+assert.equal(res1.branch, 'tester/101-alpha-fix');
+assert.ok(fs.existsSync(res1.worktreePath), 'worktree should exist on PR-ready success');
+assert.equal(res1.handoff?.ok, true, 'Mode 2 handoff must succeed');
+assert.equal(res1.handoff?.epoch, 2, 'handoff must increment lease_epoch to fence worker');
+
+// Verify worker lease is now fenced (owned by driver, not worker101)
+const claimsAfter101 = JSON.parse(fs.readFileSync(claimStoreFile, 'utf8'));
+assert.equal(claimsAfter101['101'].actor, 'tester@host/driver1');
+assert.equal(claimsAfter101['101'].epoch, 2);
+
+const piRec1 = fs
+  .readFileSync(record1, 'utf8')
+  .trim()
+  .split('\n')
+  .map((l) => JSON.parse(l));
+assert.equal(piRec1[0].OWO_PI_SUBAGENT, '1', 'OWO_PI_SUBAGENT=1 must be forced on child');
+assert.equal(piRec1[0].OWO_PI_SUBAGENT_DEPTH, '1');
+assert.equal(piRec1[0].OWO_ACTOR_TYPE, 'agent', 'OWO_ACTOR_TYPE=agent must be forced on child');
+assert.equal(piRec1[0].OWO_SESSION_ID, null, 'driver OWO_SESSION_ID must be stripped from child');
+assert.ok(piRec1[0].args.includes('--mode') && piRec1[0].args.includes('rpc'));
+assert.ok(piRec1[0].args.includes('--no-session'));
+assert.ok(piRec1[0].args.includes('--no-extensions'), 'child must pass --no-extensions');
+assert.equal(piRec1[0].args[piRec1[0].args.indexOf('--thinking') + 1], 'high');
+const extIndices1 = piRec1[0].args
+  .map((a, idx) => (a === '--extension' ? piRec1[0].args[idx + 1] : null))
+  .filter(Boolean);
+assert.deepEqual(extIndices1, [guardExtPath, subagentExtPath], 'depth-1 worker loads only guard + subagent');
+assert.equal(fs.realpathSync(piRec1[0].cwd), fs.realpathSync(res1.worktreePath));
+
+// Clean up success worktree from test 1
+execFileSync('git', ['-C', repoDir, 'worktree', 'remove', '--force', res1.worktreePath]);
+
+// -------------------------------------------------------------------------
+// 4. Test claim conflict (exit 3), transport error (exit 4), mid-run verify
+//    fencing (exit 5), failed handoff cleanup, and active-slot FILE_COLLISION
+// -------------------------------------------------------------------------
+const foreignClaims = JSON.parse(fs.readFileSync(claimStoreFile, 'utf8'));
+foreignClaims['102'] = { actor: 'other@host/foreign', driver: null, epoch: 1 };
+fs.writeFileSync(claimStoreFile, JSON.stringify(foreignClaims));
+
+const recordConflict = path.join(stateDir, 'pi-record-conflict.jsonl');
+const resConflict = await dispatchTicket(
+  {
+    issue: 102,
+    slug: 'conflict-case',
+    tier: 'Small',
+    ownedFiles: ['src/conflict.ts'],
+    repoPath: repoDir,
+    worktreesRoot,
+    scratchpadRoot,
+    driverActor: 'tester@host/driver1',
+    workerActor: 'tester@host/worker102',
+    branchHandle: 'tester',
+    baseRef: 'main',
+    skipFetch: true,
+    extraEnv: { FAKE_PI_RECORD: recordConflict },
+  },
+  runtime1,
+);
+assert.equal(resConflict.ok, false);
+assert.equal(resConflict.status, 'claim_conflict');
+assert.equal(resConflict.code, 'CLAIM_CONFLICT');
+assert.equal(fs.existsSync(recordConflict), false, 'Pi must NOT spawn on claim conflict');
+assert.equal(
+  fs.existsSync(path.join(worktreesRoot, 'repo-102-conflict-case')),
+  false,
+  'worktree must NOT be created on claim conflict',
+);
+
+// 4b. Transport error (exit 4) maps to status === 'failed', not 'claim_conflict'
+const runtimeErr = createSubagentRuntime({
+  piBin: fakePiPath,
+  ticketScriptPath: fakeTicketSh,
+  guardExtensionPath: guardExtPath,
+  subagentExtensionPath: subagentExtPath,
+  env: { ...process.env, FAKE_TICKET_TRANSPORT_ERR: '105' },
+});
+const resClaimErr = await dispatchTicket(
+  {
+    issue: 105,
+    slug: 'transport-err',
+    tier: 'Small',
+    ownedFiles: ['src/e.ts'],
+    repoPath: repoDir,
+    worktreesRoot,
+    scratchpadRoot,
+    driverActor: 'tester@host/driver1',
+    workerActor: 'tester@host/worker105',
+    branchHandle: 'tester',
+    baseRef: 'main',
+    skipFetch: true,
+  },
+  runtimeErr,
+);
+assert.equal(resClaimErr.ok, false);
+assert.equal(resClaimErr.status, 'failed', 'CLAIM_ERROR must report status failed, not claim_conflict');
+assert.equal(resClaimErr.code, 'CLAIM_ERROR');
+
+// 4c. Mid-run fencing (ticket.sh verify exits 5) cleans up worktree and does NOT call release on foreign claim
+const logLinesBeforeFence = fs.readFileSync(ticketLogFile, 'utf8').trim().split('\n').length;
+const resFenced = await dispatchTicket(
+  {
+    issue: 106,
+    slug: 'fenced-midrun',
+    tier: 'Small',
+    ownedFiles: ['src/fence.ts'],
+    repoPath: repoDir,
+    worktreesRoot,
+    scratchpadRoot,
+    driverActor: 'tester@host/driver1',
+    workerActor: 'tester@host/worker106',
+    branchHandle: 'tester',
+    baseRef: 'main',
+    skipFetch: true,
+    handoffToDriver: true,
+    extraEnv: {
+      FAKE_PI_FENCE_STORE: claimStoreFile,
+      FAKE_PI_FENCE_ISSUE: '106',
+    },
+  },
+  runtime1,
+);
+assert.equal(resFenced.ok, false);
+assert.equal(resFenced.status, 'fenced');
+assert.equal(resFenced.code, 'CLAIM_FENCED');
+assert.equal(fs.existsSync(resFenced.worktreePath), false, 'fenced worktree must be removed (INV-4)');
+const logAfterFence = fs
+  .readFileSync(ticketLogFile, 'utf8')
+  .trim()
+  .split('\n')
+  .slice(logLinesBeforeFence)
+  .map((l) => JSON.parse(l));
+assert.equal(
+  logAfterFence.some((c) => c.cmd === 'release' && c.issue === '106'),
+  false,
+  'fenced worker must NOT call ticket.sh release on foreign claim',
+);
+assert.equal(JSON.parse(fs.readFileSync(claimStoreFile, 'utf8'))['106'].actor, 'hijacker@host/other');
+
+// 4d. Failed Mode 2 handoff removes worktree per INV-4
+const runtimeHandoffFail = createSubagentRuntime({
+  piBin: fakePiPath,
+  ticketScriptPath: fakeTicketSh,
+  guardExtensionPath: guardExtPath,
+  subagentExtensionPath: subagentExtPath,
+  env: { ...process.env, FAKE_TICKET_HANDOFF_FAIL: '107' },
+});
+const resHandoffFail = await dispatchTicket(
+  {
+    issue: 107,
+    slug: 'handoff-fail',
+    tier: 'Small',
+    ownedFiles: ['src/hf.ts'],
+    repoPath: repoDir,
+    worktreesRoot,
+    scratchpadRoot,
+    driverActor: 'tester@host/driver1',
+    workerActor: 'tester@host/worker107',
+    branchHandle: 'tester',
+    baseRef: 'main',
+    skipFetch: true,
+    handoffToDriver: true,
+  },
+  runtimeHandoffFail,
+);
+assert.equal(resHandoffFail.ok, false);
+assert.equal(resHandoffFail.status, 'fenced');
+assert.equal(fs.existsSync(resHandoffFail.worktreePath), false, 'failed handoff must remove worktree (INV-4)');
+
+// 4e. Active-slot FILE_COLLISION rejects before claim/worktree/Pi spawn
+const resCollision = await dispatchTicket(
+  {
+    issue: 108,
+    slug: 'colliding-live',
+    tier: 'Small',
+    ownedFiles: ['src/busy.ts'],
+    activeTickets: [{ issue: 99, branch: 'tester/99-busy', ownedFiles: ['src/busy.ts'] }],
+    repoPath: repoDir,
+    worktreesRoot,
+    scratchpadRoot,
+    driverActor: 'tester@host/driver1',
+    workerActor: 'tester@host/worker108',
+    branchHandle: 'tester',
+    baseRef: 'main',
+    skipFetch: true,
+  },
+  runtime1,
+);
+assert.equal(resCollision.ok, false);
+assert.equal(resCollision.status, 'collision');
+assert.equal(resCollision.code, 'FILE_COLLISION');
+assert.deepEqual(resCollision.collidingWithIssues, [99]);
+
+// -------------------------------------------------------------------------
+// 5. Security & protocol fail-closed checks: symlinked guard, RULE-036/039
+//    writable roots, RPC prompt failure, malformed JSONL, trailing no-LF frame,
+//    and INV-2 recursion depth caps
+// -------------------------------------------------------------------------
+const symlinkGuard = path.join(stateDir, 'symlink-guard.ts');
+fs.symlinkSync(guardExtPath, symlinkGuard);
+const badGuardRuntime = createSubagentRuntime({
+  piBin: fakePiPath,
+  ticketScriptPath: fakeTicketSh,
+  guardExtensionPath: symlinkGuard,
+  subagentExtensionPath: subagentExtPath,
+});
+await assert.rejects(
+  () => runPiRpcSession({ prompt: 'test', cwd: repoDir, thinking: 'low' }, badGuardRuntime),
+  /GUARD_UNAVAILABLE|symlink/i,
+  'symlinked owo-guard.ts must fail closed',
+);
+
+// RULE-036/039 writable-path guard rejects pluginRoot, $OWO_HOME/repos, and ~/.ssh
+const guardedHome = path.join(subRoot, 'guarded-home');
+const guardedOwo = path.join(guardedHome, '.owo');
+fs.mkdirSync(path.join(guardedHome, '.ssh'), { recursive: true });
+fs.mkdirSync(path.join(guardedOwo, 'repos'), { recursive: true });
+const pathGuardRuntime = createSubagentRuntime({
+  piBin: fakePiPath,
+  ticketScriptPath: fakeTicketSh,
+  guardExtensionPath: guardExtPath,
+  subagentExtensionPath: subagentExtPath,
+  env: { ...process.env, HOME: guardedHome, OWO_HOME: guardedOwo },
+});
+for (const badDir of [expectedRoot, path.join(guardedOwo, 'repos'), path.join(guardedHome, '.ssh')]) {
+  await assert.rejects(
+    () =>
+      runReviewFanout(
+        { issue: 109, slug: 'bad-dir', workdir: repoDir, scratchpadRoot: badDir, baseRef: 'main' },
+        pathGuardRuntime,
+      ),
+    /RULE-036|RULE-039|refusing/i,
+    `scratchpadRoot inside ${badDir} must fail closed`,
+  );
+}
+
+// RPC prompt { success: false } preserves RPC_COMMAND_FAILED and original error (never masked as aborted)
+const promptErrRpc = await runPiRpcSession(
+  {
+    prompt: 'test',
+    cwd: repoDir,
+    thinking: 'low',
+    extraEnv: { FAKE_PI_MODE: 'prompt-error' },
+  },
+  runtime1,
+);
+assert.equal(promptErrRpc.ok, false);
+assert.equal(promptErrRpc.status, 'failed', 'prompt failure must report status failed, not aborted');
+assert.equal(promptErrRpc.errorCode, 'RPC_COMMAND_FAILED');
+assert.match(promptErrRpc.error, /bad model rejected/);
+
+// Malformed JSONL fails closed with RPC_PROTOCOL_ERROR
+const malformedRpc = await runPiRpcSession(
+  {
+    prompt: 'test',
+    cwd: repoDir,
+    thinking: 'low',
+    extraEnv: { FAKE_PI_MODE: 'malformed-jsonl' },
+  },
+  runtime1,
+);
+assert.equal(malformedRpc.ok, false);
+assert.equal(malformedRpc.errorCode, 'RPC_PROTOCOL_ERROR');
+
+// Trailing agent_settled without final 0x0A still flushes and succeeds
+const noLfRpc = await runPiRpcSession(
+  {
+    prompt: 'test',
+    cwd: repoDir,
+    thinking: 'low',
+    extraEnv: { FAKE_PI_MODE: 'no-trailing-lf' },
+  },
+  runtime1,
+);
+assert.equal(noLfRpc.ok, true, `trailing frame without LF should succeed: ${JSON.stringify(noLfRpc)}`);
+assert.equal(noLfRpc.finalText, 'TRAILING_OK');
+
+// INV-2 recursion caps: depth 1 refuses dispatchTicket; depth 2 refuses runReviewFanout and runPiRpcSession
+const depth1Runtime = createSubagentRuntime({
+  piBin: fakePiPath,
+  ticketScriptPath: fakeTicketSh,
+  guardExtensionPath: guardExtPath,
+  subagentExtensionPath: subagentExtPath,
+  currentDepth: 1,
+});
+await assert.rejects(
+  () =>
+    dispatchTicket(
+      { issue: 110, slug: 'nested', tier: 'Small', ownedFiles: ['a.ts'], repoPath: repoDir },
+      depth1Runtime,
+    ),
+  /RECURSION_BLOCKED|driver/i,
+);
+const depth2Runtime = createSubagentRuntime({
+  piBin: fakePiPath,
+  ticketScriptPath: fakeTicketSh,
+  guardExtensionPath: guardExtPath,
+  subagentExtensionPath: subagentExtPath,
+  currentDepth: 2,
+});
+await assert.rejects(
+  () =>
+    runReviewFanout(
+      { issue: 110, slug: 'nested-rev', workdir: repoDir, scratchpadRoot, baseRef: 'main' },
+      depth2Runtime,
+    ),
+  /RECURSION_BLOCKED|depth/i,
+);
+
+// -------------------------------------------------------------------------
+// 6. Test graceful abort AND bounded timeout escalation (SIGTERM -> SIGKILL)
+//    with ZERO leaked child processes or orphan worktrees
+// -------------------------------------------------------------------------
+// 6a. Graceful abort via AbortSignal (triggered deterministically once prompt is acknowledged)
+const abortRecord = path.join(stateDir, 'pi-record-abort.jsonl');
+const abortPidFile = path.join(stateDir, 'abort.pid');
+const ac = new AbortController();
+
+const resAbort = await dispatchTicket(
+  {
+    issue: 103,
+    slug: 'abort-case',
+    tier: 'Small',
+    ownedFiles: ['src/abort.ts'],
+    repoPath: repoDir,
+    worktreesRoot,
+    scratchpadRoot,
+    driverActor: 'tester@host/driver1',
+    workerActor: 'tester@host/worker103',
+    branchHandle: 'tester',
+    baseRef: 'main',
+    skipFetch: true,
+    signal: ac.signal,
+    abortGraceMs: 1500,
+    termGraceMs: 500,
+    onEvent: (ev) => {
+      if (ev.type === 'response' && ev.command === 'prompt') {
+        ac.abort();
+      }
+    },
+    extraEnv: {
+      FAKE_PI_MODE: 'hang-graceful-abort',
+      FAKE_PI_RECORD: abortRecord,
+      FAKE_PI_PID_FILE: abortPidFile,
+    },
+  },
+  runtime1,
+);
+assert.equal(resAbort.ok, false);
+assert.equal(resAbort.code, 'WORKER_ABORTED');
+assert.equal(resAbort.rpc?.abortSent, true, 'must send RPC abort command first');
+assert.equal(resAbort.rpc?.escalatedSignal, null, 'graceful abort must exit cleanly without SIGKILL');
+assert.equal(fs.existsSync(resAbort.worktreePath), false, 'aborted worktree must be cleaned up');
+const abortRecLines = fs
+  .readFileSync(abortRecord, 'utf8')
+  .trim()
+  .split('\n')
+  .map((l) => JSON.parse(l));
+assert.ok(abortRecLines.some((r) => r.cmd?.type === 'abort'), 'child must have received {"type":"abort"}');
+const claimsAfterAbort = JSON.parse(fs.readFileSync(claimStoreFile, 'utf8'));
+assert.equal(claimsAfterAbort['103'], undefined, 'aborted dispatch must release its claim');
+
+// 6b. Bounded timeout escalation to SIGKILL on stubborn child ignoring SIGTERM
+const stubbornRecord = path.join(stateDir, 'pi-record-stubborn.jsonl');
+const stubbornPidFile = path.join(stateDir, 'stubborn.pid');
+const resTimeout = await dispatchTicket(
+  {
+    issue: 104,
+    slug: 'timeout-case',
+    tier: 'Standard',
+    ownedFiles: ['src/timeout.ts'],
+    repoPath: repoDir,
+    worktreesRoot,
+    scratchpadRoot,
+    driverActor: 'tester@host/driver1',
+    workerActor: 'tester@host/worker104',
+    branchHandle: 'tester',
+    baseRef: 'main',
+    skipFetch: true,
+    timeoutMs: 150,
+    abortGraceMs: 120,
+    termGraceMs: 120,
+    extraEnv: {
+      FAKE_PI_MODE: 'stubborn-timeout',
+      FAKE_PI_RECORD: stubbornRecord,
+      FAKE_PI_PID_FILE: stubbornPidFile,
+    },
+  },
+  runtime1,
+);
+assert.equal(resTimeout.ok, false);
+assert.equal(resTimeout.code, 'WORKER_TIMED_OUT');
+assert.equal(resTimeout.rpc?.abortSent, true);
+assert.equal(resTimeout.rpc?.escalatedSignal, 'SIGKILL', 'must escalate abort -> SIGTERM -> SIGKILL');
+assert.equal(fs.existsSync(resTimeout.worktreePath), false, 'timed-out worktree must be removed');
+const wtListAfterTimeout = execFileSync('git', ['-C', repoDir, 'worktree', 'list', '--porcelain'], {
+  encoding: 'utf8',
+});
+assert.ok(!wtListAfterTimeout.includes('104-timeout-case'), 'zero orphan git worktree registrations');
+const stubbornPid = Number(fs.readFileSync(stubbornPidFile, 'utf8').trim());
+assert.throws(() => process.kill(stubbornPid, 0), /ESRCH/, 'stubborn child PID must be dead (zero leaked process)');
+const stubbornEvents = fs
+  .readFileSync(stubbornRecord, 'utf8')
+  .trim()
+  .split('\n')
+  .map((l) => JSON.parse(l));
+assert.ok(
+  stubbornEvents.some((ev) => ev.event === 'sigterm_ignored'),
+  'must prove SIGTERM was delivered before escalating to SIGKILL',
+);
+
+// -------------------------------------------------------------------------
+// 7. Test continuous DAG slot refill (NO wave barrier), runtime.activeSlots
+//    merging, onHandoff error isolation, and surveyGitHubTickets real schema
+// -------------------------------------------------------------------------
+const timeline = [];
+let surveyCalls = 0;
+const fakeTickets = [
+  { issue: 201, slug: 'slow', tier: 'Standard', ownedFiles: ['src/slow.ts'], delayMs: 450 },
+  { issue: 202, slug: 'fast', tier: 'Small', ownedFiles: ['src/shared.ts'], delayMs: 60 },
+  // 203 collides with 202 on src/shared.ts -> MUST wait for 202, then start BEFORE 201 finishes!
+  { issue: 203, slug: 'collides-fast', tier: 'Small', ownedFiles: ['src/shared.ts'], delayMs: 60 },
+  // 204 collides with a pre-existing runtime.activeSlots entry -> held cleanly without failing
+  { issue: 204, slug: 'ext-active', tier: 'Small', ownedFiles: ['src/ext-busy.ts'], delayMs: 30 },
+];
+const completedSet = new Set();
+const handoffOrder = [];
+runtime1.activeSlots.set(999, { issue: 999, ownedFiles: ['src/ext-busy.ts'] });
+const driveResult = await runDriveLoop(
+  {
+    // 1 slot occupied by external runtime.activeSlots #999 + 2 free slots for 201 & 202 concurrently
+    maxConcurrency: 3,
+    survey: async () => {
+      surveyCalls += 1;
+      return fakeTickets.filter((t) => !completedSet.has(t.issue));
+    },
+    dispatch: async (ticket) => {
+      const startedAt = Date.now();
+      timeline.push({ issue: ticket.issue, event: 'start', at: startedAt });
+      await new Promise((r) => setTimeout(r, ticket.delayMs));
+      const finishedAt = Date.now();
+      timeline.push({ issue: ticket.issue, event: 'end', at: finishedAt });
+      completedSet.add(ticket.issue);
+      return { ok: true, status: 'pr_ready', issue: ticket.issue };
+    },
+    onHandoff: async (ticket) => {
+      handoffOrder.push(ticket.issue);
+      if (ticket.issue === 203) {
+        throw new Error('simulated handoff failure');
+      }
+    },
+  },
+  runtime1,
+);
+runtime1.activeSlots.delete(999);
+assert.equal(driveResult.completed.length, 2, '201 and 202 should complete cleanly');
+assert.deepEqual(driveResult.failed.map((f) => f.issue), [203], 'throwing onHandoff must isolate 203 without leaking 201');
+assert.deepEqual(driveResult.held.map((h) => h.issue), [204], '204 must be held by runtime.activeSlots 999');
+assert.deepEqual(handoffOrder, [202, 203, 201]);
+const startOf = (n) => timeline.find((e) => e.issue === n && e.event === 'start').at;
+const endOf = (n) => timeline.find((e) => e.issue === n && e.event === 'end').at;
+assert.ok(startOf(203) >= endOf(202), '203 must NOT start before colliding 202 ends');
+assert.ok(
+  startOf(203) < endOf(201),
+  `continuous slot refill failed: 203 started (${startOf(203)}) after slow 201 ended (${endOf(201)})`,
+);
+assert.ok(surveyCalls >= 2, 'must re-survey on slot release');
+
+// 7b. surveyGitHubTickets against real ownership.py survey schema (blocked, ready-for-human, active vs expired claim, open blocked_by, failing gh)
+const surveyFixtureFile = path.join(stateDir, 'survey-fixture.json');
+fs.writeFileSync(
+  surveyFixtureFile,
+  JSON.stringify({
+    login: 'testuser',
+    actor: 'tester@host/driver1',
+    scope: 'authored',
+    issues: [
+      { number: 301, title: 'Human gated', labels: ['ready-for-human'], blocked: true, claim: null },
+      { number: 302, title: 'Active claim', labels: [], blocked: false, claim: { actor: 'tester@host/w', expired: false } },
+      { number: 303, title: 'Expired claim reclaimable', labels: [], blocked: false, claim: { actor: 'old@host/w', expired: true } },
+      { number: 304, title: 'Blocked by open dep', labels: [], blocked: false, claim: null },
+    ],
+    prs: [],
+  }),
+);
+const fakeGhPath = path.join(binDir, 'gh');
+fs.writeFileSync(
+  fakeGhPath,
+  `#!/bin/bash
+if [ "$1" = "issue" ] && [ "$2" = "view" ]; then
+  if [ "\${FAKE_GH_FAIL:-}" = "1" ]; then echo "gh down" >&2; exit 1; fi
+  node -e 'console.log(JSON.stringify({body: "Tier: Small\\n## Owned Files\\n- \`src/f" + process.argv[1] + ".ts\`\\n", title: "T" + process.argv[1]}))' "$3"
+  exit 0
+fi
+if [ "$1" = "api" ]; then
+  if [[ "$2" == *"/issues/304/dependencies/blocked_by" ]]; then
+    printf '[{"number":303,"state":"open"}]\\n'
+  else
+    printf '[]\\n'
+  fi
+  exit 0
+fi
+exit 0
+`,
+  { mode: 0o755 },
+);
+const surveyRuntime = createSubagentRuntime({
+  piBin: fakePiPath,
+  ticketScriptPath: fakeTicketSh,
+  guardExtensionPath: guardExtPath,
+  subagentExtensionPath: subagentExtPath,
+  env: {
+    ...process.env,
+    PATH: `${binDir}:${process.env.PATH || ''}`,
+    FAKE_TICKET_SURVEY_FILE: surveyFixtureFile,
+  },
+});
+const surveyed = await surveyGitHubTickets(surveyRuntime, repoDir, { repo: 'o/r', includeOthers: false });
+assert.deepEqual(
+  surveyed.map((c) => c.issue),
+  [303, 304],
+  'must skip blocked/ready-for-human (301) and active claim (302), and keep expired claim (303) + dep-checked (304)',
+);
+assert.deepEqual(surveyed[0].ownedFiles, ['src/f303.ts']);
+assert.deepEqual(surveyed[1].blockers, [303]);
+
+const failingSurveyRuntime = createSubagentRuntime({
+  piBin: fakePiPath,
+  ticketScriptPath: fakeTicketSh,
+  guardExtensionPath: guardExtPath,
+  subagentExtensionPath: subagentExtPath,
+  env: {
+    ...process.env,
+    PATH: `${binDir}:${process.env.PATH || ''}`,
+    FAKE_TICKET_SURVEY_FILE: surveyFixtureFile,
+    FAKE_GH_FAIL: '1',
+  },
+});
+await assert.rejects(
+  () => surveyGitHubTickets(failingSurveyRuntime, repoDir, { repo: 'o/r', includeOthers: false }),
+  /RULE-018|failed/,
+  'surveyGitHubTickets must fail closed on gh read error',
+);
+
+// -------------------------------------------------------------------------
+// 8. Test Step-4 4-way parallel review fan-out writing raw reviews to
+//    <scratchpad>/<NN-slug>/reviews/ with clean headers & symlink rejection
+// -------------------------------------------------------------------------
+const reviewRecord = path.join(stateDir, 'pi-review-record.jsonl');
+
+const reviewStartTs = Date.now();
+const reviewRes = await runReviewFanout(
+  {
+    issue: 187,
+    slug: 'pi-subagent-runner',
+    tier: 'Standard',
+    workdir: repoDir,
+    scratchpadRoot,
+    baseRef: 'main',
+    planSummary: 'Add Pi RPC subagent runner',
+    extraEnv: {
+      FAKE_PI_RECORD: reviewRecord,
+      FAKE_PI_DELAY_MS: '150',
+    },
+  },
+  runtime1,
+);
+const reviewElapsed = Date.now() - reviewStartTs;
+assert.equal(reviewRes.ok, true, `review fanout failed: ${JSON.stringify(reviewRes)}`);
+assert.equal(reviewRes.lanes.length, 4, 'must run all 4 Step-4 review lanes');
+assert.ok(
+  reviewElapsed < 550,
+  `4 parallel 150ms reviews took ${reviewElapsed}ms (expected parallel < 550ms, not serial >= 600ms)`,
+);
+const expectedReviewDir = fs.realpathSync(path.join(scratchpadRoot, '187-pi-subagent-runner', 'reviews'));
+assert.equal(reviewRes.reviewsDir, expectedReviewDir);
+for (const fname of [
+  '01-correctness.md',
+  '02-spec-standards.md',
+  '03-smallest-fix.md',
+  '04-blast-radius.md',
+]) {
+  const full = path.join(expectedReviewDir, fname);
+  assert.ok(fs.existsSync(full), `missing raw review file ${fname}`);
+  const body = fs.readFileSync(full, 'utf8');
+  assert.ok(!body.includes('\n\n\n---'), `header in ${fname} must not contain tautological blank line`);
+  assert.ok(body.includes('ratchet-candidate:'), `expected ratchet-candidate in ${fname}`);
+  assert.ok(body.includes('clean'), `expected review body in ${fname}`);
+}
+assert.equal(reviewRes.ratchetLines.length, 4);
+const reviewRecs = fs
+  .readFileSync(reviewRecord, 'utf8')
+  .trim()
+  .split('\n')
+  .map((l) => JSON.parse(l));
+const reviewPrompts = reviewRecs.filter((r) => r.cmd?.type === 'prompt');
+const reviewUiCancels = reviewRecs.filter(
+  (r) => r.cmd?.type === 'extension_ui_response' && r.cmd?.cancelled === true,
+);
+assert.equal(reviewPrompts.length, 4, 'expected 4 prompt commands across review fan-out');
+assert.equal(reviewUiCancels.length, 4, 'expected headless extension_ui_response cancellation on all 4 lanes');
+for (const r of reviewPrompts) {
+  assert.equal(r.OWO_PI_SUBAGENT, '1');
+  assert.equal(r.OWO_ACTOR_TYPE, 'agent');
+  assert.equal(r.OWO_SESSION_ID, null);
+  assert.ok(r.args.includes('--no-extensions'));
+  assert.equal(r.args[r.args.indexOf('--thinking') + 1], 'medium');
+  const exts = r.args.map((a, idx) => (a === '--extension' ? r.args[idx + 1] : null)).filter(Boolean);
+  assert.deepEqual(exts, [guardExtPath], 'depth-2 review worker must load only owo-guard.ts');
+}
+
+// Symlink escape on intermediate <issue>-<slug> directory fails closed
+const outsideDir = path.join(subRoot, 'outside-escape');
+fs.mkdirSync(outsideDir, { recursive: true });
+fs.symlinkSync(outsideDir, path.join(scratchpadRoot, '199-escape'));
+await assert.rejects(
+  () =>
+    runReviewFanout(
+      { issue: 199, slug: 'escape', workdir: repoDir, scratchpadRoot, baseRef: 'main' },
+      runtime1,
+    ),
+  /symlink|outside|escapes/i,
+  'intermediate symlink escaping scratchpadRoot must fail closed',
+);
+
+// -------------------------------------------------------------------------
+// 9. Test depth-gated Pi Extension API registration, tool execute handlers,
+//    /owo-drive validation, and session_shutdown active-child reaping
+// -------------------------------------------------------------------------
+const registerWithRuntime = (rt) => {
+  const tools = Object.create(null);
+  const commands = Object.create(null);
+  const events = Object.create(null);
+  mod.default(
+    {
+      registerTool(def) {
+        tools[def.name] = def;
+      },
+      registerCommand(name, opts) {
+        commands[name] = opts;
+      },
+      on(ev, fn) {
+        events[ev] = fn;
+      },
+    },
+    rt,
+  );
+  return { tools, commands, events };
+};
+
+const d0 = registerWithRuntime(runtime1);
+assert.deepEqual(Object.keys(d0.tools).sort(), ['owo_dispatch_ticket', 'owo_review_fanout']);
+assert.deepEqual(Object.keys(d0.commands), ['owo-drive']);
+assert.equal(typeof d0.events.session_shutdown, 'function');
+
+const d1 = registerWithRuntime(depth1Runtime);
+assert.deepEqual(Object.keys(d1.tools), ['owo_review_fanout'], 'depth-1 worker exposes only owo_review_fanout');
+assert.deepEqual(Object.keys(d1.commands), [], 'depth-1 worker must not expose /owo-drive');
+
+const d2 = registerWithRuntime(depth2Runtime);
+assert.deepEqual(Object.keys(d2.tools), [], 'depth-2 review worker exposes zero subagent tools');
+assert.deepEqual(Object.keys(d2.commands), []);
+
+// Execute owo_dispatch_ticket tool wrapper and verify compact output (omits raw rpc.messages per RULE-052)
+const toolDispatchRes = await d0.tools.owo_dispatch_ticket.execute(
+  'call-1',
+  {
+    issue: 111,
+    slug: 'tool-exec',
+    tier: 'Small',
+    owned_files: ['src/tool.ts'],
+    repo_path: repoDir,
+    worktrees_root: worktreesRoot,
+    scratchpad_root: scratchpadRoot,
+    branch_handle: 'tester',
+    base_ref: 'main',
+    skip_fetch: true,
+    handoff_to_driver: true,
+  },
+  undefined,
+  undefined,
+  { cwd: repoDir },
+);
+assert.equal(toolDispatchRes.isError, false, JSON.stringify(toolDispatchRes));
+const toolDispatchBody = JSON.parse(toolDispatchRes.content[0].text);
+assert.equal(toolDispatchBody.ok, true);
+assert.equal(toolDispatchBody.rpc.messages, undefined, 'tool summary must omit raw rpc.messages (RULE-052)');
+execFileSync('git', ['-C', repoDir, 'worktree', 'remove', '--force', toolDispatchBody.worktreePath]);
+
+// Execute owo_review_fanout tool wrapper
+const toolReviewRes = await d0.tools.owo_review_fanout.execute(
+  'call-2',
+  {
+    issue: 111,
+    slug: 'tool-exec',
+    tier: 'Small',
+    workdir: repoDir,
+    scratchpad_root: scratchpadRoot,
+    base_ref: 'main',
+    lanes: ['correctness'],
+  },
+  undefined,
+  undefined,
+  { cwd: repoDir },
+);
+assert.equal(toolReviewRes.isError, false);
+assert.equal(JSON.parse(toolReviewRes.content[0].text).lanes.length, 1);
+
+// Invalid /owo-drive flag notifies warning cleanly
+const driveNotices = [];
+await d0.commands['owo-drive'].handler('--unknown-flag', {
+  cwd: repoDir,
+  ui: { notify: (msg, level) => driveNotices.push({ msg, level }) },
+});
+assert.equal(driveNotices.length, 1);
+assert.equal(driveNotices[0].level, 'warning');
+
+// session_shutdown aborts and reaps an active Pi RPC child process cleanly
+const shutdownPidFile = path.join(stateDir, 'shutdown.pid');
+let promptAckedResolve;
+const promptAcked = new Promise((res) => {
+  promptAckedResolve = res;
+});
+const hangingPromise = runPiRpcSession(
+  {
+    prompt: 'stay alive until shutdown',
+    cwd: repoDir,
+    thinking: 'low',
+    abortGraceMs: 1500,
+    termGraceMs: 500,
+    onEvent: (ev) => {
+      if (ev.type === 'response' && ev.command === 'prompt') promptAckedResolve();
+    },
+    extraEnv: {
+      FAKE_PI_MODE: 'hang-graceful-abort',
+      FAKE_PI_PID_FILE: shutdownPidFile,
+    },
+  },
+  runtime1,
+);
+await promptAcked;
+await d0.events.session_shutdown({}, { cwd: repoDir });
+const shutdownRes = await hangingPromise;
+assert.equal(shutdownRes.ok, false);
+assert.equal(shutdownRes.status, 'aborted');
+const shutdownPid = Number(fs.readFileSync(shutdownPidFile, 'utf8').trim());
+assert.throws(() => process.kill(shutdownPid, 0), /ESRCH/, 'session_shutdown must reap active child PID');
+JS
+    else
+        echo "skip  Pi subagent Node behavioral tests require Node >= 22.6 (found $(node -v))" >&2
     fi
 fi
 
