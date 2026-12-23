@@ -11,8 +11,8 @@
 
 **Recommendation:** Encapsulate `OwO-Workshop/owo-harness` as **Hardened Prototype C** paired with a **~62% always-on context diet**:
 
-1. **Dual-Native Plugin Repo + Single SHA-Pinned Manifest:**
-   - One repository (`OwO-Workshop/owo-harness`) ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex**, and **OpenCode** with zero file collisions.
+1. **Multi-Native Plugin Repo (5 Adapters) + Single SHA-Pinned Manifest:**
+   - One repository (`OwO-Workshop/owo-harness`) ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex**, **OpenCode**, and **Pi (`pi`)** with zero file collisions.
    - `.claude-plugin/marketplace.json` is the **single source of truth** pinning exact `ref` + 40-char `sha` for both required upstream packs: `mattpocock/skills` and `DietrichGebert/ponytail`.
    - Claude Code natively resolves `"dependencies": ["mattpocock-skills", "ponytail"]` from that marketplace (`1` command install, native namespaces, untouched `ponytail` JS hooks).
    - An explicit, one-shot `libexec/owo-sync` script (invoked via `owo harness sync` / `owo harness doctor`) reads the **exact same** `marketplace.json` to stage Antigravity plugins (including a `ponytail` `rules/AGENTS.md` compatibility shim), trigger Claude's update when installed, mirror personal rules cleanly without concatenation, and handle migration (`--migrate`), diagnostics (`--doctor`), audited upstream bumps (`bump`), air-gap sync (`--offline`), and clean rollback (`--uninstall`).
@@ -41,6 +41,7 @@
 ```text
 OwO-Workshop/owo-harness/
 ├── plugin.json                         # Antigravity native manifest (versioned, 0 warnings)
+├── package.json                        # Pi native package manifest ("pi": extensions + skills, zero npm deps, zero JS lockfile)
 ├── hooks.json                          # Antigravity native hooks (PreToolUse guards + local drift check + PostToolUse artifact)
 ├── .claude-plugin/
 │   ├── plugin.json                     # Claude Code manifest ("dependencies": ["mattpocock-skills", "ponytail"])
@@ -53,6 +54,10 @@ OwO-Workshop/owo-harness/
 │   └── plugins/
 │       ├── index.js                    # OpenCode entrypoint re-exporting owo-harness.mjs
 │       └── owo-harness.mjs             # OpenCode V2 + V1 ESM plugin (zero external deps; rules + skills + deterministic PreToolUse hooks)
+├── .pi/
+│   └── extensions/
+│       ├── owo-guard.ts                # Pi fail-closed YOLO guard (tool_call -> secret-guard.sh + git-guard.sh), rules injection, driver session checks
+│       └── owo-telemetry.ts            # Pi footer status badge, /owo-doctor & /owo-sync commands, async ptyd.session_telemetry bridge (zero OSC)
 ├── assets/
 │   └── logo.svg                        # Canonical Figma OwO Harness product icon referenced by plugin.json
 ├── hooks/
@@ -119,6 +124,7 @@ OwO-Workshop/owo-harness/
 - **`.claude-plugin/plugin.json`:** Declares `"dependencies": ["mattpocock-skills", "ponytail"]` (bare names resolve inside the `owo-harness` marketplace with zero `allowCrossMarketplaceDependenciesOn` friction; omit semver constraints because neither upstream uses `<plugin>--v<ver>` tag format) and `"hooks": ["./hooks/claude-codex-hooks.json"]`.
 - **Antigravity `ponytail` Compatibility Shim:** When `libexec/owo-sync` (`owo harness sync`) stages `ponytail` into `~/.gemini/config/plugins/ponytail/`, if `rules/AGENTS.md` does not yet exist upstream and root `AGENTS.md` exists, `libexec/owo-sync` copies `AGENTS.md` -> `rules/AGENTS.md` inside the staged copy (skipping automatically if upstream ever adds `rules/AGENTS.md` so rules never duplicate).
 - **OpenCode Adapter (`.opencode/plugins/`):** Loads `rules/AGENTS.md` (with `__PLUGIN_ROOT__` expanded) and `skills/` natively and provides deterministic `PreToolUse` hook parity via `ctx.tool.hook('execute.before', ...)` (V2) and `'tool.execute.before'` (V1), translating OpenCode tool calls on a shallow copy into the `claude` JSON schema and delegating fail-closed to `scripts/secret-guard.sh claude` and (for shell calls) `scripts/git-guard.sh claude` with zero prose fallback.
+- **Pi Adapter (`package.json` + `.pi/extensions/` — 5th Native Adapter):** Declares `"pi": { "extensions": ["./.pi/extensions"], "skills": ["./skills"] }` in root `package.json` with zero npm dependencies and zero JS lockfile. `libexec/owo-sync` registers `owo-harness` and pinned skill packs in `~/.pi/agent/settings.json`, mirrors personal rules to `~/.pi/agent/AGENTS.md`, and writes `~/.pi/agent/mcp.json` when `owo` is installed. `.pi/extensions/owo-guard.ts` enforces fail-closed `tool_call` guards (`secret-guard.sh claude` + `git-guard.sh claude`), injects expanded `rules/AGENTS.md` + `$OWO_HOME/packs/ponytail/AGENTS.md` on `before_agent_start` (stripping `## Workflow` when `OWO_PI_SUBAGENT=1`), and runs driver-only `scripts/session-checks.sh pi` on `session_start`. `.pi/extensions/owo-telemetry.ts` sets the `owo-guard` footer badge, registers `/owo-doctor` and `/owo-sync`, and bridges Pi session telemetry into `owo ptyd session_telemetry` when `OWO_SESSION_ID` is set (sending `clear: true` on `session_shutdown`, emitting zero duplicate OSC since Pi emits OSC 7501 & 7577 natively, and never touching `$OWO_HOME/cache/usage.txt`).
 
 ---
 
@@ -155,6 +161,10 @@ OwO-Workshop/owo-harness/
    - **Driver-only daily audit nudge (`RULE-021`):** checks `$OWO_HOME/audits/<project>.md` for today's date (never fires on `SubagentStart`); emits 0 tokens when already done today, or 1-line nudge naming the oldest audit if due.
 3. **`tools/artifact/hook.sh` (`PostToolUse` — `RULE-047`):**
    - Auto-opens artifacts created or updated via native `Artifact` tool calls and returns the `📄 Artifact - <title>` link block. Standalone HTML artifacts use the `artifact` skill (`skills/artifact/SKILL.md` / `artifact open "<title>" <path>`).
+4. **Pi YOLO-Guard Threat Model (`.pi/extensions/owo-guard.ts`):**
+   - **Why Pi requires a mandatory guard:** Pi operates in **YOLO mode** by default (no built-in interactive approval prompts or path deny lists). Removing or omitting `owo-harness` from `~/.pi/agent/settings.json` leaves Pi with zero secret-path or git-branch enforcement.
+   - **Fail-closed enforcement:** `.pi/extensions/owo-guard.ts` intercepts every `tool_call` before execution, normalizes Pi tool names (`read`/`write`/`edit`/`grep`/`find`/`ls`/`bash`) and `@`-prefixed path shorthands, rejects conflicting path/command/workdir aliases, and delegates to `scripts/secret-guard.sh claude` and (for shell tools) `scripts/git-guard.sh claude`. Missing scripts, non-zero exit codes, empty/malformed JSON, unexpected responses, or 5 s timeouts all return `{ block: true, reason }` fail-closed. `owo harness doctor` (`libexec/owo-sync --doctor`) treats a missing or symlink-tampered `owo-guard.ts` registration in `~/.pi/agent/settings.json` as an error.
+   - **Honest trust boundary:** Like `PreToolUse` shell hooks in Claude Code, Antigravity, and OpenCode, `tool_call` runs inside the Pi Node process as a defense-in-depth guardrail, not a kernel/OS sandbox. Obfuscated shell invocations inside `bash` or a user manually editing `~/.pi/agent/settings.json` to disable extensions bypass `owo-guard.ts`; strong isolation requires OS/container sandboxing in addition to the harness guard.
 
 ---
 

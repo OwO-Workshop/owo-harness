@@ -7,7 +7,7 @@
 
 Agent-agnostic native plugin harness (~4.6 KB always-on core rules, zero-token guard hooks, on-demand programming/voice/workflow/audit guides, skills, SHA-pinned upstream packs), status line, and the native Apple Silicon Rust TUI dashboard (**OwO Monitor**) - Layer 0 of **[The OwO Line](https://owoworkshop.dev)**.
 
-> Works with any CLI or MCP coding agent - Claude Code, Codex, Antigravity, OpenCode, Goose, Cursor, Aider, or your own shell scripts. Free and open source forever, zero telemetry, zero vendor lock-in.
+> Works with any CLI or MCP coding agent - Claude Code, Codex, Antigravity, OpenCode, Pi, Goose, Cursor, Aider, or your own shell scripts. Free and open source forever, zero telemetry, zero vendor lock-in.
 
 We dogfood **OwO Harness** to build every repository in `OwO-Workshop`. Host binaries (`libexec/owo-monitor`, `libexec/owo-harness-mcp`, invoked via `owo monitor` and `owo harness`) target **Apple Silicon M-series Macs (`aarch64-apple-darwin`)** with zero network calls and fail-closed defaults, while the rules, guides, skills, and shell tools stay portable and pull-only.
 
@@ -31,14 +31,15 @@ Every tool in **[The OwO Line](https://owoworkshop.dev)** works standalone with 
 
 ## Works with Any Agent
 
-One repository installs natively as a plugin across **Claude Code**, **Antigravity (`agy`)**, **Codex**, and **OpenCode** — and falls back cleanly via `INSTALL.md` for **Goose**, **Cursor**, **Aider**, or plain shell workflows.
+One repository installs natively as a plugin across **Claude Code**, **Antigravity (`agy`)**, **Codex**, **OpenCode**, and **Pi (`pi`)** — and falls back cleanly via `INSTALL.md` for **Goose**, **Cursor**, **Aider**, or plain shell workflows.
 
 | Agent | Rules & Skills Integration | Adapters & Telemetry |
 |---|---|---|
 | **Claude Code** | Native `.claude-plugin/{plugin,marketplace}.json` + `"dependencies"` (`mattpocock-skills`, `ponytail`) + `SessionStart`/`SubagentStart` hooks | `PreToolUse` secret/repo guard, optional `tools/statusline/statusline.py`, native artifact hook |
 | **Antigravity (`agy`)** | Native `plugin.json` + always-on `rules/AGENTS.md` + `hooks.json` staged via `owo harness sync` (`libexec/owo-sync`) | `PreToolUse` secret/repo guard, local-only `SessionStart` drift/audit check, `ponytail` `rules/AGENTS.md` shim, **OwO Monitor** |
 | **Codex** | Native `.codex-plugin/plugin.json` + `.agents/plugins/marketplace.json` sharing `hooks/claude-codex-hooks.json` | `tools/macros/`, `tools/artifact/`, `tools/ticket-close/`, and **OwO Monitor** session tracking |
-| **OpenCode** | Native `.opencode/plugins/index.js` + `owo-harness.mjs` (V2 + V1, zero external deps) | Full CLI tools (`artifact`, `ticket-close`, `macros`) and **OwO Monitor** |
+| **OpenCode** | Native `.opencode/plugins/index.js` + `owo-harness.mjs` (V2 + V1, zero external deps) | Deterministic `PreToolUse` guard hooks, full CLI tools (`artifact`, `ticket-close`, `macros`), and **OwO Monitor** |
+| **Pi (`pi`)** | Native `package.json` (`"pi"` package, zero npm deps) + `.pi/extensions/owo-guard.ts` (`before_agent_start`, `session_start`, `OWO_PI_SUBAGENT=1` workflow strip) registered via `owo harness sync` | Fail-closed `tool_call` YOLO guard (`RULE-036`/`039`/`033`/`035`), `.pi/extensions/owo-telemetry.ts` (`owo-guard` badge, `/owo-doctor`, `/owo-sync`, `ptyd.session_telemetry` bridge, zero duplicate OSC), and **OwO Monitor** Pi v3 JSONL scanning |
 | **Goose / Cursor / Aider** | Manual `INSTALL.md` wiring (`rules/AGENTS.md` + `skills/`) | Full CLI tools (`ticket-close`, `artifact`, `owo monitor`) |
 | **Any CLI / MCP / Shell** | Load `rules/AGENTS.md` directly; run `owo harness` / `owo mcp --service harness` | Zero-dependency shell & Rust CLIs (`owo monitor`, `owo harness info`, `artifact`, `new-ticket`, `new-chat`, `ticket-close`) |
 
@@ -64,7 +65,7 @@ Each layer sits on the one below it: this harness is a native plugin layer over 
 
 ## Quick Install: Native Plugin + `owo harness sync`
 
-One repo ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex (`codex`)**, and **OpenCode (`opencode`)** with zero file collisions, backed by a single SHA-pinned `.claude-plugin/marketplace.json`:
+One repo ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex (`codex`)**, **OpenCode (`opencode`)**, and **Pi (`pi`)** with zero file collisions, backed by a single SHA-pinned `.claude-plugin/marketplace.json`:
 
 - **Antigravity (`agy`) + cross-harness sync:**
   ```bash
@@ -79,7 +80,8 @@ One repo ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code
   ```
   Claude Code resolves `"dependencies": ["mattpocock-skills", "ponytail"]` natively from the same SHA-pinned marketplace.
 - **Codex (`codex`):** install from `.agents/plugins/marketplace.json` (`.codex-plugin/plugin.json` shares `hooks/claude-codex-hooks.json`).
-- **OpenCode (`opencode`):** load `.opencode/plugins/owo-harness.mjs` (or `.opencode/plugins/index.js`; zero external dependencies — loads rules + skills without shell hooks).
+- **OpenCode (`opencode`):** load `.opencode/plugins/owo-harness.mjs` (or `.opencode/plugins/index.js`; zero external dependencies — loads rules + skills + deterministic `PreToolUse` guard hooks).
+- **Pi (`pi`):** `owo harness sync` registers `~/.owo/harness` and the SHA-pinned skill packs in `~/.pi/agent/settings.json` (and writes `~/.pi/agent/mcp.json` for `owo mcp`), loading `.pi/extensions/owo-guard.ts` and `.pi/extensions/owo-telemetry.ts` with zero npm dependencies.
 
 ### Why This Architecture
 
@@ -105,7 +107,7 @@ For architectural rationale and contracts, see [`docs/DESIGN-PLUGIN.md`](docs/DE
 ## What's Here
 
 - `libexec/owo-sync` — explicit one-shot sync, migration, audited bump, doctor, and uninstall engine (invoked via `owo harness sync` / `owo harness doctor`).
-- `plugin.json`, `hooks.json`, `.claude-plugin/`, `.codex-plugin/`, `.agents/`, `.opencode/`, `hooks/` — native plugin manifests and hook wiring.
+- `plugin.json`, `package.json`, `hooks.json`, `.claude-plugin/`, `.codex-plugin/`, `.agents/`, `.opencode/`, `.pi/extensions/`, `hooks/` — native plugin manifests, Pi extensions (`owo-guard.ts`, `owo-telemetry.ts`), and hook wiring.
 - `scripts/` — zero-token hook scripts and offline CI test suites (`test-sync.sh`, `test-plugin.sh`, `test-context-diet.sh`).
 - `rules/AGENTS.md` — the core rules (under 4,200 bytes) every agent loads.
 - `guides/` — on-demand programming (4 baseline test tiers, [Tier 5 — Control Plane](guides/programming.md#test-tiers) for systems using the [control-plane pattern](https://owoworkshop.dev/control-design), and agent entry points), voice, workflow, and audits guides.

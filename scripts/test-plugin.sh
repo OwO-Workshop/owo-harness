@@ -42,6 +42,7 @@ assert_executable() {
 check "plugin.json exists" assert_file_exists "$repo_root/plugin.json"
 check "package.json exists" assert_file_exists "$repo_root/package.json"
 check ".pi/extensions/owo-guard.ts exists" assert_file_exists "$repo_root/.pi/extensions/owo-guard.ts"
+check ".pi/extensions/owo-telemetry.ts exists" assert_file_exists "$repo_root/.pi/extensions/owo-telemetry.ts"
 check "hooks.json exists" assert_file_exists "$repo_root/hooks.json"
 check "hooks/hooks.json does NOT exist" test ! -e "$repo_root/hooks/hooks.json"
 check ".claude-plugin/plugin.json exists" assert_file_exists "$repo_root/.claude-plugin/plugin.json"
@@ -1004,6 +1005,296 @@ printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext
 JS
     else
         echo "skip  Pi Node behavioral tests require Node >= 22.6 (found $(node -v))" >&2
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# 4c. Pi telemetry extension checks (static + live Node behavioral tests)
+# ---------------------------------------------------------------------------
+
+check "Pi telemetry extension uses zero npm deps, zero OSC, never touches usage.txt, and no empty catch" python3 - "$repo_root/.pi/extensions/owo-telemetry.ts" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    src = fh.read()
+
+imports = re.findall(r"""(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]""", src)
+assert imports, "expected node:* imports in owo-telemetry.ts"
+for spec in imports:
+    assert spec.startswith("node:"), f"forbidden non-builtin import in owo-telemetry.ts: {spec}"
+
+for token in (
+    "export default function",
+    "setStatus",
+    "owo-guard",
+    "registerCommand",
+    "owo-doctor",
+    "owo-sync",
+    "OWO_SESSION_ID",
+    "session_telemetry",
+    "session_start",
+    "turn_start",
+    "turn_end",
+    "session_shutdown",
+):
+    assert token in src, f"missing expected token in owo-telemetry.ts: {token}"
+
+for forbidden in ("\\x1b]", "\\u001b]", "7501", "7577", "21337", "usage.txt", "process.stdout.write"):
+    assert forbidden not in src, f"forbidden token {forbidden!r} found in owo-telemetry.ts"
+
+assert not re.search(r"catch\s*(?:\([^)]*\))?\s*\{\s*\}", src), "empty catch block violates RULE-025"
+PY
+
+if command -v node >/dev/null 2>&1; then
+    if node --experimental-strip-types -e '' >/dev/null 2>&1; then
+    check "Pi extension owo-telemetry.ts sets badge, registers commands, bridges telemetry without OSC or usage.txt clobber" node --experimental-strip-types --input-type=module - "$repo_root/.pi/extensions/owo-telemetry.ts" "$repo_root" "$scratch_dir" <<'JS'
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const [extPath, expectedRoot, scratchRoot] = process.argv.slice(2);
+const mod = await import(pathToFileURL(extPath).href);
+assert.equal(typeof mod.default, 'function', 'owo-telemetry.ts must export a default extension function');
+
+const telHome = path.join(scratchRoot, 'pi-tel-home');
+const telOwo = path.join(telHome, '.owo');
+const telBin = path.join(scratchRoot, 'pi-tel-bin');
+const telLog = path.join(scratchRoot, 'pi-tel-owo.jsonl');
+const usageFile = path.join(telOwo, 'cache', 'usage.txt');
+const usageSentinel = '1700000000\t12.0\t2h\t25.0\t3d\t4\n';
+
+fs.mkdirSync(path.join(telOwo, 'cache'), { recursive: true });
+fs.mkdirSync(telBin, { recursive: true });
+fs.writeFileSync(usageFile, usageSentinel);
+
+const sq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+fs.writeFileSync(
+  path.join(telBin, 'owo'),
+  `#!/bin/bash
+python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@" >> ${sq(telLog)}
+`,
+  { mode: 0o755 },
+);
+
+const waitForLines = async (filePath, expectedCount, timeoutMs = 4000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(filePath)) {
+      const lines = fs
+        .readFileSync(filePath, 'utf8')
+        .split('\n')
+        .filter((line) => line.trim().length > 0);
+      if (lines.length >= expectedCount) {
+        return lines.map((line) => JSON.parse(line));
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const actual = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '<missing>';
+  throw new Error(`timed out waiting for ${expectedCount} log lines in ${filePath}; got:\n${actual}`);
+};
+
+const prevEnv = {
+  HOME: process.env.HOME,
+  OWO_HOME: process.env.OWO_HOME,
+  OWO_BIN: process.env.OWO_BIN,
+  OWO_SESSION_ID: process.env.OWO_SESSION_ID,
+  PATH: process.env.PATH,
+};
+process.env.HOME = telHome;
+process.env.OWO_HOME = telOwo;
+delete process.env.OWO_BIN;
+delete process.env.OWO_SESSION_ID;
+process.env.PATH = `${telBin}:${prevEnv.PATH || ''}`;
+
+let stdoutCaptured = '';
+const origStdoutWrite = process.stdout.write.bind(process.stdout);
+process.stdout.write = ((chunk, ...rest) => {
+  stdoutCaptured += String(chunk);
+  return origStdoutWrite(chunk, ...rest);
+});
+
+try {
+  const handlers = Object.create(null);
+  const commands = Object.create(null);
+  const mockPi = {
+    on(eventName, fn) {
+      handlers[eventName] = fn;
+    },
+    registerCommand(name, opts) {
+      commands[name] = opts;
+    },
+  };
+  mod.default(mockPi);
+
+  assert.equal(typeof handlers.session_start, 'function');
+  assert.equal(typeof handlers.turn_start, 'function');
+  assert.equal(typeof handlers.turn_end, 'function');
+  assert.equal(typeof handlers.session_shutdown, 'function');
+  assert.equal(typeof commands['owo-doctor']?.handler, 'function');
+  assert.equal(typeof commands['owo-sync']?.handler, 'function');
+
+  // 1. Outside OwO (OWO_SESSION_ID unset): sets badge, zero owo invocations, zero OSC
+  const statuses = [];
+  const ctxOutside = {
+    model: { provider: 'anthropic', id: 'claude-sonnet-4-5', contextWindow: 200000 },
+    sessionManager: { getSessionId: () => 'pi-sess-outside' },
+    getContextUsage: () => ({ tokens: 20000, contextWindow: 200000, percent: 10 }),
+    ui: {
+      setStatus: (key, text) => statuses.push([key, text]),
+      notify: () => {},
+    },
+  };
+  await handlers.session_start({}, ctxOutside);
+  await handlers.turn_start({}, ctxOutside);
+  await handlers.turn_end(
+    {
+      message: {
+        role: 'assistant',
+        usage: { input: 1000, output: 200, cacheRead: 300, cacheWrite: 50, cost: { total: 0.01 } },
+      },
+    },
+    ctxOutside,
+  );
+  await handlers.session_shutdown({}, ctxOutside);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  assert.deepEqual(statuses, [['owo', 'owo-guard']], 'session_start must set owo/owo-guard badge');
+  assert.equal(fs.existsSync(telLog), false, 'must not call owo when OWO_SESSION_ID is unset');
+
+  // 2. Inside OwO (OWO_SESSION_ID set): sends telemetry, deduplicates message_end + turn_end, sends clear:true
+  process.env.OWO_SESSION_ID = 'sess-pi-186';
+  const statusesIn = [];
+  let ctxUsage = { tokens: 40000, contextWindow: 200000, percent: 20 };
+  const ctxInside = {
+    model: { provider: 'anthropic', id: 'claude-opus-4-6', contextWindow: 200000 },
+    sessionManager: { getSessionId: () => 'pi-resume-186' },
+    getContextUsage: () => ctxUsage,
+    ui: {
+      setStatus: (key, text) => statusesIn.push([key, text]),
+      notify: () => {},
+    },
+  };
+
+  await handlers.session_start({}, ctxInside);
+  const afterStart = await waitForLines(telLog, 1);
+  assert.equal(afterStart[0][0], 'ptyd');
+  assert.equal(afterStart[0][1], 'session_telemetry');
+  assert.equal(afterStart[0][2], '--json');
+  const startPayload = JSON.parse(afterStart[0][3]);
+  assert.equal(startPayload.session_id, 'sess-pi-186');
+  assert.equal(startPayload.agent, 'pi');
+  assert.equal(startPayload.provider, 'anthropic');
+  assert.equal(startPayload.model, 'claude-opus-4-6');
+  assert.equal(startPayload.ctx_pct, 20);
+  assert.equal(startPayload.resume_id, 'pi-resume-186');
+  assert.deepEqual(statusesIn, [['owo', 'owo-guard']]);
+
+  // Same assistant message delivered to both message_end and turn_end must NOT double-count
+  const turn1Msg = {
+    role: 'assistant',
+    timestamp: 1700000100000,
+    usage: {
+      input: 1200,
+      output: 300,
+      cacheRead: 800,
+      cacheWrite: 200,
+      cost: { total: 0.0042 },
+    },
+  };
+  ctxUsage = { tokens: 50000, contextWindow: 200000, percent: 25 };
+  if (typeof handlers.message_end === 'function') {
+    await handlers.message_end({ message: turn1Msg }, ctxInside);
+  }
+  await handlers.turn_end({ message: turn1Msg }, ctxInside);
+
+  const afterTurn1 = await waitForLines(telLog, 2);
+  const turn1Payload = JSON.parse(afterTurn1[afterTurn1.length - 1][3]);
+  assert.equal(turn1Payload.agent, 'pi');
+  assert.equal(turn1Payload.ctx_pct, 25);
+  assert.equal(turn1Payload.tokens.input, 1200);
+  assert.equal(turn1Payload.tokens.output, 300);
+  assert.equal(turn1Payload.tokens.cache_read, 800);
+  assert.equal(turn1Payload.tokens.cache_write, 200);
+  assert.equal(turn1Payload.tokens.context_used, 50000);
+  assert.equal(turn1Payload.tokens.context_window, 200000);
+  assert.equal(turn1Payload.cost_usd, 0.0042);
+
+  // Clean shutdown sends clear: true
+  const countBeforeShutdown = fs
+    .readFileSync(telLog, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim().length > 0).length;
+  await handlers.session_shutdown({}, ctxInside);
+  const afterShutdown = await waitForLines(telLog, countBeforeShutdown + 1);
+  const shutdownPayload = JSON.parse(afterShutdown[afterShutdown.length - 1][3]);
+  assert.deepEqual(shutdownPayload, { session_id: 'sess-pi-186', clear: true });
+
+  // 3. Missing owo binary degrades cleanly with zero crash
+  process.env.OWO_BIN = '';
+  await handlers.session_start({}, ctxInside);
+  await handlers.turn_start({}, ctxInside);
+  await handlers.session_shutdown({}, ctxInside);
+  process.env.PATH = '/nonexistent';
+  delete process.env.OWO_BIN;
+  await handlers.session_start({}, ctxInside);
+  await handlers.turn_end({ message: { role: 'assistant', usage: { input: 10, output: 5 } } }, ctxInside);
+  await handlers.session_shutdown({}, ctxInside);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  // 4. /owo-doctor and /owo-sync commands invoke libexec/owo-sync safely and notify
+  process.env.PATH = `${telBin}:${prevEnv.PATH || ''}`;
+  const cmdFixtureDir = path.join(scratchRoot, 'pi-tel-cmd-fixture');
+  const cmdLog = path.join(scratchRoot, 'pi-tel-sync-cmd.log');
+  fs.mkdirSync(path.join(cmdFixtureDir, '.pi', 'extensions'), { recursive: true });
+  fs.mkdirSync(path.join(cmdFixtureDir, 'libexec'), { recursive: true });
+  fs.writeFileSync(path.join(cmdFixtureDir, 'package.json'), '{"type":"module"}\n');
+  fs.copyFileSync(extPath, path.join(cmdFixtureDir, '.pi', 'extensions', 'owo-telemetry.ts'));
+  fs.writeFileSync(
+    path.join(cmdFixtureDir, 'libexec', 'owo-sync'),
+    `#!/bin/bash
+printf '%s\\n' "$*" >> ${sq(cmdLog)}
+echo "owo-sync ok: $*"
+`,
+    { mode: 0o755 },
+  );
+  const cmdMod = await import(
+    pathToFileURL(path.join(cmdFixtureDir, '.pi', 'extensions', 'owo-telemetry.ts')).href
+  );
+  const cmdHandlers = Object.create(null);
+  const regCmds = Object.create(null);
+  cmdMod.default({
+    on: (ev, fn) => { cmdHandlers[ev] = fn; },
+    registerCommand: (name, opts) => { regCmds[name] = opts; },
+  });
+  const notices = [];
+  const cmdCtx = { ui: { notify: (msg, level) => notices.push({ msg, level }) } };
+  await regCmds['owo-doctor'].handler('', cmdCtx);
+  await regCmds['owo-sync'].handler('--dry-run --offline', cmdCtx);
+  await regCmds['owo-sync'].handler('--bad-flag', cmdCtx);
+
+  const syncCalls = fs.readFileSync(cmdLog, 'utf8').trim().split('\n');
+  assert.deepEqual(syncCalls, ['--doctor', '--dry-run --offline']);
+  assert.equal(notices[0].level, 'info');
+  assert.equal(notices[1].level, 'info');
+  assert.equal(notices[2].level, 'warning');
+
+  // 5. Never clobbers $OWO_HOME/cache/usage.txt and never emits OSC sequences
+  assert.equal(fs.readFileSync(usageFile, 'utf8'), usageSentinel, 'must never modify usage.txt');
+  assert.ok(!stdoutCaptured.includes('\x1b]'), 'must emit zero OSC escape sequences');
+  assert.ok(expectedRoot.length > 0);
+} finally {
+  process.stdout.write = origStdoutWrite;
+  for (const [key, val] of Object.entries(prevEnv)) {
+    if (val === undefined) delete process.env[key];
+    else process.env[key] = val;
+  }
+}
+JS
+    else
+        echo "skip  Pi telemetry Node behavioral tests require Node >= 22.6 (found $(node -v))" >&2
     fi
 fi
 

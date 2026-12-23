@@ -2,7 +2,7 @@
 
 ## Quick Install: Native Plugin (`owo harness sync`)
 
-For **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex (`codex`)**, and **OpenCode (`opencode`)**, install the native plugin instead of concatenating `rules/AGENTS.md` manually. `.claude-plugin/marketplace.json` pins exact 40-char commit SHAs for both required packs (`mattpocock/skills` and `DietrichGebert/ponytail`), and `owo harness sync` (`libexec/owo-sync`) keeps every installed harness in lockstep without duplicating harness prose in your global rules files.
+For **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex (`codex`)**, **OpenCode (`opencode`)**, and **Pi (`pi`)**, install the native plugin instead of concatenating `rules/AGENTS.md` manually. `.claude-plugin/marketplace.json` pins exact 40-char commit SHAs for both required packs (`mattpocock/skills` and `DietrichGebert/ponytail`), and `owo harness sync` (`libexec/owo-sync`) keeps every installed harness in lockstep without duplicating harness prose in your global rules files.
 
 ### Fresh Machine
 
@@ -21,6 +21,7 @@ For **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex (`codex`)**, an
   Run `owo harness sync` alongside Claude Code to keep Antigravity, personal `$OWO_HOME/extensions/rules.md`, and pinned pack checks in lockstep.
 - **Codex (`codex`):** register `.agents/plugins/marketplace.json` (`.codex-plugin/plugin.json` shares `hooks/claude-codex-hooks.json`).
 - **OpenCode (`opencode`):** add `.opencode/plugins/owo-harness.mjs` (or `.opencode/plugins/index.js`) to `opencode.json`.
+- **Pi (`pi`):** run `owo harness sync` (or `~/.owo/harness/libexec/owo-sync`) — it registers `~/.owo/harness` (with `.pi/extensions/owo-guard.ts` and `.pi/extensions/owo-telemetry.ts`) plus pinned skill packs in `~/.pi/agent/settings.json`, mirrors personal rules to `~/.pi/agent/AGENTS.md`, and writes `~/.pi/agent/mcp.json` when `owo` is installed. Run `owo harness doctor` to confirm the mandatory YOLO guard is active.
 
 ### Existing Machine Migration (`~/context` or `~/.owo`)
 
@@ -142,7 +143,7 @@ More than one harness? `HARNESSES` in `$OWO_HOME/machine.env` lists them. List u
 
 ## 3. Harness wiring
 
-- **Plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`):** run `owo harness sync` (or `"$OWO_HOME/harness/libexec/owo-sync"` before `owo` is installed, plus `claude plugin install owo-harness@owo-harness` for Claude Code). It stages the native plugin and mirrors **only** your personal `$OWO_HOME/extensions/rules.md` into the global rules file — never concatenate `rules/AGENTS.md` or symlink `skills/` manually.
+- **Plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`, `pi`):** run `owo harness sync` (or `"$OWO_HOME/harness/libexec/owo-sync"` before `owo` is installed, plus `claude plugin install owo-harness@owo-harness` for Claude Code). It stages the native plugin and mirrors **only** your personal `$OWO_HOME/extensions/rules.md` into the global rules file — never concatenate `rules/AGENTS.md` or symlink `skills/` manually.
 - **Non-plugin manual harnesses (Goose, Cursor, Aider):** expand `__PLUGIN_ROOT__` to `$OWO_HOME/harness` when copying `rules/AGENTS.md` into your harness's global rules file with `$OWO_HOME/extensions/rules.md` appended, and link each folder in `skills/` then `$OWO_HOME/extensions/skills/` into the user skills folder (a personal skill with a shipped skill's name wins, since it's linked last; if the harness doesn't follow links, copy the folders and re-copy after each pull). It's a plain copy, never a link or an import, so every harness loads it the same way. Re-copy it after every pull (see Updating).
 
 A rules file already there that isn't an earlier copy: first move its machine-specific rules - which repos an agent may write to, branch naming, how to reach boxes - into `$OWO_HOME/extensions/rules.md`. Then move the file to `$OWO_HOME/backups/`. Tell the human what moved.
@@ -255,7 +256,7 @@ Check: the repo has `docs/agents/`.
 
 ## Updating
 
-For plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`), run `owo harness sync` (pulls `$OWO_HOME/harness`, verifies pinned pack SHAs, stages plugins, updates Claude Code if installed, and mirrors `$OWO_HOME/extensions/rules.md`), then `owo harness doctor`.
+For plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`, `pi`), run `owo harness sync` (pulls `$OWO_HOME/harness`, verifies pinned pack SHAs, stages plugins, updates Claude Code if installed, registers Pi packages/MCP if Pi is present, and mirrors `$OWO_HOME/extensions/rules.md`), then `owo harness doctor`.
 
 For non-plugin manual harnesses (Goose, Cursor, Aider), pull first:
 
@@ -305,24 +306,24 @@ Check: the global rules file is gone, the user skills folder holds no link into 
 
 These are what earlier installs found. Harnesses change, so every cell is a lead for step 2, not the answer.
 
-| | Claude Code | Codex | Antigravity | OpenCode | Goose | Cursor | Aider |
-|---|---|---|---|---|---|---|---|
-| Global home | `~/.claude/` | `~/.codex/` (`$CODEX_HOME` when set) | `~/.gemini/` - the CLI (`agy`) uses `~/.gemini/antigravity-cli/` | `~/.config/opencode/` (data in `~/.local/share/opencode/`) | `~/.config/goose/` | `~/.cursor/` | `~/.aider.conf.yml` (and `~/.aider/`) |
-| Global rules file | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` | `~/.gemini/AGENTS.md` | `~/.config/opencode/AGENTS.md` | `~/.config/goose/.goosehints` | `~/.cursor/rules/` (or User Rules in settings) | `read:` in `~/.aider.conf.yml` |
-| A repo's rules file | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `.goosehints` (or `AGENTS.md`) | `.cursor/rules/*.mdc` (and `AGENTS.md`) | `CONVENTIONS.md` (via `read:` in `.aider.conf.yml`) |
-| Second rules files | - | an `AGENTS.override.md` beside it wins over the copy | a leftover `~/.gemini/GEMINI.md` from Gemini CLI | `CLAUDE.md` (fallback when `AGENTS.md` is absent) | `AGENTS.md` when both exist | `.cursorrules` (legacy) | - |
-| User skills folder | `~/.claude/skills/` | `~/.agents/skills/` | `~/.gemini/config/skills/` | `~/.config/opencode/skills/` (also reads `~/.agents/skills/`) | `~/.config/goose/skills/` (also reads `~/.agents/skills/`) | `~/.cursor/skills/` (also reads `~/.agents/skills/`) | - (load `SKILL.md` via `/read`) |
-| Skill call | `/tdd` (`/<pack>:<skill>` for plugin packs) | `$tdd` | `/tdd` | `/tdd` | `tdd` | `/tdd` | `/read <path>/SKILL.md` |
-| Plugins | `/plugin` in a session | `codex plugin` | none found - clone and link | `plugin` in `opencode.json` (or clone and link) | `goose configure` extensions (or clone and link) | Cursor Marketplace / MCP (or clone and link) | - |
-| Auto-update off | `DISABLE_AUTOUPDATER=1` under `env` in `settings.json` | `check_for_update_on_startup = false` in `config.toml` | - | `"autoupdate": false` in `opencode.json` | - | `"update.mode": "none"` in settings | `check-update: false` in `~/.aider.conf.yml` |
-| Permissions | `permissions.deny` in `settings.json`, like `Read(~/.ssh/**)` | - | - | `permission` rules in `opencode.json` | `GOOSE_MODE` / permission rules in `config.yaml` | `.cursorignore` | `.aiderignore` |
-| Hooks | `hooks` in `settings.json` | - | - | plugin event hooks in `opencode.json` | - | `~/.cursor/hooks.json` | - |
-| Artifacts | native artifact | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file |
-| Artifact hook | `PostToolUse` on matcher `Artifact` in `settings.json` | - | - | - | - | - | - |
-| Status line | runs a command - `statusLine` in `settings.json` | built-in items only | runs a command - `statusLine` in the CLI's `settings.json` | - | - | - | - |
-| Session logs | `.claude/projects/*/*.jsonl` | under `~/.codex/sessions/` | - | `~/.local/share/opencode/storage/` | `~/.local/share/goose/sessions/` | - | `.aider.chat.history.md` in each repo |
-| Agent command | `claude --model opus --effort medium` | `codex` | `agy` | `opencode` | `goose session` | `cursor` | `aider` |
-| Quick answer | `claude -p --model haiku --tools "" --no-session-persistence` | `codex exec` | - | `opencode run` | `goose run -t` | - | `aider --yes-always --no-git --message` |
-| Session name | `-n` | - | - | - | `-n` | - | - |
-| Process names | `claude anthropic` | `codex openai` | `antigravity agy gemini` | `opencode` | `goose` | `cursor` | `aider` |
-| Wipe folders | `~/.claude ~/.claude.json` | `~/.codex ~/.agents` | `~/.gemini` | `~/.config/opencode ~/.local/share/opencode` | `~/.config/goose ~/.local/share/goose` | `~/.cursor` | `~/.aider.conf.yml ~/.aider` |
+| | Claude Code | Codex | Antigravity | OpenCode | Pi | Goose | Cursor | Aider |
+|---|---|---|---|---|---|---|---|---|
+| Global home | `~/.claude/` | `~/.codex/` (`$CODEX_HOME` when set) | `~/.gemini/` - the CLI (`agy`) uses `~/.gemini/antigravity-cli/` | `~/.config/opencode/` (data in `~/.local/share/opencode/`) | `~/.pi/agent/` | `~/.config/goose/` | `~/.cursor/` | `~/.aider.conf.yml` (and `~/.aider/`) |
+| Global rules file | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` | `~/.gemini/AGENTS.md` | `~/.config/opencode/AGENTS.md` | `~/.pi/agent/AGENTS.md` (personal rules via `owo harness sync`; harness rules injected by `owo-guard.ts`) | `~/.config/goose/.goosehints` | `~/.cursor/rules/` (or User Rules in settings) | `read:` in `~/.aider.conf.yml` |
+| A repo's rules file | `CLAUDE.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` (or `CLAUDE.md`) | `.goosehints` (or `AGENTS.md`) | `.cursor/rules/*.mdc` (and `AGENTS.md`) | `CONVENTIONS.md` (via `read:` in `.aider.conf.yml`) |
+| Second rules files | - | an `AGENTS.override.md` beside it wins over the copy | a leftover `~/.gemini/GEMINI.md` from Gemini CLI | `CLAUDE.md` (fallback when `AGENTS.md` is absent) | `CLAUDE.md` (fallback when `AGENTS.md` is absent) | `AGENTS.md` when both exist | `.cursorrules` (legacy) | - |
+| User skills folder | `~/.claude/skills/` | `~/.agents/skills/` | `~/.gemini/config/skills/` | `~/.config/opencode/skills/` (also reads `~/.agents/skills/`) | `~/.pi/agent/skills/` (plus `packages` in `~/.pi/agent/settings.json` and `~/.agents/skills/`) | `~/.config/goose/skills/` (also reads `~/.agents/skills/`) | `~/.cursor/skills/` (also reads `~/.agents/skills/`) | - (load `SKILL.md` via `/read`) |
+| Skill call | `/tdd` (`/<pack>:<skill>` for plugin packs) | `$tdd` | `/tdd` | `/tdd` | `/skill:tdd` | `tdd` | `/tdd` | `/read <path>/SKILL.md` |
+| Plugins | `/plugin` in a session | `codex plugin` | none found - clone and link | `plugin` in `opencode.json` (or clone and link) | `packages` in `~/.pi/agent/settings.json` (`pi install` / `owo harness sync`) | `goose configure` extensions (or clone and link) | Cursor Marketplace / MCP (or clone and link) | - |
+| Auto-update off | `DISABLE_AUTOUPDATER=1` under `env` in `settings.json` | `check_for_update_on_startup = false` in `config.toml` | - | `"autoupdate": false` in `opencode.json` | none built-in (pin package manager version) | - | `"update.mode": "none"` in settings | `check-update: false` in `~/.aider.conf.yml` |
+| Permissions | `permissions.deny` in `settings.json`, like `Read(~/.ssh/**)` | - | - | `permission` rules in `opencode.json` | none built-in (YOLO mode by default; guarded fail-closed by `.pi/extensions/owo-guard.ts`) | `GOOSE_MODE` / permission rules in `config.yaml` | `.cursorignore` | `.aiderignore` |
+| Hooks | `hooks` in `settings.json` | - | - | plugin event hooks in `opencode.json` | TypeScript extensions in `.pi/extensions/` (`tool_call`, `before_agent_start`, `session_start`, `turn_start`, `turn_end`, `session_shutdown`) | - | `~/.cursor/hooks.json` | - |
+| Artifacts | native artifact | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file |
+| Artifact hook | `PostToolUse` on matcher `Artifact` in `settings.json` | - | - | - | - | - | - | - |
+| Status line | runs a command - `statusLine` in `settings.json` | built-in items only | runs a command - `statusLine` in the CLI's `settings.json` | - | built-in footer + `ctx.ui.setStatus()` (`owo-telemetry.ts` badge; does not write `usage.txt`) | - | - | - |
+| Session logs | `.claude/projects/*/*.jsonl` | under `~/.codex/sessions/` | - | `~/.local/share/opencode/storage/` | `.pi/agent/sessions/**/*.jsonl` (Pi v3 JSONL; scanned automatically by `owo-monitor`) | `~/.local/share/goose/sessions/` | - | `.aider.chat.history.md` in each repo |
+| Agent command | `claude --model opus --effort medium` | `codex` | `agy` | `opencode` | `pi` | `goose session` | `cursor` | `aider` |
+| Quick answer | `claude -p --model haiku --tools "" --no-session-persistence` | `codex exec` | - | `opencode run` | `pi -p --no-session` (or `pi --mode rpc --no-session`) | `goose run -t` | - | `aider --yes-always --no-git --message` |
+| Session name | `-n` | - | - | - | - | `-n` | - | - |
+| Process names | `claude anthropic` | `codex openai` | `antigravity agy gemini` | `opencode` | `pi` | `goose` | `cursor` | `aider` |
+| Wipe folders | `~/.claude ~/.claude.json` | `~/.codex ~/.agents` | `~/.gemini` | `~/.config/opencode ~/.local/share/opencode` | `~/.pi` | `~/.config/goose ~/.local/share/goose` | `~/.cursor` | `~/.aider.conf.yml ~/.aider` |
