@@ -96,7 +96,7 @@ One repo ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code
   - `owo harness sync --uninstall` — restore latest migration backup and remove staged `owo-harness` while preserving all `$OWO_HOME` personal data.
 - **One-CLI companion tools (`tools/`):** `libexec/owo-monitor` (`owo monitor`), `owo-harness-mcp` (`owo mcp --service harness`), `statusline`, `macros`, `artifact`, and `ticket-close`.
 
-For full machine setup (or agent-driven installation across all 7 harnesses), see [`INSTALL.md`](INSTALL.md) or tell your agent:
+For full machine setup (or agent-driven installation across all 8 harnesses), see [`INSTALL.md`](INSTALL.md) or tell your agent:
 
 ```text
 Install the harness from https://github.com/OwO-Workshop/owo-harness
@@ -114,7 +114,7 @@ For architectural rationale and contracts, see [`docs/DESIGN-PLUGIN.md`](docs/DE
 - `skills/` — standard `agentskills.io` skills (`artifact`, `owo`, `ticket-runbook`, `clean-slate-audit`, `cleanup-comments`, `agent-fuzzing`, [`harness-setup`](skills/harness-setup/SKILL.md), `wipe-agent-context`, `drive-to-clean-slate`, `explainer-video`).
 - `assets/logo.svg` — canonical Figma OwO Harness product icon (synced from `.owo-spec/assets/product-icons/svg/owo-harness.svg`) for the plugin manifest.
 - `docs/DESIGN-PLUGIN.md` — plugin encapsulation architecture, retired rule IDs, and security design doc.
-- `INSTALL.md` — quickstart + full machine setup guide for all 7 harnesses.
+- `INSTALL.md` — quickstart + full machine setup guide for all 8 harnesses.
 - `templates/` — minimal machine-local blanks (`credentials/`, `extensions/{rules,voice}.md`).
 - `tools/` — companion tools kept untouched in-place for now:
   - `tools/monitor/` — **OwO Monitor**, the native Apple Silicon Rust TUI dashboard.

@@ -1048,13 +1048,13 @@ PY
 
 if command -v node >/dev/null 2>&1; then
     if node --experimental-strip-types -e '' >/dev/null 2>&1; then
-    check "Pi extension owo-telemetry.ts sets badge, registers commands, bridges telemetry without OSC or usage.txt clobber" node --experimental-strip-types --input-type=module - "$repo_root/.pi/extensions/owo-telemetry.ts" "$repo_root" "$scratch_dir" <<'JS'
+    check "Pi extension owo-telemetry.ts sets badge, registers commands, bridges telemetry without OSC or usage.txt clobber" node --experimental-strip-types --input-type=module - "$repo_root/.pi/extensions/owo-telemetry.ts" "$scratch_dir" <<'JS'
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [extPath, expectedRoot, scratchRoot] = process.argv.slice(2);
+const [extPath, scratchRoot] = process.argv.slice(2);
 const mod = await import(pathToFileURL(extPath).href);
 assert.equal(typeof mod.default, 'function', 'owo-telemetry.ts must export a default extension function');
 
@@ -1101,12 +1101,14 @@ const prevEnv = {
   OWO_HOME: process.env.OWO_HOME,
   OWO_BIN: process.env.OWO_BIN,
   OWO_SESSION_ID: process.env.OWO_SESSION_ID,
+  OWO_PI_SUBAGENT: process.env.OWO_PI_SUBAGENT,
   PATH: process.env.PATH,
 };
 process.env.HOME = telHome;
 process.env.OWO_HOME = telOwo;
 delete process.env.OWO_BIN;
 delete process.env.OWO_SESSION_ID;
+delete process.env.OWO_PI_SUBAGENT;
 process.env.PATH = `${telBin}:${prevEnv.PATH || ''}`;
 
 let stdoutCaptured = '';
@@ -1222,7 +1224,7 @@ try {
   assert.equal(turn1Payload.tokens.context_window, 200000);
   assert.equal(turn1Payload.cost_usd, 0.0042);
 
-  // Clean shutdown sends clear: true
+  // Clean shutdown awaits and sends clear: true
   const countBeforeShutdown = fs
     .readFileSync(telLog, 'utf8')
     .split('\n')
@@ -1231,6 +1233,62 @@ try {
   const afterShutdown = await waitForLines(telLog, countBeforeShutdown + 1);
   const shutdownPayload = JSON.parse(afterShutdown[afterShutdown.length - 1][3]);
   assert.deepEqual(shutdownPayload, { session_id: 'sess-pi-186', clear: true });
+
+  // 2b. OWO_PI_SUBAGENT=1 must NOT emit telemetry or wipe parent session on shutdown
+  const countBeforeSub = afterShutdown.length;
+  process.env.OWO_PI_SUBAGENT = '1';
+  const subStatuses = [];
+  await handlers.session_start({}, { ...ctxInside, ui: { setStatus: (k, v) => subStatuses.push([k, v]) } });
+  await handlers.turn_start({}, ctxInside);
+  await handlers.turn_end({ message: turn1Msg }, ctxInside);
+  await handlers.session_shutdown({}, ctxInside);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const countAfterSub = fs
+    .readFileSync(telLog, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim().length > 0).length;
+  assert.equal(countAfterSub, countBeforeSub, 'OWO_PI_SUBAGENT=1 must not emit telemetry or clear parent session');
+  assert.deepEqual(subStatuses, [], 'OWO_PI_SUBAGENT=1 must not set footer status');
+  delete process.env.OWO_PI_SUBAGENT;
+
+  // 2c. Strict open_protocol wire validation + getContextUsage fallback vs post-compaction null
+  const invalidCtx = {
+    model: { provider: 'bad\u2028prov', id: 'claude-opus-4-6', contextWindow: 100000 },
+    sessionManager: { getSessionId: () => 'bad:colon/token' },
+    getContextUsage: () => undefined,
+    ui: { setStatus: () => {}, notify: () => {} },
+  };
+  await handlers.session_start({}, invalidCtx);
+  await handlers.turn_end(
+    {
+      message: {
+        role: 'assistant',
+        timestamp: 1700000200000,
+        usage: { input: 1e25, output: 10000, totalTokens: 25000 },
+      },
+    },
+    invalidCtx,
+  );
+  const afterFallback = await waitForLines(telLog, countAfterSub + 2);
+  const fallbackPayload = JSON.parse(afterFallback[afterFallback.length - 1][3]);
+  assert.equal(fallbackPayload.provider, undefined, 'U+2028 provider must be omitted');
+  assert.equal(fallbackPayload.resume_id, undefined, 'colon/slash resume_id must be omitted');
+  assert.equal(fallbackPayload.tokens.input, 0, 'unsafe integer > MAX_SAFE_INTEGER must be dropped');
+  assert.equal(fallbackPayload.tokens.context_used, 25000, 'undefined getContextUsage falls back to lastTurnContextTokens');
+  assert.equal(fallbackPayload.ctx_pct, 25);
+
+  const postCompactCtx = {
+    model: { provider: 'anthropic', id: 'claude-opus-4-6', contextWindow: 100000 },
+    sessionManager: { getSessionId: () => 'valid-resume-2' },
+    getContextUsage: () => ({ tokens: null, contextWindow: 100000, percent: null }),
+    ui: { setStatus: () => {}, notify: () => {} },
+  };
+  await handlers.turn_start({}, postCompactCtx);
+  const afterCompact = await waitForLines(telLog, afterFallback.length + 1);
+  const compactPayload = JSON.parse(afterCompact[afterCompact.length - 1][3]);
+  assert.equal(compactPayload.ctx_pct, undefined, 'post-compaction null usage must omit ctx_pct truthfully');
+  assert.equal(compactPayload.resume_id, 'valid-resume-2');
+  await handlers.session_shutdown({}, postCompactCtx);
 
   // 3. Missing owo binary degrades cleanly with zero crash
   process.env.OWO_BIN = '';
@@ -1284,7 +1342,6 @@ echo "owo-sync ok: $*"
   // 5. Never clobbers $OWO_HOME/cache/usage.txt and never emits OSC sequences
   assert.equal(fs.readFileSync(usageFile, 'utf8'), usageSentinel, 'must never modify usage.txt');
   assert.ok(!stdoutCaptured.includes('\x1b]'), 'must emit zero OSC escape sequences');
-  assert.ok(expectedRoot.length > 0);
 } finally {
   process.stdout.write = origStdoutWrite;
   for (const [key, val] of Object.entries(prevEnv)) {

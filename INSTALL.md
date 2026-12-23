@@ -50,7 +50,7 @@ Companion tools under `tools/` (`libexec/owo-monitor`, `libexec/owo-harness-mcp`
 
 ---
 
-## Full Agent-Driven Setup (All 7 Harnesses)
+## Full Agent-Driven Setup (All 8 Harnesses)
 
 Told to install this harness from its repo's URL? This file is the whole job. Run it top to bottom, starting with step 0's clone, and run each step's check before moving on.
 
@@ -321,7 +321,7 @@ These are what earlier installs found. Harnesses change, so every cell is a lead
 | Artifacts | native artifact | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file |
 | Artifact hook | `PostToolUse` on matcher `Artifact` in `settings.json` | - | - | - | - | - | - | - |
 | Status line | runs a command - `statusLine` in `settings.json` | built-in items only | runs a command - `statusLine` in the CLI's `settings.json` | - | built-in footer + `ctx.ui.setStatus()` (`owo-telemetry.ts` badge; does not write `usage.txt`) | - | - | - |
-| Session logs | `.claude/projects/*/*.jsonl` | under `~/.codex/sessions/` | - | `~/.local/share/opencode/storage/` | `.pi/agent/sessions/**/*.jsonl` (Pi v3 JSONL; scanned automatically by `owo-monitor`) | `~/.local/share/goose/sessions/` | - | `.aider.chat.history.md` in each repo |
+| Session logs | `.claude/projects/*/*.jsonl` | under `~/.codex/sessions/` | - | `~/.local/share/opencode/storage/` | `.pi/agent/sessions/**/*.jsonl` (Pi v3 JSONL; scanned by `owo-monitor` alongside `SESSION_LOGS_GLOB`, or set `SESSION_LOGS_GLOB=".pi/agent/sessions/**/*.jsonl"` for Pi-only machines) | `~/.local/share/goose/sessions/` | - | `.aider.chat.history.md` in each repo |
 | Agent command | `claude --model opus --effort medium` | `codex` | `agy` | `opencode` | `pi` | `goose session` | `cursor` | `aider` |
 | Quick answer | `claude -p --model haiku --tools "" --no-session-persistence` | `codex exec` | - | `opencode run` | `pi -p --no-session` (or `pi --mode rpc --no-session`) | `goose run -t` | - | `aider --yes-always --no-git --message` |
 | Session name | `-n` | - | - | - | - | `-n` | - | - |

@@ -35,7 +35,6 @@ interface PiUi {
 }
 
 interface PiContext {
-  cwd?: unknown;
   model?: PiModel;
   sessionManager?: PiSessionManager;
   getContextUsage?: () => PiContextUsage | null | undefined;
@@ -96,35 +95,25 @@ const owoSyncPath = path.join(pluginRoot, 'libexec', 'owo-sync');
 
 const MAX_SHORT_FIELD_BYTES = 128;
 const MAX_RESUME_TOKEN_BYTES = 256;
+const MAX_SEEN_KEYS = 512;
 const TELEMETRY_TIMEOUT_MS = 3000;
 const SHUTDOWN_TIMEOUT_MS = 2000;
 const COMMAND_TIMEOUT_MS = 30000;
 const MAX_COMMAND_OUTPUT_BYTES = 16384;
-const SAFE_TOKEN_RE = /^[A-Za-z0-9._:@/-]+$/;
+// Matches owo-ctl open_protocol::is_safe_token and is_control_or_bidi_char.
+const SAFE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
 const ALLOWED_SYNC_FLAGS = new Set(['--offline', '--dry-run']);
 
-function hasControlOrBidi(text: string): boolean {
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (
-      code <= 0x1f ||
-      (code >= 0x7f && code <= 0x9f) ||
-      code === 0x061c ||
-      code === 0x200e ||
-      code === 0x200f ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069)
-    ) {
-      return true;
-    }
-  }
-  return false;
+function logErr(context: string, error: unknown): void {
+  const detail = error instanceof Error ? error.message : String(error);
+  process.stderr.write(`owo-telemetry: ${context}: ${detail}\n`);
 }
 
 function safeShortString(value: unknown, maxBytes = MAX_SHORT_FIELD_BYTES): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
-  if (!trimmed || hasControlOrBidi(trimmed)) return undefined;
+  if (!trimmed || CONTROL_OR_BIDI_RE.test(trimmed)) return undefined;
   if (Buffer.byteLength(trimmed, 'utf8') > maxBytes) return undefined;
   return trimmed;
 }
@@ -137,20 +126,22 @@ function safeResumeToken(value: unknown): string | undefined {
 
 function nonNegInt(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
-  return Math.trunc(value);
+  const truncated = Math.trunc(value);
+  return Number.isSafeInteger(truncated) ? truncated : undefined;
 }
 
 function nonNegFinite(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
-  return value === 0 ? 0 : value;
+  return value;
 }
 
-function stripTrailingSlashes(candidate: string): string {
-  let result = candidate;
-  while (result.length > 1 && result.endsWith('/')) {
-    result = result.slice(0, -1);
-  }
-  return result;
+function saturatingAddInt(a: number, b: number): number {
+  const sum = a + b;
+  return sum > Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : sum;
+}
+
+function isSubagent(): boolean {
+  return process.env.OWO_PI_SUBAGENT === '1';
 }
 
 function safeHomedir(): string {
@@ -160,8 +151,7 @@ function safeHomedir(): string {
   try {
     return os.homedir();
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`owo-telemetry: failed to resolve home directory: ${detail}\n`);
+    logErr('failed to resolve home directory', error);
     return '';
   }
 }
@@ -174,8 +164,7 @@ function pathExists(targetPath: string): boolean {
     if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
       return false;
     }
-    const detail = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`owo-telemetry: failed to stat ${targetPath}: ${detail}\n`);
+    logErr(`failed to stat ${targetPath}`, error);
     return false;
   }
 }
@@ -194,15 +183,14 @@ function isExecutableFile(targetPath: string): boolean {
     ) {
       return false;
     }
-    const detail = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`owo-telemetry: failed to check executable ${targetPath}: ${detail}\n`);
+    logErr(`failed to check executable ${targetPath}`, error);
     return false;
   }
 }
 
 function resolveOwoHome(): string | null {
   if (process.env.OWO_HOME && process.env.OWO_HOME.length > 0) {
-    return stripTrailingSlashes(process.env.OWO_HOME);
+    return process.env.OWO_HOME;
   }
   const homeDir = safeHomedir();
   if (!homeDir) return null;
@@ -235,6 +223,7 @@ function resolveOwoCliBin(): string | null {
 }
 
 function activeOwoSessionId(): string | undefined {
+  if (isSubagent()) return undefined;
   return safeShortString(process.env.OWO_SESSION_ID);
 }
 
@@ -245,27 +234,41 @@ function readResumeId(ctx?: PiContext): string | undefined {
     try {
       return safeResumeToken(mgr.getSessionId());
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      process.stderr.write(`owo-telemetry: getSessionId failed: ${detail}\n`);
+      logErr('getSessionId failed', error);
       return undefined;
     }
   }
   return safeResumeToken(mgr.sessionId);
 }
 
-function terminateChild(child: ChildProcess): void {
-  if (child.pid) {
+function killChild(child: ChildProcess, processGroup = false): void {
+  // Guard pid > 0: signaling an ENOENT ChildProcess (pid 0) kills the current process group.
+  if (
+    typeof child.pid !== 'number' ||
+    child.pid <= 0 ||
+    child.killed ||
+    child.exitCode !== null ||
+    child.signalCode !== null
+  ) {
+    return;
+  }
+  if (processGroup) {
     try {
       process.kill(-child.pid, 'SIGKILL');
       return;
     } catch (error) {
-      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ESRCH') {
-        child.kill('SIGKILL');
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'ESRCH') {
+        return;
       }
-      return;
     }
   }
-  child.kill('SIGKILL');
+  try {
+    child.kill('SIGKILL');
+  } catch (error) {
+    if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ESRCH') {
+      logErr('failed to kill child process', error);
+    }
+  }
 }
 
 function runOwoSyncCommand(
@@ -283,13 +286,22 @@ function runOwoSyncCommand(
       resolve(result);
     };
 
-    const child = spawn('bash', [owoSyncPath, ...args], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true,
-    });
+    let child: ChildProcess;
+    try {
+      child = spawn('bash', [owoSyncPath, ...args], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      resolve({ code: null, output: '', error: `failed to run owo-sync: ${detail}` });
+      return;
+    }
 
     const timer = setTimeout(() => {
-      terminateChild(child);
+      killChild(child, true);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
       finish({
         code: null,
         output: Buffer.concat(chunks).toString('utf8').trim(),
@@ -305,8 +317,8 @@ function runOwoSyncCommand(
       totalBytes += slice.length;
     };
 
-    child.stdout.on('data', onChunk);
-    child.stderr.on('data', onChunk);
+    child.stdout?.on('data', onChunk);
+    child.stderr?.on('data', onChunk);
 
     child.on('error', (error: Error) => {
       finish({
@@ -325,10 +337,10 @@ function runOwoSyncCommand(
   });
 }
 
-function formatCommandNotice(commandName: string, result: { code: number | null; output: string; error?: string }): {
-  level: 'info' | 'error';
-  message: string;
-} {
+function formatCommandNotice(
+  commandName: string,
+  result: { code: number | null; output: string; error?: string },
+): { level: 'info' | 'error'; message: string } {
   if (result.error) {
     return { level: 'error', message: `${commandName}: ${result.error}` };
   }
@@ -375,6 +387,16 @@ class SessionAccumulator {
     this.seenKeys.clear();
   }
 
+  private rememberKey(key: string): void {
+    if (this.seenKeys.size >= MAX_SEEN_KEYS) {
+      const oldest = this.seenKeys.values().next().value;
+      if (oldest !== undefined) {
+        this.seenKeys.delete(oldest);
+      }
+    }
+    this.seenKeys.add(key);
+  }
+
   recordMessage(rawMessage: unknown): boolean {
     if (!rawMessage || typeof rawMessage !== 'object' || Array.isArray(rawMessage)) {
       return false;
@@ -389,11 +411,14 @@ class SessionAccumulator {
     }
     const usage = rawUsage as Record<string, unknown>;
 
+    const msgId =
+      typeof msg.id === 'string' && msg.id.trim().length > 0 ? `id:${msg.id.trim()}` : undefined;
     const ts =
-      typeof msg.timestamp === 'number' || typeof msg.timestamp === 'string'
-        ? String(msg.timestamp)
-        : undefined;
-    const msgId = typeof msg.id === 'string' && msg.id.length > 0 ? msg.id : undefined;
+      typeof msg.timestamp === 'number' && Number.isFinite(msg.timestamp)
+        ? `ts:${msg.timestamp}`
+        : typeof msg.timestamp === 'string' && msg.timestamp.trim().length > 0
+          ? `ts:${msg.timestamp.trim()}`
+          : undefined;
     const dedupKey = msgId ?? ts;
     if (dedupKey !== undefined && this.seenKeys.has(dedupKey)) {
       this.seenMessages.add(msg);
@@ -424,14 +449,14 @@ class SessionAccumulator {
 
     this.seenMessages.add(msg);
     if (dedupKey !== undefined) {
-      this.seenKeys.add(dedupKey);
+      this.rememberKey(dedupKey);
     }
 
     if (hasAnyToken) {
-      this.input += input ?? 0;
-      this.output += output ?? 0;
-      this.cacheRead += cacheRead ?? 0;
-      this.cacheWrite += cacheWrite ?? 0;
+      this.input = saturatingAddInt(this.input, input ?? 0);
+      this.output = saturatingAddInt(this.output, output ?? 0);
+      this.cacheRead = saturatingAddInt(this.cacheRead, cacheRead ?? 0);
+      this.cacheWrite = saturatingAddInt(this.cacheWrite, cacheWrite ?? 0);
       this.hasTokens = true;
     }
 
@@ -439,15 +464,21 @@ class SessionAccumulator {
       totalTokens !== undefined && totalTokens > 0
         ? totalTokens
         : hasAnyToken
-          ? (input ?? 0) + (output ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0)
+          ? saturatingAddInt(
+              saturatingAddInt(input ?? 0, output ?? 0),
+              saturatingAddInt(cacheRead ?? 0, cacheWrite ?? 0),
+            )
           : undefined;
     if (turnTokens !== undefined && turnTokens > 0) {
       this.lastTurnContextTokens = turnTokens;
     }
 
     if (costDelta !== undefined) {
-      this.costUsd = Number((this.costUsd + costDelta).toFixed(8));
-      this.hasCost = true;
+      const nextCost = this.costUsd + costDelta;
+      if (Number.isFinite(nextCost)) {
+        this.costUsd = Number(nextCost.toFixed(8));
+        this.hasCost = true;
+      }
     }
 
     return true;
@@ -476,35 +507,46 @@ class SessionAccumulator {
       tokens.cache_write = this.cacheWrite;
     }
 
-    const modelWindow = nonNegInt(ctx?.model?.contextWindow);
+    const rawModelWindow = nonNegInt(ctx?.model?.contextWindow);
+    const modelWindow = rawModelWindow && rawModelWindow > 0 ? rawModelWindow : undefined;
     let contextUsed: number | undefined;
     let contextWindow: number | undefined;
     let ctxPct: number | undefined;
+    let explicitUnknownUsage = false;
 
     if (typeof ctx?.getContextUsage === 'function') {
       try {
         const cu = ctx.getContextUsage();
         if (cu && typeof cu === 'object') {
+          if (cu.tokens === null && cu.usedTokens === undefined && cu.percent === null) {
+            explicitUnknownUsage = true;
+          }
           contextUsed = nonNegInt(cu.tokens ?? cu.usedTokens);
-          contextWindow = nonNegInt(cu.contextWindow) ?? modelWindow;
+          const cuWindow = nonNegInt(cu.contextWindow);
+          contextWindow = cuWindow && cuWindow > 0 ? cuWindow : modelWindow;
           const rawPct = nonNegFinite(cu.percent);
           if (rawPct !== undefined) {
             ctxPct = Math.min(100, Math.round(rawPct));
-          } else if (
-            contextUsed !== undefined &&
-            contextWindow !== undefined &&
-            contextWindow > 0
-          ) {
-            ctxPct = Math.min(100, Math.round((contextUsed / contextWindow) * 100));
           }
         }
       } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        process.stderr.write(`owo-telemetry: getContextUsage failed: ${detail}\n`);
+        logErr('getContextUsage failed', error);
       }
-    } else if (modelWindow !== undefined && modelWindow > 0 && this.lastTurnContextTokens !== undefined) {
-      contextUsed = this.lastTurnContextTokens;
+    }
+
+    if (contextWindow === undefined) {
       contextWindow = modelWindow;
+    }
+    if (!explicitUnknownUsage && contextUsed === undefined && this.lastTurnContextTokens !== undefined) {
+      contextUsed = this.lastTurnContextTokens;
+    }
+    if (
+      !explicitUnknownUsage &&
+      ctxPct === undefined &&
+      contextUsed !== undefined &&
+      contextWindow !== undefined &&
+      contextWindow > 0
+    ) {
       ctxPct = Math.min(100, Math.round((contextUsed / contextWindow) * 100));
     }
 
@@ -517,30 +559,10 @@ class SessionAccumulator {
       payload.ctx_pct = ctxPct;
     }
     if (this.hasCost) {
-      payload.cost_usd = this.costUsd === 0 ? 0 : this.costUsd;
+      payload.cost_usd = this.costUsd;
     }
 
     return payload;
-  }
-}
-
-function safeKillChild(child: ChildProcess): void {
-  // Guard pid > 0: calling kill() on an ENOENT ChildProcess (pid 0) signals the whole process group.
-  if (
-    typeof child.pid === 'number' &&
-    child.pid > 0 &&
-    !child.killed &&
-    child.exitCode === null &&
-    child.signalCode === null
-  ) {
-    try {
-      child.kill('SIGKILL');
-    } catch (error) {
-      if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ESRCH') {
-        const detail = error instanceof Error ? error.message : String(error);
-        process.stderr.write(`owo-telemetry: failed to kill owo child: ${detail}\n`);
-      }
-    }
   }
 }
 
@@ -549,32 +571,37 @@ class TelemetryDispatcher {
   private pendingJson: string | null = null;
   private lastEnqueuedJson: string | null = null;
 
+  reset(): void {
+    this.pendingJson = null;
+    this.lastEnqueuedJson = null;
+  }
+
   enqueue(payloadJson: string): void {
     if (payloadJson === this.lastEnqueuedJson) {
       return;
     }
-    this.lastEnqueuedJson = payloadJson;
     if (this.inFlight) {
       this.pendingJson = payloadJson;
+      this.lastEnqueuedJson = payloadJson;
       return;
     }
-    this.dispatch(payloadJson, TELEMETRY_TIMEOUT_MS);
+    void this.dispatch(payloadJson, TELEMETRY_TIMEOUT_MS, false);
   }
 
-  sendClear(payloadJson: string): void {
+  sendClear(payloadJson: string): Promise<void> {
     this.pendingJson = null;
     this.lastEnqueuedJson = null;
     if (this.inFlight) {
       const stale = this.inFlight;
       this.inFlight = null;
-      safeKillChild(stale);
+      killChild(stale, false);
     }
-    this.dispatch(payloadJson, SHUTDOWN_TIMEOUT_MS);
+    return this.dispatch(payloadJson, SHUTDOWN_TIMEOUT_MS, true);
   }
 
-  private dispatch(payloadJson: string, timeoutMs: number): void {
+  private dispatch(payloadJson: string, timeoutMs: number, waitForExit: boolean): Promise<void> {
     const owoBin = resolveOwoCliBin();
-    if (!owoBin) return;
+    if (!owoBin) return Promise.resolve();
 
     let child: ChildProcess;
     try {
@@ -582,53 +609,63 @@ class TelemetryDispatcher {
         stdio: ['ignore', 'ignore', 'ignore'],
       });
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      process.stderr.write(`owo-telemetry: failed to spawn owo: ${detail}\n`);
-      return;
+      logErr('failed to spawn owo', error);
+      return Promise.resolve();
     }
 
     if (typeof child.pid !== 'number' || child.pid <= 0) {
       child.on('error', (error: NodeJS.ErrnoException) => {
         if (error && error.code !== 'ENOENT') {
-          process.stderr.write(`owo-telemetry: owo spawn error: ${error.message}\n`);
+          logErr('owo spawn error', error);
         }
       });
-      return;
+      return Promise.resolve();
     }
 
     this.inFlight = child;
-    child.unref();
+    if (!waitForExit) {
+      this.lastEnqueuedJson = payloadJson;
+      child.unref();
+    }
 
-    let settled = false;
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (this.inFlight === child) {
-        this.inFlight = null;
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (failed: boolean): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (failed && this.lastEnqueuedJson === payloadJson) {
+          this.lastEnqueuedJson = null;
+        }
+        if (this.inFlight === child) {
+          this.inFlight = null;
+        }
+        if (this.pendingJson !== null && this.inFlight === null) {
+          const next = this.pendingJson;
+          this.pendingJson = null;
+          void this.dispatch(next, TELEMETRY_TIMEOUT_MS, false);
+        }
+        resolve();
+      };
+
+      const timer = setTimeout(() => {
+        killChild(child, false);
+        finish(true);
+      }, timeoutMs);
+      if (!waitForExit) {
+        timer.unref();
       }
-      if (this.pendingJson !== null && this.inFlight === null) {
-        const next = this.pendingJson;
-        this.pendingJson = null;
-        this.dispatch(next, TELEMETRY_TIMEOUT_MS);
-      }
-    };
 
-    const timer = setTimeout(() => {
-      safeKillChild(child);
-      finish();
-    }, timeoutMs);
-    timer.unref();
+      child.on('error', (error: NodeJS.ErrnoException) => {
+        if (error && error.code !== 'ENOENT') {
+          logErr('owo spawn error', error);
+        }
+        finish(true);
+      });
 
-    child.on('error', (error: NodeJS.ErrnoException) => {
-      if (error && error.code !== 'ENOENT') {
-        process.stderr.write(`owo-telemetry: owo spawn error: ${error.message}\n`);
-      }
-      finish();
-    });
-
-    child.on('close', () => {
-      finish();
+      child.on('close', (code) => {
+        finish(code !== 0);
+      });
     });
   }
 }
@@ -681,7 +718,10 @@ export default function owoTelemetryExtension(pi: PiExtensionAPI): void {
 
   pi.on('session_start', (_event, ctx) => {
     accumulator.reset();
-    ctx?.ui?.setStatus?.('owo', 'owo-guard');
+    dispatcher.reset();
+    if (!isSubagent()) {
+      ctx?.ui?.setStatus?.('owo', 'owo-guard');
+    }
     emitSnapshot(ctx);
   });
 
@@ -707,7 +747,10 @@ export default function owoTelemetryExtension(pi: PiExtensionAPI): void {
   pi.on('session_shutdown', () => {
     accumulator.reset();
     const sessionId = activeOwoSessionId();
-    if (!sessionId) return;
-    dispatcher.sendClear(JSON.stringify({ session_id: sessionId, clear: true }));
+    if (!sessionId) {
+      dispatcher.reset();
+      return;
+    }
+    return dispatcher.sendClear(JSON.stringify({ session_id: sessionId, clear: true }));
   });
 }

@@ -66,11 +66,19 @@ pub(crate) fn scan_sessions_at(glob_pattern: &str, home: &Path, now: SystemTime)
     }
     let resolved_pattern = expand_glob_pattern(trimmed, home);
     let mut paths = expand_glob(&resolved_pattern, MAX_GLOB_FILES, now);
+    let normalized_home: PathBuf = home.components().collect();
+    let normalized_pattern: PathBuf = Path::new(&resolved_pattern).components().collect();
+    let merge_pi = !Path::new(trimmed).is_absolute()
+        || normalized_pattern.starts_with(&normalized_home);
     let pi_pattern = expand_glob_pattern(DEFAULT_PI_SESSIONS_GLOB, home);
-    if pi_pattern != resolved_pattern && paths.len() < MAX_GLOB_FILES {
-        let mut seen: HashSet<PathBuf> = paths.iter().cloned().collect();
-        for path in expand_glob(&pi_pattern, MAX_GLOB_FILES - paths.len(), now) {
-            if seen.insert(path.clone()) {
+    let normalized_pi_pattern: PathBuf = Path::new(&pi_pattern).components().collect();
+    if merge_pi && normalized_pi_pattern != normalized_pattern && paths.len() < MAX_GLOB_FILES {
+        let mut seen: HashSet<PathBuf> = paths.iter().map(|p| p.components().collect()).collect();
+        for path in expand_glob(&pi_pattern, MAX_GLOB_FILES, now) {
+            if paths.len() >= MAX_GLOB_FILES {
+                break;
+            }
+            if seen.insert(path.components().collect()) {
                 paths.push(path);
             }
         }
@@ -424,7 +432,8 @@ fn extract_content_text(msg: &[(String, JsonValue)]) -> String {
             .iter()
             .filter_map(|item| match item {
                 JsonValue::Object(obj)
-                    if obj_str(obj, "type").is_none_or(|kind| kind == "text") =>
+                    if obj_get(obj, "type").is_none()
+                        || matches!(obj_get(obj, "type"), Some(JsonValue::String(k)) if k == "text") =>
                 {
                     obj_str(obj, "text")
                 }
@@ -477,13 +486,12 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
             continue;
         };
         let rec_type = obj_str(&record, "type");
-        if rec_type == Some("session") {
-            match obj_get(&record, "version") {
-                Some(JsonValue::Int(3)) => kind = TranscriptKind::PiV3,
-                _ => return None,
-            }
-        } else if kind == TranscriptKind::Unknown {
+        if kind == TranscriptKind::Unknown {
             match rec_type {
+                Some("session") => match obj_get(&record, "version") {
+                    Some(JsonValue::Int(3)) => kind = TranscriptKind::PiV3,
+                    _ => return None,
+                },
                 Some("message") => kind = TranscriptKind::PiV3,
                 Some("user" | "assistant") => kind = TranscriptKind::Claude,
                 _ => {}
@@ -503,12 +511,11 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
                 Some(JsonValue::Object(msg)) if obj_str(msg, "role") == Some("user") => Some(msg),
                 _ => None,
             },
-            TranscriptKind::Claude | TranscriptKind::Unknown if rec_type == Some("user") => {
-                match obj_get(&record, "message") {
-                    Some(JsonValue::Object(msg)) => Some(msg),
-                    _ => None,
-                }
-            }
+            TranscriptKind::Claude if rec_type == Some("user") => match obj_get(&record, "message")
+            {
+                Some(JsonValue::Object(msg)) => Some(msg),
+                _ => None,
+            },
             _ => None,
         };
         let Some(msg) = user_msg else {
@@ -539,7 +546,9 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
         let Some(JsonValue::Object(record)) = parse_json(line) else {
             continue;
         };
-        if kind == TranscriptKind::PiV3 {
+        if kind == TranscriptKind::PiV3
+            || (kind == TranscriptKind::Unknown && obj_str(&record, "type") == Some("message"))
+        {
             if obj_str(&record, "type") != Some("message") {
                 continue;
             }
@@ -1174,9 +1183,22 @@ mod tests {
         assert_eq!(pi_alpha.map(|s| (s.tokens, s.label.as_str())), Some((2390, "build pi telemetry")));
         assert_eq!(pi_beta.map(|s| (s.tokens, s.label.as_str())), Some((1000, "ship pi monitor")));
 
-        // Scanning Pi glob directly deduplicates so each Pi session appears once
+        // Scanning Pi glob directly (including with `./` prefix) deduplicates so each Pi session appears once
         let pi_only = scan_sessions(".pi/agent/sessions/**/*.jsonl", root.path());
         assert_eq!(pi_only.len(), 2);
+        let pi_dot = scan_sessions("./.pi/agent/sessions/**/*.jsonl", root.path());
+        assert_eq!(pi_dot.len(), 2);
+
+        // Explicit absolute glob outside `home` must not pull in `home`'s Pi sessions
+        let external = TempDir::new("ext-only")?;
+        fs::write(
+            external.path().join("only.jsonl"),
+            r#"{"type":"user","cwd":"/work/ext","message":{"content":"isolated"}}"#,
+        )?;
+        let ext_pattern = external.path().join("*.jsonl");
+        let ext_found = scan_sessions(&ext_pattern.to_string_lossy(), root.path());
+        assert_eq!(ext_found.len(), 1);
+        assert_eq!(ext_found[0].cwd, "/work/ext");
         Ok(())
     }
 
