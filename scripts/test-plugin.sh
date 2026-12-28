@@ -125,12 +125,15 @@ assert set(hj.keys()) == {"owo-secret-guard", "owo-session-checks"}, hj.keys()
 assert "owo-artifact-open" not in hj, "owo-artifact-open must be removed from hooks.json"
 
 sg = hj["owo-secret-guard"]["PreToolUse"]
-assert isinstance(sg, list) and len(sg) == 1, sg
+assert isinstance(sg, list) and len(sg) == 2, sg
 assert sg[0]["matcher"] == (
     "read_file|view_file|edit_file|write_file|write_to_file|"
     "replace_file_content|multi_replace_file_content|grep_search|find_by_name|run_command"
 ), sg[0]
 assert sg[0]["hooks"][0]["command"] == "./scripts/secret-guard.sh agy", sg[0]
+assert all("git-guard.sh" not in h.get("command", "") for h in sg[0]["hooks"]), sg[0]
+assert sg[1]["matcher"] == "run_command", sg[1]
+assert sg[1]["hooks"][0]["command"] == "./scripts/git-guard.sh agy", sg[1]
 
 sc = hj["owo-session-checks"]["SessionStart"]
 assert isinstance(sc, list) and len(sc) == 1, sc

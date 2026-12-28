@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""PreToolUse guard enforcing RULE-033, RULE-035, and ticket-close (invoked by scripts/git-guard.sh)."""
+"""PreToolUse guard enforcing RULE-033, RULE-035, ticket-close, and PR autoclose (invoked by scripts/git-guard.sh)."""
 
-import json
 import os
 import re
 import shlex
@@ -66,6 +65,48 @@ ISSUE_URL_RE = re.compile(r"^https?://[^/]+/([^/]+/[^/]+)/issues/(\d+)(?:[/?#].*
 ENV_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 HANDLE_LINE_RE = re.compile(r"^(?:export\s+)?BRANCH_HANDLE\s*=\s*(.+)$")
 HEREDOC_START_RE = re.compile(r"<<(-?)\s*([\"\x27]?)([A-Za-z_][A-Za-z0-9_]*)\2(?:\s|$)")
+AUTOCLOSE_RE = re.compile(
+    r"(?i)(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?)\s+#(\d+)"
+)
+FENCED_BLOCK_RE = re.compile(r"(```|~~~).*?\1", re.DOTALL)
+SECRET_BODY_FILE_RE = re.compile(
+    r"(^|/)(\.ssh|\.aws|\.gnupg|credentials)(/|$)|"
+    r"(^|/)\.env(\.|$)|"
+    r"(id_rsa|id_ed25519)|"
+    r"\.(pem|p12|p8|key)$",
+    re.IGNORECASE,
+)
+GH_VALUE_FLAGS = {
+    "-R",
+    "--repo",
+    "-b",
+    "--body",
+    "-F",
+    "--body-file",
+    "-t",
+    "--title",
+    "-a",
+    "--assignee",
+    "-B",
+    "--base",
+    "-H",
+    "--head",
+    "-l",
+    "--label",
+    "-m",
+    "--milestone",
+    "-p",
+    "--project",
+    "-r",
+    "--reviewer",
+    "-T",
+    "--template",
+}
+MAX_BODY_FILE_BYTES = 1_048_576
+
+
+def format_deny(what, cause, fix):
+    return f"What: {what} Cause: {cause} Fix: {fix}"
 
 
 
@@ -97,7 +138,11 @@ def load_branch_handle(owo_home):
                 handle = val if val else None
     except (OSError, UnicodeDecodeError) as exc:
         raise GuardError(
-            f"git-guard: unable to read {env_file} ({exc}) (fail-closed)"
+            format_deny(
+                f"git-guard could not read {env_file}.",
+                f"{exc} (fail-closed).",
+                "repair $OWO_HOME/machine.env and retry.",
+            )
         ) from exc
     return handle
 
@@ -324,9 +369,10 @@ def check_branch_name(name, handle):
     if not handle or not name:
         return None
     if not is_valid_handle_branch(name, handle):
-        return (
-            f"Blocked branch \x27{name}\x27 outside \x27{handle}/<slug>\x27 (RULE-033). "
-            f"Create a branch under your handle instead: git switch -c {handle}/<slug>"
+        return format_deny(
+            f"blocked branch '{name}' outside '{handle}/<slug>'.",
+            "RULE-033 requires <handle>/<slug> branches.",
+            f"git switch -c {handle}/<slug>",
         )
     return None
 
@@ -335,9 +381,10 @@ def check_git_commit(git_cwd, git_dir, handle, pending_branches):
     branch = resolve_branch(git_cwd, git_dir, pending_branches)
     if branch in PROTECTED_BRANCHES:
         hint = handle_hint(handle)
-        return (
-            f"Blocked git commit on \x27{branch}\x27 (RULE-035). "
-            f"Create a feature branch first: git switch -c {hint}"
+        return format_deny(
+            f"blocked git commit on '{branch}'.",
+            "RULE-035 forbids committing on main/master.",
+            f"git switch -c {hint}",
         )
     return None
 
@@ -356,9 +403,10 @@ def check_git_push(sub_args, git_cwd, git_dir, handle, pending_branches):
             positionals.extend(sub_args[idx + 1 :])
             break
         if tok in ("--mirror", "--all", "--branches"):
-            return (
-                f"Blocked \x27git push {tok}\x27 (RULE-035). "
-                f"Push a single feature branch and open a PR instead: git push -u origin {hint} && gh pr create"
+            return format_deny(
+                f"blocked 'git push {tok}'.",
+                "RULE-035 forbids pushing every branch to a protected remote.",
+                f"git push -u origin {hint} && gh pr create --body \"Refs #<n>\"",
             )
         if tok in ("-d", "--delete"):
             is_delete = True
@@ -391,14 +439,18 @@ def check_git_push(sub_args, git_cwd, git_dir, handle, pending_branches):
             return None
         branch = resolve_branch(git_cwd, git_dir, pending_branches)
         if branch in PROTECTED_BRANCHES:
-            return (
-                f"Blocked direct git push to \x27{branch}\x27 (RULE-035). "
-                f"Push a feature branch and open a PR instead: git push -u origin {hint} && gh pr create"
+            return format_deny(
+                f"blocked direct git push to '{branch}'.",
+                "RULE-035 forbids pushing main/master.",
+                f"git push -u origin {hint} && gh pr create --body \"Refs #<n>\"",
             )
         if handle and branch and not is_valid_handle_branch(branch, handle):
             return (
-                f"Blocked git push of branch \x27{branch}\x27 outside \x27{handle}/<slug>\x27 (RULE-033). "
-                f"Rename or create a branch under your handle: git switch -c {handle}/<slug> && git push -u origin {handle}/<slug>"
+                format_deny(
+                    f"blocked git push of branch '{branch}' outside '{handle}/<slug>'.",
+                    "RULE-033 requires <handle>/<slug> branches.",
+                    f"git switch -c {handle}/<slug> && git push -u origin {handle}/<slug>",
+                )
             )
         return None
 
@@ -414,16 +466,20 @@ def check_git_push(sub_args, git_cwd, git_dir, handle, pending_branches):
             target = resolve_branch(git_cwd, git_dir, pending_branches) or ""
         if target in PROTECTED_BRANCHES:
             action = "delete" if (is_delete or (has_colon and raw.startswith(":"))) else "push to"
-            return (
-                f"Blocked direct git {action} \x27{target}\x27 (RULE-035). "
-                f"Push a feature branch and open a PR instead: git push -u origin {hint} && gh pr create"
+            return format_deny(
+                f"blocked direct git {action} '{target}'.",
+                "RULE-035 forbids pushing or deleting main/master.",
+                f"git push -u origin {hint} && gh pr create --body \"Refs #<n>\"",
             )
         if handle and target and not is_valid_handle_branch(target, handle):
             if not has_colon and is_local_tag(target, git_cwd, git_dir):
                 continue
             return (
-                f"Blocked git push to branch \x27{target}\x27 outside \x27{handle}/<slug>\x27 (RULE-033). "
-                f"Push to \x27{handle}/<slug>\x27 instead: git push -u origin {handle}/<slug>"
+                format_deny(
+                    f"blocked git push to branch '{target}' outside '{handle}/<slug>'.",
+                    "RULE-033 requires <handle>/<slug> branches.",
+                    f"git push -u origin {handle}/<slug>",
+                )
             )
     return None
 
@@ -599,16 +655,18 @@ def check_gh_issue_close(args, cwd, default_repo=None):
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return (
-            f"Blocked bare \x27gh issue close {issue_num}\x27: unable to verify runbook:* labels ({exc}). "
-            f"Close runbook tickets with: {close_cmd}"
+        return format_deny(
+            f"blocked bare 'gh issue close {issue_num}'.",
+            f"unable to verify runbook:* labels ({exc}) (fail-closed).",
+            close_cmd,
         )
 
     if res.returncode != 0:
         err_msg = (res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}").splitlines()[0]
-        return (
-            f"Blocked bare \x27gh issue close {issue_num}\x27: unable to verify runbook:* labels ({err_msg}). "
-            f"Close runbook tickets with: {close_cmd}"
+        return format_deny(
+            f"blocked bare 'gh issue close {issue_num}'.",
+            f"unable to verify runbook:* labels ({err_msg}) (fail-closed).",
+            close_cmd,
         )
 
     runbook_labels = [
@@ -618,10 +676,201 @@ def check_gh_issue_close(args, cwd, default_repo=None):
     ]
     if runbook_labels:
         joined = ", ".join(runbook_labels)
-        return (
-            f"Blocked bare \x27gh issue close {issue_num}\x27: issue #{issue_num} carries {joined}. "
-            f"Close it with: {close_cmd}"
+        return format_deny(
+            f"blocked bare 'gh issue close {issue_num}'.",
+            f"issue #{issue_num} carries {joined}.",
+            close_cmd,
         )
+    return None
+
+
+def parse_gh_repo_and_body(args, default_repo=None):
+    repo = default_repo
+    body = None
+    body_file = None
+    idx = 0
+    n = len(args)
+    while idx < n:
+        tok = args[idx]
+        if tok in ("-R", "--repo"):
+            if idx + 1 < n:
+                repo = args[idx + 1]
+            idx += 2
+            continue
+        if tok.startswith("-R") and len(tok) > 2 and not tok.startswith("--"):
+            repo = tok[2:]
+            idx += 1
+            continue
+        if tok.startswith("--repo="):
+            repo = tok.split("=", 1)[1]
+            idx += 1
+            continue
+        if tok in ("-b", "--body"):
+            if idx + 1 < n:
+                body = args[idx + 1]
+            idx += 2
+            continue
+        if tok.startswith("--body="):
+            body = tok.split("=", 1)[1]
+            idx += 1
+            continue
+        if tok in ("-F", "--body-file"):
+            if idx + 1 < n:
+                body_file = args[idx + 1]
+            idx += 2
+            continue
+        if tok.startswith("--body-file="):
+            body_file = tok.split("=", 1)[1]
+            idx += 1
+            continue
+        if tok.startswith("-F") and len(tok) > 2 and not tok.startswith("--"):
+            body_file = tok[2:]
+            idx += 1
+            continue
+        if tok in GH_VALUE_FLAGS:
+            idx += 2
+            continue
+        idx += 1
+    return repo, body, body_file
+
+
+def strip_fenced_blocks(text):
+    return FENCED_BLOCK_RE.sub(" ", text)
+
+
+def autoclose_issue_numbers(text):
+    if not text:
+        return []
+    cleaned = strip_fenced_blocks(text)
+    seen = []
+    for match in AUTOCLOSE_RE.finditer(cleaned):
+        issue_num = match.group(1)
+        if issue_num not in seen:
+            seen.append(issue_num)
+    return seen
+
+
+def is_secret_body_file(path_str, cwd):
+    if not path_str or path_str == "-":
+        return True
+    expanded = os.path.expanduser(path_str)
+    candidate = expanded if os.path.isabs(expanded) else os.path.normpath(os.path.join(cwd, expanded))
+    lowered = candidate.replace("\\", "/").lower()
+    return bool(SECRET_BODY_FILE_RE.search(lowered) or SECRET_BODY_FILE_RE.search(path_str.lower()))
+
+
+def read_body_file(path_str, cwd):
+    if path_str == "-":
+        return None, "stdin body files are not inspected on the hot path"
+    if is_secret_body_file(path_str, cwd):
+        return None, "secret body-file paths are not read"
+    expanded = os.path.expanduser(path_str)
+    candidate = expanded if os.path.isabs(expanded) else os.path.normpath(os.path.join(cwd, expanded))
+    try:
+        size = os.path.getsize(candidate)
+        if size > MAX_BODY_FILE_BYTES:
+            return None, f"body file exceeds {MAX_BODY_FILE_BYTES} bytes"
+        with open(candidate, "r", encoding="utf-8") as fh:
+            return fh.read(), None
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, str(exc)
+
+
+def lookup_runbook_labels(issue_num, repo, cwd):
+    view_cmd = ["gh", "issue", "view", issue_num]
+    if repo:
+        view_cmd.extend(["--repo", repo])
+    view_cmd.extend(["--json", "labels", "--jq", ".labels[].name"])
+    try:
+        res = subprocess.run(
+            view_cmd,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, str(exc)
+    if res.returncode != 0:
+        err_msg = (res.stderr.strip() or res.stdout.strip() or f"exit {res.returncode}").splitlines()[0]
+        return None, err_msg
+    labels = [
+        line.strip()
+        for line in res.stdout.splitlines()
+        if line.strip().startswith("runbook:")
+    ]
+    return labels, None
+
+
+def check_gh_pr_autoclose(args, cwd, default_repo=None):
+    idx = 0
+    n = len(args)
+    while idx < n:
+        tok = args[idx]
+        if tok in ("-R", "--repo"):
+            idx += 2
+            continue
+        if tok.startswith("-R") and len(tok) > 2 and not tok.startswith("--"):
+            idx += 1
+            continue
+        if tok.startswith("--repo="):
+            idx += 1
+            continue
+        if tok in ("--hostname",):
+            idx += 2
+            continue
+        if tok.startswith("--hostname="):
+            idx += 1
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        break
+    rest = args[idx:]
+    if len(rest) < 2 or rest[0] != "pr" or rest[1] not in ("create", "edit"):
+        return None
+
+    repo, body, body_file = parse_gh_repo_and_body(args, default_repo=default_repo)
+    texts = []
+    if isinstance(body, str) and body:
+        texts.append(body)
+    if body_file:
+        file_text, err = read_body_file(body_file, cwd)
+        if err:
+            return format_deny(
+                f"blocked 'gh pr {rest[1]}' with --body-file {body_file!r}.",
+                f"{err} (fail-closed).",
+                'gh pr create --body "Refs #<n>"',
+            )
+        texts.append(file_text)
+
+    issue_nums = []
+    for text in texts:
+        for issue_num in autoclose_issue_numbers(text):
+            if issue_num not in issue_nums:
+                issue_nums.append(issue_num)
+    if not issue_nums:
+        return None
+
+    for issue_num in issue_nums:
+        labels, err = lookup_runbook_labels(issue_num, repo, cwd)
+        refs_hint = f'gh pr {rest[1]} --body "Refs #{issue_num}"'
+        if repo:
+            refs_hint = f"{refs_hint} --repo {repo}"
+        if err:
+            return format_deny(
+                f"blocked 'gh pr {rest[1]}' autoclose of #{issue_num}.",
+                f"unable to verify runbook:* labels ({err}) (fail-closed).",
+                refs_hint,
+            )
+        if labels:
+            joined = ", ".join(labels)
+            return format_deny(
+                f"blocked 'gh pr {rest[1]}' autoclose of #{issue_num}.",
+                f"issue #{issue_num} carries {joined}; GitHub would close it before Step 13.",
+                refs_hint,
+            )
     return None
 
 
@@ -700,7 +949,10 @@ def inspect_command(command_text, effective_cwd, owo_home):
             elif subcmd == "worktree":
                 reason = check_git_worktree(sub_args, h)
         elif cmd_base == "gh":
-            reason = check_gh_issue_close(tokens[1:], current_cwd, default_repo=env_vars.get("GH_REPO"))
+            gh_repo = env_vars.get("GH_REPO")
+            reason = check_gh_issue_close(tokens[1:], current_cwd, default_repo=gh_repo)
+            if not reason:
+                reason = check_gh_pr_autoclose(tokens[1:], current_cwd, default_repo=gh_repo)
 
         if reason:
             return reason
@@ -730,7 +982,14 @@ def main():
     if command_text is None:
         command_text = ""
     if not isinstance(command_text, str):
-        emit_deny(mode, "git-guard: shell command must be a string (fail-closed)")
+        emit_deny(
+            mode,
+            format_deny(
+                "blocked shell command.",
+                "git-guard requires a string command (fail-closed).",
+                "retry with a string command payload.",
+            ),
+        )
 
     if not command_text.strip():
         emit_allow()

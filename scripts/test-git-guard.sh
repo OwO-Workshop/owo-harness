@@ -38,8 +38,15 @@ import sys
 root = sys.argv[1]
 with open(os.path.join(root, "hooks.json"), "r", encoding="utf-8") as fh:
     hj = json.load(fh)
-sg_hooks = hj["owo-secret-guard"]["PreToolUse"][0]["hooks"]
-assert any(item.get("command") == "./scripts/git-guard.sh agy" for item in sg_hooks), sg_hooks
+pre = hj["owo-secret-guard"]["PreToolUse"]
+assert isinstance(pre, list) and len(pre) == 2, pre
+assert pre[0]["matcher"] == (
+    "read_file|view_file|edit_file|write_file|write_to_file|"
+    "replace_file_content|multi_replace_file_content|grep_search|find_by_name|run_command"
+), pre[0]
+assert all(item.get("command") != "./scripts/git-guard.sh agy" for item in pre[0]["hooks"]), pre[0]
+assert pre[1]["matcher"] == "run_command", pre[1]
+assert any(item.get("command") == "./scripts/git-guard.sh agy" for item in pre[1]["hooks"]), pre[1]
 
 with open(os.path.join(root, "hooks/claude-codex-hooks.json"), "r", encoding="utf-8") as fh:
     cch = json.load(fh)
@@ -91,12 +98,33 @@ make_repo "$repo_feat" "jd/70-feature"
 make_repo "$repo_other" "other/feature"
 git -C "$repo_feat" tag v1.0.0
 
-# Fake gh CLI for testing gh issue close label lookup
-cat > "$test_bin/gh" <<'EOF'
+# Fake gh CLI for testing gh issue close label lookup and PR autoclose checks
+gh_call_log="$scratch_dir/gh-calls.log"
+: > "$gh_call_log"
+cat > "$test_bin/gh" <<EOF
 #!/bin/bash
-if [ "${1:-}" = "issue" ] && [ "${2:-}" = "view" ]; then
-    issue="${3:-}"
-    case "$issue" in
+printf '%s\n' "\$*" >> "$gh_call_log"
+args=("\$@")
+# Skip leading -R/--repo so both 'gh issue view' and 'gh -R owner/repo issue view' work.
+while [ "\${#args[@]}" -gt 0 ]; do
+    case "\${args[0]}" in
+        -R|--repo)
+            args=("\${args[@]:2}")
+            ;;
+        --repo=*)
+            args=("\${args[@]:1}")
+            ;;
+        -R*)
+            args=("\${args[@]:1}")
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+if [ "\${args[0]:-}" = "issue" ] && [ "\${args[1]:-}" = "view" ]; then
+    issue="\${args[2]:-}"
+    case "\$issue" in
         70|https://github.com/owner/repo/issues/70)
             printf 'enhancement\nrunbook:07-pr\n'
             exit 0
@@ -114,6 +142,14 @@ fi
 exit 0
 EOF
 chmod +x "$test_bin/gh"
+
+gh_call_count() {
+    wc -l < "$gh_call_log" | tr -d ' '
+}
+
+reset_gh_calls() {
+    : > "$gh_call_log"
+}
 
 run_guard() {
     local mode="$1"
@@ -339,6 +375,51 @@ BRANCH_HANDLE="jd" # inline comment
 EOF
 check "git-guard parses quoted BRANCH_HANDLE with inline comment" is_zero_stdout "$(run_guard claude "$test_owo_comment" "$(claude_bash_json "$repo_main" 'git switch -c jd/70-ok')")"
 check "git-guard enforces quoted BRANCH_HANDLE with inline comment" is_claude_deny "$(run_guard claude "$test_owo_comment" "$(claude_bash_json "$repo_main" 'git switch -c bad-branch')")" "RULE-033"
+
+# ---------------------------------------------------------------------------
+# 9. PR autoclose guard: Closes/Fixes/Resolves #N on runbook:* issues
+# ---------------------------------------------------------------------------
+
+body_runbook="$scratch_dir/body-runbook.md"
+body_refs="$scratch_dir/body-refs.md"
+body_fenced="$scratch_dir/body-fenced.md"
+body_ok="$scratch_dir/body-ok.md"
+printf 'Closes #70\n' > "$body_runbook"
+printf 'Refs #70\n' > "$body_refs"
+printf '```\nCloses #70\n```\nRefs #70\n' > "$body_fenced"
+printf 'Fixes #99\n' > "$body_ok"
+mkdir -p "$test_home/.ssh"
+printf 'Closes #70\n' > "$test_home/.ssh/id_rsa"
+
+reset_gh_calls
+check "git-guard blocks gh pr create --body Closes #70 on runbook issue" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'gh pr create --body "Closes #70"')")" "What:" "Refs #70"
+check "git-guard blocks gh pr create -b Fixes #70 (agy)" is_agy_deny "$(run_guard agy "$test_owo" "$(agy_cmd_json "$repo_feat" 'gh pr create -b "Fixes #70"')")" "Cause:" "Refs #70"
+check "git-guard blocks gh pr edit --body Resolves #70" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'gh pr edit 12 --body "Resolves #70"')")" "Refs #70"
+check "git-guard blocks gh pr create --body-file with Closes #70" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" "gh pr create --body-file $body_runbook")")" "Refs #70"
+check "git-guard blocks gh pr create -F body file with Closes #70" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" "gh pr create -F $body_runbook")")" "Refs #70"
+check "git-guard deny message uses What/Cause/Fix" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" 'git commit -m bad')")" "What:" "Cause:" 
+check "git-guard deny message includes Fix:" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_main" 'git commit -m bad')")" "Fix:"
+
+reset_gh_calls
+check "git-guard allows gh pr create --body Refs #70 with zero stdout" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'gh pr create --body "Refs #70"')")"
+check "git-guard makes 0 gh calls for Refs #70" [ "$(gh_call_count)" = "0" ]
+
+reset_gh_calls
+check "git-guard allows fenced Closes #70 with zero stdout" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" "gh pr create --body-file $body_fenced")")"
+check "git-guard makes 0 gh calls for fenced autoclose keywords" [ "$(gh_call_count)" = "0" ]
+
+reset_gh_calls
+check "git-guard allows gh pr create --body-file Refs #70" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" "gh pr create --body-file $body_refs")")"
+check "git-guard makes 0 gh calls for body-file Refs #70" [ "$(gh_call_count)" = "0" ]
+
+check "git-guard allows non-runbook Fixes #99" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'gh pr create --body "Fixes #99"')")"
+check "git-guard allows non-runbook body-file Fixes #99" is_zero_stdout "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" "gh pr create --body-file $body_ok")")"
+check "git-guard fails closed when gh issue view fails on PR autoclose" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'gh pr create --body "Closes #404"')")" "fail-closed" "Refs #404"
+check "git-guard blocks gh pr create --repo owner/repo --body Closes #70" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'gh pr create --repo owner/repo --body "Closes #70"')")" "Refs #70" "--repo owner/repo"
+check "git-guard blocks GH_REPO=owner/repo gh pr create --body Closes #70" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'GH_REPO=owner/repo gh pr create --body "Closes #70"')")" "Refs #70" "--repo owner/repo"
+check "git-guard blocks gh --hostname github.com pr create --body Closes #70" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" 'gh --hostname github.com pr create --body "Closes #70"')")" "Refs #70"
+check "git-guard fails closed on secret --body-file without reading it" is_claude_deny "$(run_guard claude "$test_owo" "$(claude_bash_json "$repo_feat" "gh pr create --body-file $test_home/.ssh/id_rsa")")" "fail-closed"
+check "git-guard left no __pycache__ beside git_guard.py" test ! -d "$repo_root/scripts/lib/__pycache__"
 
 # ---------------------------------------------------------------------------
 # Summary

@@ -111,7 +111,7 @@ is_agy_allow() {
 repo_dir="$guard_owo/repos/ref-repo"
 repo_file="$repo_dir/README.md"
 
-check "blocks > redirect into repo_dirs (claude)" is_claude_deny "$(run_guard claude "$(claude_bash_json "echo hi > $repo_file")")" "RULE-039" "pull -q --ff-only"
+check "blocks > redirect into repo_dirs (claude)" is_claude_deny "$(run_guard claude "$(claude_bash_json "echo hi > $repo_file")")" "RULE-039" "pull -q --ff-only" "What:" "Cause:" "Fix:"
 check "blocks >> redirect into repo_dirs (claude)" is_claude_deny "$(run_guard claude "$(claude_bash_json "echo hi >> $repo_file")")" "RULE-039" "read-only"
 check "blocks > redirect into repo_dirs (agy)" is_agy_deny "$(run_guard agy "$(agy_cmd_json "echo hi > $repo_file")")" "RULE-039" "pull -q --ff-only"
 check "blocks >| clobber redirect into repo_dirs" is_claude_deny "$(run_guard claude "$(claude_bash_json "echo hi >| $repo_file")")" "RULE-039"
@@ -245,6 +245,7 @@ check "allows subshell cd into repo_dirs followed by write in project dir" is_cl
 
 check "allows normal mutations in project dir" is_claude_allow "$(run_guard claude "$(claude_bash_json "echo hi > $guard_proj/out.txt && rm $guard_proj/out.txt")")"
 check "allows normal git commit in project dir" is_claude_allow "$(run_guard claude "$(claude_bash_json "git -C $guard_proj commit -m 'ok'")")"
+check "secret-guard left no __pycache__ beside secret_guard.py" test ! -d "$repo_root/scripts/lib/__pycache__"
 
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed [$shell_bin]"

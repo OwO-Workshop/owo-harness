@@ -162,9 +162,6 @@ async function runSessionChecks(cwd: string): Promise<string | null> {
     }
     const stderr = res.stderr.trim();
     if (res.code !== 0) {
-      if (res.code === 2 && stderr.includes("invalid mode 'pi'")) {
-        return null;
-      }
       const detail = stderr ? `: ${stderr}` : res.signal ? ` (signal ${res.signal})` : '';
       process.stderr.write(`owo-guard: session-checks.sh exited with code ${res.code ?? 'null'}${detail}\n`);
       return null;

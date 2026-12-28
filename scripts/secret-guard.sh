@@ -31,4 +31,5 @@ if [ -f "$default_root/tools/lib/owo-home.sh" ]; then
     . "$default_root/tools/lib/owo-home.sh" || OWO_HOME="${OWO_HOME:-}"
 fi
 
-exec python3 "$script_dir/lib/secret_guard.py" "$explicit_mode" "$plugin_root" "${OWO_HOME:-}"
+export PYTHONDONTWRITEBYTECODE=1
+exec python3 -B "$script_dir/lib/secret_guard.py" "$explicit_mode" "$plugin_root" "${OWO_HOME:-}"
