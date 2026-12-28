@@ -87,6 +87,7 @@ OwO-Workshop/owo-harness/
 │   ├── agent-fuzzing/{SKILL.md,DIALS.md}
 │   ├── harness-setup/SKILL.md
 │   ├── wipe-agent-context/SKILL.md
+│   ├── explainer-video/SKILL.md
 │   └── drive-to-clean-slate/SKILL.md
 └── tools/                              # Existing tools kept untouched (candidate for future OwO Mux integration)
     ├── lib/owo-home.sh
@@ -130,7 +131,7 @@ OwO-Workshop/owo-harness/
 
 - **Disposition (`DEC-1`):** `programmers-almanac` remains an independent optional plugin — never bundled into `owo-harness` and never pinned as a required dependency in `.claude-plugin/marketplace.json` or `.claude-plugin/plugin.json`.
 - **Direct mechanism ownership:** Its concrete mechanisms live directly in `owo-harness` guides, skills, hooks, templates (`templates/repo/project-brief.md`, `templates/repo/spec.md`), and tools so core workflows carry zero required third-party plugin coupling.
-- **Quantitative context-diet cap rationale:** `scripts/test-context-diet.sh` enforces `<= 160 B` per visible skill frontmatter `description:` and `<= 1,050 B` total across all visible skills (currently `1,003 B` across 8 visible skills, leaving `47 B` headroom). Bundling or requiring `programmers-almanac` (`205 B` description > `<= 160 B` per-skill cap and pushing total visible skill descriptions over the `<= 1,050 B` cap) would breach both CI ceilings.
+- **Quantitative context-diet cap rationale:** `scripts/test-context-diet.sh` enforces `<= 160 B` per visible skill frontmatter `description:` and `<= 1,050 B` total across all visible skills (currently `1,003 B` across 8 visible skills, leaving `47 B` headroom). Bundling or requiring `programmers-almanac` (`205 B` baseline — `229 B` in v3 — exceeding the `<= 160 B` per-skill cap and pushing total visible skill descriptions over the `<= 1,050 B` cap) would breach both CI ceilings.
 
 ---
 
