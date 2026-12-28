@@ -290,4 +290,19 @@ if grep -q 'five ADR-0001' "$checker"; then
 fi
 grep -q 'three ADR-0001' "$checker"
 
+# 19. --json argparse failure still emits the JSON contract
+set +e
+json_args_out="$(python3 "$checker" --json --bogus 2>"$tmp_dir/json-args.err")"
+json_args_exit=$?
+set -e
+if [ "$json_args_exit" -ne 2 ]; then
+    echo "FAIL: expected --json invalid args to exit 2, got $json_args_exit" >&2
+    exit 1
+fi
+if [ -s "$tmp_dir/json-args.err" ]; then
+    echo "FAIL: --json invalid args wrote stderr" >&2
+    exit 1
+fi
+assert_json_contract "invalid args" 2 "$json_args_out"
+
 echo "test-override-ratchet.sh: all checks passed."

@@ -257,10 +257,29 @@ def measure_loc(repo_root: pathlib.Path, rel_path: str, json_mode: bool = False)
         return None
 
 
+class JsonAwareParser(argparse.ArgumentParser):
+    """ArgumentParser that stays quiet on stderr when `--json` was requested."""
+
+    def __init__(self, json_requested: bool, **kwargs) -> None:
+        """Stores whether this invocation asked for JSON output."""
+        super().__init__(**kwargs)
+        self.json_requested = json_requested
+
+    def error(self, message: str) -> None:
+        """Exits 2; JSON mode skips the human usage text."""
+        if self.json_requested:
+            raise SystemExit(2)
+        super().error(message)
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     """Parses CLI flags for `--repo-root`, `--config`, and `--json`."""
     default_root = pathlib.Path(__file__).resolve().parent.parent
-    parser = argparse.ArgumentParser(description="ADR-0001 override governance ratchet gate.")
+    json_requested = "--json" in argv
+    parser = JsonAwareParser(
+        json_requested,
+        description="ADR-0001 override governance ratchet gate.",
+    )
     parser.add_argument(
         "--repo-root",
         type=pathlib.Path,
@@ -278,7 +297,26 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Emit one JSON result object on stdout.",
     )
-    return parser.parse_args(argv)
+    try:
+        return parser.parse_args(argv)
+    except SystemExit as exc:
+        if json_requested and exc.code not in (0, None):
+            emit_json(
+                False,
+                {},
+                {},
+                [
+                    make_breach(
+                        "invalid_args",
+                        "invalid command-line arguments",
+                        "argparse rejected the flags",
+                        "Pass --help and use only --repo-root, --config, and --json.",
+                    )
+                ],
+                [],
+            )
+            raise SystemExit(2) from None
+        raise
 
 
 def main(argv: list[str] | None = None) -> int:
