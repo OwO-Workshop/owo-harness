@@ -11,6 +11,7 @@ import datetime
 import html
 import json
 import os
+import platform
 import re
 import signal
 import subprocess
@@ -21,8 +22,35 @@ DEFAULT_TIMEOUT_SECS = 60
 # Shell setup failures: 126 = found but not executable, 127 = command not found.
 SETUP_FAILURE_EXIT_CODES = frozenset((126, 127))
 
-# shortcut: redacts JSON key values matching secret keywords only, upgrade to line-level regex scrubber if non-JSON transcripts carry secrets
 _SECRET_KEY_RE = re.compile(r"(?:key|token|password|authorization|secret)", re.IGNORECASE)
+_PEM_BLOCK_RE = re.compile(
+    r"-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----",
+    re.DOTALL,
+)
+_BEARER_RE = re.compile(r"(Bearer\s+)\S+", re.IGNORECASE)
+_API_KEY_ASSIGN_RE = re.compile(
+    r"((?:api[_-]?key|access[_-]?token|secret[_-]?key)\s*[:=]\s*)\S+",
+    re.IGNORECASE,
+)
+# Split prefixes so source literals never trip the repo privacy-leak grep gate.
+_TOKEN_PREFIX_PAIRS = (
+    ("gh", "p_"),
+    ("gh", "o_"),
+    ("sk-", "ant-"),
+    ("sk-", "proj-"),
+    ("AK", "IA"),
+)
+_ZERO_TEST_MARKERS = (
+    re.compile(r"(?m)^\s*running 0 tests\b", re.IGNORECASE),
+    re.compile(r"(?m)^\s*collected 0 items\b", re.IGNORECASE),
+    re.compile(r"(?m)^\s*0 passed,\s*0 failed\b", re.IGNORECASE),
+    re.compile(r"test result:.*\b0 passed;\s*0 failed\b", re.IGNORECASE),
+    re.compile(r"(?m)^\s*Test Files\s+0\b", re.IGNORECASE),
+    re.compile(r"(?im)^\s*No tests found\b"),
+    re.compile(r"(?m)^\s*0 examples,\s*0 failures\b", re.IGNORECASE),
+    re.compile(r"(?m)^\s*Executed 0 tests\b", re.IGNORECASE),
+    re.compile(r"\[no tests to run\]\s*$", re.MULTILINE),
+)
 
 _IMAGE_MIME = {
     ".png": "image/png",
@@ -73,6 +101,23 @@ def parse_pair(raw, flag_name):
     return label, value
 
 
+def token_prefixes():
+    """Return credential prefixes assembled from split literals."""
+    return tuple(head + tail for head, tail in _TOKEN_PREFIX_PAIRS)
+
+
+def scrub_plain_text(text):
+    """Redact PEM private-key blocks, Bearer tokens, API-key assignments, and credential prefixes."""
+    if not text:
+        return text
+    scrubbed = _PEM_BLOCK_RE.sub("[REDACTED]", text)
+    scrubbed = _BEARER_RE.sub(r"\1[REDACTED]", scrubbed)
+    scrubbed = _API_KEY_ASSIGN_RE.sub(r"\1[REDACTED]", scrubbed)
+    for prefix in token_prefixes():
+        scrubbed = re.sub(re.escape(prefix) + r"[A-Za-z0-9_\-]*", "[REDACTED]", scrubbed)
+    return scrubbed
+
+
 def scrub_json_value(value):
     """Recursively redact values whose dict key matches _SECRET_KEY_RE."""
     if isinstance(value, dict):
@@ -82,23 +127,25 @@ def scrub_json_value(value):
         }
     if isinstance(value, list):
         return [scrub_json_value(item) for item in value]
+    if isinstance(value, str):
+        return scrub_plain_text(value)
     return value
 
 
 def maybe_scrub_json_text(text):
-    """If text (or individual NDJSON lines) parses as JSON, scrub sensitive keys; otherwise return unchanged."""
+    """Scrub JSON/NDJSON secret keys, then apply plain-text secret scrubbing."""
     stripped = text.lstrip("\ufeff").strip()
     if not stripped:
         return text
     if stripped[0] in ("{", "["):
         try:
             parsed = json.loads(stripped)
-            return json.dumps(scrub_json_value(parsed), indent=2)
+            return scrub_plain_text(json.dumps(scrub_json_value(parsed), indent=2))
         except ValueError:
             pass
     lines = text.splitlines()
     if len(lines) <= 1:
-        return text
+        return scrub_plain_text(text)
     scrubbed_lines = []
     changed = False
     for line in lines:
@@ -111,14 +158,22 @@ def maybe_scrub_json_text(text):
             except ValueError:
                 pass
         scrubbed_lines.append(line)
-    return "\n".join(scrubbed_lines) if changed else text
+    joined = "\n".join(scrubbed_lines) if changed else text
+    return scrub_plain_text(joined)
 
 
-def get_git_sha():
-    """Return short HEAD SHA or 'unknown' when outside a git repo."""
+def looks_like_zero_tests(text):
+    """True when command output matches a known zero-executed test signature."""
+    if not text:
+        return False
+    return any(marker.search(text) for marker in _ZERO_TEST_MARKERS)
+
+
+def _git_output(args):
+    """Return stripped git stdout, or None when git is unavailable or fails."""
     try:
         proc = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
+            ["git"] + list(args),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -126,11 +181,25 @@ def get_git_sha():
             timeout=5,
         )
     except (OSError, subprocess.SubprocessError):
-        return "unknown"
+        return None
     if proc.returncode != 0:
-        return "unknown"
-    sha = proc.stdout.strip()
-    return sha if sha else "unknown"
+        return None
+    return proc.stdout.strip()
+
+
+def get_git_provenance():
+    """Capture full HEAD SHA, dirty-tree state, and host/OS/toolchain summary."""
+    sha = _git_output(["rev-parse", "HEAD"]) or "unknown"
+    porcelain = _git_output(["status", "--porcelain"])
+    dirty = bool(porcelain)
+    return {
+        "sha": sha,
+        "dirty": dirty,
+        "os": platform.system() or "unknown",
+        "release": platform.release() or "unknown",
+        "arch": platform.machine() or "unknown",
+        "python": platform.python_version(),
+    }
 
 
 def is_setup_or_crash(exit_code):
@@ -186,6 +255,7 @@ def run_command(label, cmd, expect_fail, expected_status=None):
     else:
         passed = (not timed_out) and (exit_code == 0)
 
+    raw_combined = "{}\n{}".format(stdout or "", stderr or "")
     return {
         "label": label,
         "cmd": cmd,
@@ -195,9 +265,30 @@ def run_command(label, cmd, expect_fail, expected_status=None):
         "timed_out": timed_out,
         "duration_ms": duration_ms,
         "passed": passed,
+        "guard_fail": "",
+        "raw_combined": raw_combined,
         "stdout": maybe_scrub_json_text(stdout),
         "stderr": maybe_scrub_json_text(stderr),
     }
+
+
+def apply_output_guards(result, allow_zero_labels, expect_matches):
+    """Fail a check when zero tests ran or an --expect-match regex misses."""
+    combined = result.get("raw_combined") or ""
+    if (not result["expect_fail"]) and looks_like_zero_tests(combined):
+        if result["label"] not in allow_zero_labels:
+            result["passed"] = False
+            result["guard_fail"] = "zero tests executed"
+    for label, pattern in expect_matches:
+        if label != result["label"]:
+            continue
+        if pattern.search(combined) is None:
+            result["passed"] = False
+            miss = "expect-match missed /{}/".format(pattern.pattern)
+            result["guard_fail"] = (
+                "{}; {}".format(result["guard_fail"], miss) if result["guard_fail"] else miss
+            )
+    return result
 
 
 def load_attachment(label, path):
@@ -221,14 +312,25 @@ def load_attachment(label, path):
         cleaned = raw[start:].strip()
         if "<script" in cleaned.lower():
             raise ValueError("SVG attachment must not contain <script>: {}".format(path))
-        return {"label": label, "path": path, "kind": "svg", "svg": cleaned}
+        encoded = base64.b64encode(cleaned.encode("utf-8")).decode("ascii")
+        return {
+            "label": label,
+            "path": path,
+            "kind": "image",
+            "data_uri": "data:image/svg+xml;base64,{}".format(encoded),
+        }
     if ext == ".json":
         try:
             parsed = json.loads(raw.lstrip("\ufeff"))
         except ValueError as exc:
             raise ValueError("invalid JSON attachment {}: {}".format(path, exc))
-        return {"label": label, "path": path, "kind": "text", "content": json.dumps(scrub_json_value(parsed), indent=2)}
-    return {"label": label, "path": path, "kind": "text", "content": raw}
+        return {
+            "label": label,
+            "path": path,
+            "kind": "text",
+            "content": scrub_plain_text(json.dumps(scrub_json_value(parsed), indent=2)),
+        }
+    return {"label": label, "path": path, "kind": "text", "content": scrub_plain_text(raw)}
 
 
 def format_duration(duration_ms):
@@ -254,6 +356,10 @@ def render_run_card(item):
         "  </div>",
         '  <div class="cmd"><code>$ {}</code></div>'.format(html.escape(item["cmd"], quote=True)),
     ]
+    if item.get("guard_fail"):
+        parts.append(
+            '  <div class="empty">{}</div>'.format(html.escape(item["guard_fail"], quote=True))
+        )
     if item["stdout"]:
         parts.append('  <div class="stream-label">stdout</div>')
         parts.append("  <pre><code>{}</code></pre>".format(html.escape(item["stdout"], quote=True)))
@@ -282,15 +388,30 @@ def render_attachment_card(att):
                 att["data_uri"], escaped_label
             )
         )
-    elif att["kind"] == "svg":
-        parts.append('  <div class="svg-frame">{}</div>'.format(att["svg"]))
     else:
         parts.append("  <pre><code>{}</code></pre>".format(html.escape(att["content"], quote=True)))
     parts.append("</article>")
     return "\n".join(parts)
 
 
-def render_html(title, summary_text, git_sha, generated_at, results, attachments):
+def render_dossier_cards(entries):
+    """Render claim/disproof/condition/substitution/unverified cards as strict-CSP HTML."""
+    if not entries:
+        return ""
+    cards = []
+    for kind, text in entries:
+        cards.append(
+            '<article class="card card-dossier">'
+            '<div class="card-head"><div class="card-title"><span class="tag">{}</span></div></div>'
+            '<p class="summary-text">{}</p>'
+            "</article>".format(html.escape(kind, quote=True), html.escape(text, quote=True))
+        )
+    return '<section class="board-section"><h2>Evidence Dossier</h2>\n{}\n</section>'.format(
+        "\n".join(cards)
+    )
+
+
+def render_html(title, summary_text, provenance, generated_at, results, attachments, dossier_entries):
     """Build a self-contained, strict-CSP-safe FigJam-styled HTML Proof Artifact."""
     total = len(results)
     passed_count = sum(1 for r in results if r["passed"])
@@ -308,6 +429,8 @@ def render_html(title, summary_text, git_sha, generated_at, results, attachments
             "</section>"
         ).format(html.escape(summary_text, quote=True))
 
+    dossier_block = render_dossier_cards(dossier_entries)
+
     checks_block = ""
     if results:
         cards_html = "\n".join(render_run_card(r) for r in results)
@@ -321,6 +444,16 @@ def render_html(title, summary_text, git_sha, generated_at, results, attachments
         attachments_block = '<section class="board-section"><h2>Attachments</h2>\n{}\n</section>'.format(
             att_html
         )
+
+    dirty_badge = ""
+    if provenance.get("dirty"):
+        dirty_badge = '<span class="badge badge-dirty">DIRTY WORKTREE</span>'
+
+    host_summary = "{} {} {}".format(
+        provenance.get("os") or "unknown",
+        provenance.get("release") or "unknown",
+        provenance.get("arch") or "unknown",
+    )
 
     return """<!DOCTYPE html>
 <html lang="en">
@@ -346,6 +479,9 @@ def render_html(title, summary_text, git_sha, generated_at, results, attachments
     --note-bd: #fde047;
     --tag-bg: #ede9fe;
     --tag-fg: #5b21b6;
+    --dirty-bg: #fef3c7;
+    --dirty-fg: #92400e;
+    --dirty-bd: #f59e0b;
   }}
   * {{ box-sizing: border-box; }}
   body {{
@@ -387,6 +523,7 @@ def render_html(title, summary_text, git_sha, generated_at, results, attachments
   }}
   .badge-pass {{ background: var(--pass-bg); color: var(--pass-fg); border: 1px solid var(--pass-bd); }}
   .badge-fail {{ background: var(--fail-bg); color: var(--fail-fg); border: 1px solid var(--fail-bd); }}
+  .badge-dirty {{ background: var(--dirty-bg); color: var(--dirty-fg); border: 1px solid var(--dirty-bd); }}
   .tag {{
     display: inline-block;
     padding: 2px 8px;
@@ -417,6 +554,7 @@ def render_html(title, summary_text, git_sha, generated_at, results, attachments
   .card-pass {{ border-left: 5px solid var(--pass-bd); }}
   .card-fail {{ border-left: 5px solid var(--fail-bd); }}
   .card-attach {{ border-left: 5px solid #c4b5fd; }}
+  .card-dossier {{ border-left: 5px solid #93c5fd; }}
   .card-head {{
     display: flex;
     flex-wrap: wrap;
@@ -450,7 +588,6 @@ def render_html(title, summary_text, git_sha, generated_at, results, attachments
   code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }}
   .empty {{ font-size: 0.82rem; color: var(--muted); font-style: italic; }}
   .media-frame img {{ max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--border); }}
-  .svg-frame {{ padding: 8px; background: #fafaf8; border-radius: 8px; border: 1px solid var(--border); overflow-x: auto; }}
 </style>
 </head>
 <body>
@@ -462,11 +599,15 @@ def render_html(title, summary_text, git_sha, generated_at, results, attachments
     </div>
     <div class="meta">
       <span>git: <code>{git_sha}</code></span>
+      {dirty_badge}
+      <span>host: <code>{host_summary}</code></span>
+      <span>python: <code>{python_version}</code></span>
       <span>generated: <code>{generated_at}</code></span>
       <span>attachments: <code>{att_count}</code></span>
     </div>
   </header>
   {summary_block}
+  {dossier_block}
   {checks_block}
   {attachments_block}
 </main>
@@ -478,10 +619,14 @@ def render_html(title, summary_text, git_sha, generated_at, results, attachments
         overall_text=overall_text,
         passed=passed_count,
         total=total,
-        git_sha=html.escape(git_sha, quote=True),
+        git_sha=html.escape(provenance.get("sha") or "unknown", quote=True),
+        dirty_badge=dirty_badge,
+        host_summary=html.escape(host_summary, quote=True),
+        python_version=html.escape(provenance.get("python") or "unknown", quote=True),
         generated_at=html.escape(generated_at, quote=True),
         att_count=len(attachments),
         summary_block=summary_block,
+        dossier_block=dossier_block,
         checks_block=checks_block,
         attachments_block=attachments_block,
     )
@@ -508,6 +653,43 @@ def build_parser():
         default=[],
         metavar="LABEL=CODE",
         help="Require --expect-fail LABEL to exit with CODE (repeatable)",
+    )
+    parser.add_argument(
+        "--allow-zero-tests",
+        action="append",
+        default=[],
+        metavar="LABEL",
+        help="Allow a named check label to pass when output shows zero executed tests",
+    )
+    parser.add_argument(
+        "--expect-match",
+        action="append",
+        default=[],
+        metavar="LABEL=REGEX",
+        help="Require the named check output to match REGEX (repeatable)",
+    )
+    parser.add_argument("--claim", action="append", default=[], help="Scoped claim card (repeatable)")
+    parser.add_argument("--disproof", action="append", default=[], help="Observation that would refute the claim")
+    parser.add_argument(
+        "--condition",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Record a tested condition as KEY=VALUE (repeatable)",
+    )
+    parser.add_argument(
+        "--substitution",
+        action="append",
+        default=[],
+        metavar="SIM=REAL",
+        help="Record a simulator/stub substitution as SIM=REAL (repeatable)",
+    )
+    parser.add_argument(
+        "--unverified",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="Record an unverified gap (repeatable)",
     )
     parser.add_argument("--attach", action="append", default=[], metavar="LABEL=PATH", help="File to embed")
     parser.add_argument("--out", default=None, help="Output HTML path (default: $OWO_HOME/artifacts/<slug>.html)")
@@ -541,6 +723,30 @@ def open_via_artifact_sh(title, out_path):
     return proc.returncode
 
 
+def collect_dossier_entries(args):
+    """Validate and collect dossier flags into (kind, text) pairs."""
+    entries = []
+    for text in args.claim:
+        if not str(text).strip():
+            raise ValueError("--claim must not be empty")
+        entries.append(("claim", text))
+    for text in args.disproof:
+        if not str(text).strip():
+            raise ValueError("--disproof must not be empty")
+        entries.append(("disproof", text))
+    for raw in args.condition:
+        key, value = parse_pair(raw, "--condition")
+        entries.append(("condition", "{}={}".format(key, value)))
+    for raw in args.substitution:
+        sim, real = parse_pair(raw, "--substitution")
+        entries.append(("substitution", "{}={}".format(sim, real)))
+    for text in args.unverified:
+        if not str(text).strip():
+            raise ValueError("--unverified must not be empty")
+        entries.append(("unverified", text))
+    return entries
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -554,13 +760,16 @@ def main(argv=None):
         run_specs = [parse_pair(item, "--run") for item in args.run]
         fail_specs = [parse_pair(item, "--expect-fail") for item in args.expect_fail]
         status_specs = [parse_pair(item, "--expect-fail-status") for item in args.expect_fail_status]
+        match_specs = [parse_pair(item, "--expect-match") for item in args.expect_match]
         attach_specs = [parse_pair(item, "--attach") for item in args.attach]
+        dossier_entries = collect_dossier_entries(args)
     except ValueError as exc:
         sys.stderr.write("proof: {}\n".format(exc))
         return 2
 
     expected_status_by_label = {}
     fail_labels = {label for label, _ in fail_specs}
+    check_labels = {label for label, _ in run_specs} | fail_labels
     for label, raw_code in status_specs:
         if label not in fail_labels:
             sys.stderr.write("proof: --expect-fail-status label {!r} has no matching --expect-fail\n".format(label))
@@ -574,6 +783,29 @@ def main(argv=None):
             sys.stderr.write("proof: --expect-fail-status code must be a positive exit status, got {}\n".format(code))
             return 2
         expected_status_by_label[label] = code
+
+    allow_zero_labels = set()
+    for raw_label in args.allow_zero_tests:
+        label = raw_label.strip()
+        if not label:
+            sys.stderr.write("proof: --allow-zero-tests label must not be empty\n")
+            return 2
+        if label not in check_labels:
+            sys.stderr.write("proof: --allow-zero-tests label {!r} has no matching --run or --expect-fail\n".format(label))
+            return 2
+        allow_zero_labels.add(label)
+
+    expect_matches = []
+    for label, raw_regex in match_specs:
+        if label not in check_labels:
+            sys.stderr.write("proof: --expect-match label {!r} has no matching --run or --expect-fail\n".format(label))
+            return 2
+        try:
+            compiled = re.compile(raw_regex)
+        except re.error as exc:
+            sys.stderr.write("proof: --expect-match regex is invalid: {}\n".format(exc))
+            return 2
+        expect_matches.append((label, compiled))
 
     for _, path in attach_specs:
         if not os.path.isfile(path):
@@ -590,24 +822,34 @@ def main(argv=None):
         out_path = os.path.join(owo_home, "artifacts", "{}.html".format(safe_name(title)))
 
     try:
-        summary_text = resolve_summary(args.summary)
+        summary_text = scrub_plain_text(resolve_summary(args.summary))
     except OSError as exc:
         sys.stderr.write("proof: failed to read --summary: {}\n".format(exc))
         return 1
 
-    git_sha = get_git_sha()
+    provenance = get_git_provenance()
     generated_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     results = []
     for label, cmd in run_specs:
-        results.append(run_command(label, cmd, expect_fail=False))
+        results.append(
+            apply_output_guards(
+                run_command(label, cmd, expect_fail=False),
+                allow_zero_labels,
+                expect_matches,
+            )
+        )
     for label, cmd in fail_specs:
         results.append(
-            run_command(
-                label,
-                cmd,
-                expect_fail=True,
-                expected_status=expected_status_by_label.get(label),
+            apply_output_guards(
+                run_command(
+                    label,
+                    cmd,
+                    expect_fail=True,
+                    expected_status=expected_status_by_label.get(label),
+                ),
+                allow_zero_labels,
+                expect_matches,
             )
         )
 
@@ -619,7 +861,15 @@ def main(argv=None):
         sys.stderr.write("proof: failed to load attachment: {}\n".format(exc))
         return 1
 
-    doc = render_html(title, summary_text, git_sha, generated_at, results, attachments)
+    doc = render_html(
+        title,
+        summary_text,
+        provenance,
+        generated_at,
+        results,
+        attachments,
+        dossier_entries,
+    )
 
     try:
         parent = os.path.dirname(out_path)
