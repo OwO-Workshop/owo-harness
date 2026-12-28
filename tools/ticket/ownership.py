@@ -845,6 +845,9 @@ def cmd_claim(args, explicit_repo, flags, root):
                 f"GitHub projection failed ({proj_err.message}); rolled back claim ref for #{issue}",
             ) from proj_err
 
+    if args.json:
+        print(json.dumps({**payload, "action": "claim", "status": "claimed", "issue": issue}))
+        return
     exp_label = expires_at_iso or "indefinite"
     print(f"claimed #{issue} actor={my_actor} type={actor_type} epoch={lease_epoch} expires={exp_label}")
 
@@ -890,6 +893,20 @@ def cmd_handoff(args, explicit_repo):
         new_oid = store.create_claim_commit(payload, parent_oid=observed_oid)
         store.cas_push(issue, new_oid, observed_oid, conflict_code=EXIT_LOST)
 
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    **payload,
+                    "action": "handoff",
+                    "status": "handed_off",
+                    "from_actor": current_actor,
+                    "to_actor": to_actor,
+                    "issue": issue,
+                }
+            )
+        )
+        return
     print(
         f"handed off #{issue} from={current_actor} to={to_actor} "
         f"driver={driver} epoch={new_epoch} expires={expires_at_iso}"
@@ -913,6 +930,9 @@ def cmd_renew(args, explicit_repo):
                 f"claim lost: #{issue} is now owned by {existing.get('actor')} (epoch {existing.get('lease_epoch')})",
             )
         if existing.get("actor_type") == "human":
+            if args.json:
+                print(json.dumps({**existing, "action": "renew", "status": "renewed", "issue": issue}))
+                return
             print(f"renewed #{issue} actor={my_actor} epoch={existing.get('lease_epoch')} expires=indefinite")
             return
         if is_claim_expired(existing, now):
@@ -925,6 +945,9 @@ def cmd_renew(args, explicit_repo):
         new_oid = store.create_claim_commit(payload, parent_oid=observed_oid)
         store.cas_push(issue, new_oid, observed_oid, conflict_code=EXIT_LOST)
 
+    if args.json:
+        print(json.dumps({**payload, "action": "renew", "status": "renewed", "issue": issue}))
+        return
     print(f"renewed #{issue} actor={my_actor} epoch={existing.get('lease_epoch')} expires={expires_at_iso}")
 
 
@@ -941,17 +964,30 @@ def cmd_release(args, explicit_repo, flags):
 
     with GitClaimStore(explicit_repo) as store:
         observed_oid, existing = store.fetch_claim(issue)
+        owner_actor = existing.get("actor") if existing is not None else None
+        if args.if_owned and (existing is None or (not args.force and owner_actor != my_actor)):
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "action": "release",
+                            "status": "noop",
+                            "issue": issue,
+                            "actor": my_actor,
+                            "actor_type": None,
+                            "driver": None,
+                            "lease_epoch": None,
+                            "expires_at": None,
+                            "branch": None,
+                        }
+                    )
+                )
+            return
         if existing is None:
-            if args.if_owned:
-                return
             if args.force:
                 raise TicketError(EXIT_NOT_FOUND, f"#{issue} is not claimed")
             raise TicketError(EXIT_LOST, f"claim lost: #{issue} is already unclaimed")
-
-        owner_actor = existing.get("actor")
         if not args.force and owner_actor != my_actor:
-            if args.if_owned:
-                return
             raise TicketError(
                 EXIT_LOST,
                 f"claim lost: #{issue} is owned by {owner_actor} (epoch {existing.get('lease_epoch')})",
@@ -965,6 +1001,20 @@ def cmd_release(args, explicit_repo, flags):
         )
         gh_run("issue", "comment", str(issue), *flags, "--body", comment)
 
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    **existing,
+                    "action": "release",
+                    "status": "released",
+                    "issue": issue,
+                    "released_by": my_actor,
+                    "forced": bool(args.force),
+                }
+            )
+        )
+        return
     print(f"released #{issue} actor={owner_actor} epoch={existing.get('lease_epoch')}")
 
 
@@ -975,12 +1025,31 @@ def cmd_verify(args, explicit_repo, root):
     ttl = resolve_ttl(args.ttl, "agent") if args.renew else None
 
     now = utc_now()
+    verified_payload = None
+    renewed_claim = False
     with GitClaimStore(explicit_repo) as store:
         observed_oid, existing = store.fetch_claim(issue)
         if existing is None:
             if args.allow_closed_unclaimed:
                 row = get_issue(root, issue)
                 if str(row.get("state", "")).lower() == "closed":
+                    if args.json:
+                        print(
+                            json.dumps(
+                                {
+                                    "action": "verify",
+                                    "status": "closed_unclaimed",
+                                    "issue": issue,
+                                    "actor": None,
+                                    "actor_type": None,
+                                    "driver": None,
+                                    "lease_epoch": None,
+                                    "expires_at": None,
+                                    "branch": None,
+                                }
+                            )
+                        )
+                        return
                     print(f"verify OK #{issue} (closed, unclaimed)")
                     return
             raise TicketError(EXIT_CONFLICT, f"#{issue} is unclaimed; run 'ticket.sh claim {issue}' first")
@@ -1015,13 +1084,29 @@ def cmd_verify(args, explicit_repo, root):
         if foreign:
             raise TicketError(EXIT_LOST, f"claim lost: #{issue} was reassigned on GitHub to {', '.join(foreign)}")
 
+        verified_payload = existing
         if args.renew and existing.get("actor_type") == "agent":
             expires_at_iso = format_iso(now + timedelta(minutes=ttl))
             payload = {**existing, "expires_at": expires_at_iso}
             new_oid = store.create_claim_commit(payload, parent_oid=observed_oid)
             store.cas_push(issue, new_oid, observed_oid, conflict_code=EXIT_LOST)
+            verified_payload = payload
+            renewed_claim = True
 
-    print(f"verify OK #{issue} actor={my_actor} epoch={existing.get('lease_epoch')}")
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    **verified_payload,
+                    "action": "verify",
+                    "status": "ok",
+                    "renewed": renewed_claim,
+                    "issue": issue,
+                }
+            )
+        )
+        return
+    print(f"verify OK #{issue} actor={my_actor} epoch={verified_payload.get('lease_epoch')}")
 
 
 def cmd_who(args, explicit_repo, root):
@@ -1110,6 +1195,7 @@ def build_parser():
     p_claim.add_argument("--reason", default=None)
     p_claim.add_argument("--adopt-existing", action="store_true")
     p_claim.add_argument("--include-others", action="store_true")
+    p_claim.add_argument("--json", action="store_true")
     p_claim.add_argument("--repo", default=None)
 
     p_handoff = sub.add_parser("handoff")
@@ -1119,12 +1205,14 @@ def build_parser():
     p_handoff.add_argument("--reason", required=True)
     p_handoff.add_argument("--ttl", default=None)
     p_handoff.add_argument("--actor", default=None)
+    p_handoff.add_argument("--json", action="store_true")
     p_handoff.add_argument("--repo", default=None)
 
     p_renew = sub.add_parser("renew")
     p_renew.add_argument("issue")
     p_renew.add_argument("--ttl", default=None)
     p_renew.add_argument("--actor", default=None)
+    p_renew.add_argument("--json", action="store_true")
     p_renew.add_argument("--repo", default=None)
 
     p_release = sub.add_parser("release")
@@ -1133,6 +1221,7 @@ def build_parser():
     p_release.add_argument("--force", action="store_true")
     p_release.add_argument("--reason", default=None)
     p_release.add_argument("--if-owned", action="store_true")
+    p_release.add_argument("--json", action="store_true")
     p_release.add_argument("--repo", default=None)
 
     p_verify = sub.add_parser("verify")
@@ -1141,6 +1230,7 @@ def build_parser():
     p_verify.add_argument("--ttl", default=None)
     p_verify.add_argument("--renew", action="store_true")
     p_verify.add_argument("--allow-closed-unclaimed", action="store_true")
+    p_verify.add_argument("--json", action="store_true")
     p_verify.add_argument("--repo", default=None)
 
     p_who = sub.add_parser("who")

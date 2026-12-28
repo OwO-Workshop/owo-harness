@@ -1,38 +1,21 @@
 // OwO Harness OpenCode plugin (zero external dependencies).
 // Serves both OpenCode V2 (`id` + `setup`) and V1 (`server()`).
 
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { enforceToolGuards } from '../../scripts/lib/js/guard-bridge.mjs';
+import { createStderrLogger } from '../../scripts/lib/js/runtime-helpers.mjs';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = path.resolve(currentDir, '../..');
 const rulesFilePath = path.join(pluginRoot, 'rules', 'AGENTS.md');
 const skillsDirectoryPath = path.join(pluginRoot, 'skills');
-const secretGuardPath = path.join(pluginRoot, 'scripts', 'secret-guard.sh');
-const gitGuardPath = path.join(pluginRoot, 'scripts', 'git-guard.sh');
-const GUARD_TIMEOUT_MS = 5000;
+/** OpenCode built-in tools only honor `workdir`; unsupported `cwd`/`Cwd` overrides fail closed. */
+const OPENCODE_CWD_KEYS = Object.freeze(['workdir']);
+const logErr = createStderrLogger('owo-harness');
 
-const OPENCODE_TOOL_MAP = Object.freeze(
-  Object.assign(Object.create(null), {
-    bash: 'Bash',
-    shell: 'Bash',
-    read: 'Read',
-    write: 'Write',
-    edit: 'Edit',
-    multiedit: 'MultiEdit',
-    notebookedit: 'NotebookEdit',
-    grep: 'Grep',
-    glob: 'Glob',
-    list: 'Glob',
-    ls: 'Glob',
-    patch: 'apply_patch',
-    apply_patch: 'apply_patch',
-  }),
-);
-
+/** Reads `rules/AGENTS.md` and expands `__PLUGIN_ROOT__` to the installed harness root. */
 function loadExpandedRules(rootPath, rulesPath) {
   let rawRules;
   try {
@@ -47,229 +30,28 @@ function loadExpandedRules(rootPath, rulesPath) {
   return `${expanded}\n`;
 }
 
-function resolveWorkdir(rawWorkdir, baseCwd) {
-  const homeDir = process.env.HOME || os.homedir();
-  let expanded = rawWorkdir;
-  if (expanded === '~') {
-    expanded = homeDir;
-  } else if (expanded.startsWith('~/')) {
-    expanded = path.join(homeDir, expanded.slice(2));
-  } else if (expanded.startsWith('~')) {
-    return expanded;
-  }
-  return path.isAbsolute(expanded)
-    ? path.normalize(expanded)
-    : path.resolve(baseCwd, expanded);
-}
-
-function copyAliasKey(toolInput, rawArgs, camelKey, snakeKey) {
-  if (rawArgs[camelKey] === undefined) return;
-  if (toolInput[snakeKey] !== undefined && toolInput[snakeKey] !== rawArgs[camelKey]) {
-    throw new Error(
-      `owo-harness: conflicting tool arguments '${camelKey}' and '${snakeKey}' (fail-closed)`,
-    );
-  }
-  toolInput[snakeKey] = rawArgs[camelKey];
-}
-
-function buildGuardPayload(first, second, defaultCwd) {
-  const rawTool = first?.tool ?? first?.name ?? '';
-  const rawArgs = second?.args !== undefined ? second.args : (first?.args ?? first?.input);
-
-  const toolName =
-    typeof rawTool === 'string'
-      ? (OPENCODE_TOOL_MAP[rawTool.trim().toLowerCase()] ?? rawTool)
-      : rawTool;
-
-  let cwd =
-    (typeof first?.cwd === 'string' && first.cwd) ||
-    (typeof first?.directory === 'string' && first.directory) ||
+/** Routes OpenCode V2 (`execute.before`) and V1 (`tool.execute.before`) calls through shared `guard-bridge.mjs`. */
+async function enforceOpenCodeToolGuards(toolContext, hookOutput, defaultCwd) {
+  const rawTool = toolContext?.tool ?? toolContext?.name ?? '';
+  const rawArgs = hookOutput?.args ?? toolContext?.args ?? toolContext?.input;
+  const baseCwd =
+    (typeof toolContext?.cwd === 'string' && toolContext.cwd) ||
+    (typeof toolContext?.directory === 'string' && toolContext.directory) ||
     (typeof defaultCwd === 'string' && defaultCwd) ||
     process.cwd();
 
-  let toolInput;
-  if (rawArgs === undefined || rawArgs === null) {
-    toolInput = {};
-  } else if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
-    toolInput = { ...rawArgs };
-    copyAliasKey(toolInput, rawArgs, 'filePath', 'file_path');
-    copyAliasKey(toolInput, rawArgs, 'notebookPath', 'notebook_path');
-    copyAliasKey(toolInput, rawArgs, 'include', 'glob');
-    copyAliasKey(toolInput, rawArgs, 'patchText', 'input');
-    if (typeof rawArgs.workdir === 'string' && rawArgs.workdir) {
-      const resolvedWorkdir = resolveWorkdir(rawArgs.workdir, cwd);
-      if (
-        toolInput.Cwd !== undefined &&
-        toolInput.Cwd !== rawArgs.workdir &&
-        toolInput.Cwd !== resolvedWorkdir
-      ) {
-        throw new Error(
-          "owo-harness: conflicting tool arguments 'workdir' and 'Cwd' (fail-closed)",
-        );
-      }
-      cwd = resolvedWorkdir;
-      toolInput.Cwd = resolvedWorkdir;
-    }
-  } else {
-    toolInput = rawArgs;
-  }
-
-  return { cwd, tool_name: toolName, tool_input: toolInput };
-}
-
-function parseGuardResponse(scriptName, stdout, allowEmptyStdout) {
-  const trimmed = stdout.trim();
-  if (trimmed === '{}' || (allowEmptyStdout && trimmed === '')) {
-    return;
-  }
-  if (trimmed === '') {
-    throw new Error(`owo-harness: ${scriptName} returned empty stdout (fail-closed)`);
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch (error) {
-    throw new Error(
-      `owo-harness: ${scriptName} returned malformed JSON: ${error.message} (fail-closed)`,
-      { cause: error },
-    );
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`owo-harness: ${scriptName} returned non-object JSON (fail-closed)`);
-  }
-
-  const hookOut = parsed.hookSpecificOutput;
-  const decision =
-    (hookOut && typeof hookOut === 'object' ? hookOut.permissionDecision : undefined) ??
-    parsed.permissionDecision ??
-    parsed.decision;
-
-  if (decision === 'deny') {
-    const reason =
-      (hookOut && typeof hookOut === 'object' ? hookOut.permissionDecisionReason : '') ||
-      parsed.permissionDecisionReason ||
-      parsed.reason ||
-      `${scriptName} denied tool call`;
-    throw new Error(String(reason));
-  }
-
-  throw new Error(`owo-harness: ${scriptName} returned unexpected response (fail-closed)`);
-}
-
-function terminateChild(child) {
-  if (child.pid) {
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-      return;
-    } catch (error) {
-      if (!error || error.code !== 'ESRCH') {
-        child.kill('SIGKILL');
-      }
-      return;
-    }
-  }
-  child.kill('SIGKILL');
-}
-
-function destroyStreams(child) {
-  child.stdin.destroy();
-  child.stdout.destroy();
-  child.stderr.destroy();
-}
-
-function runGuardScript(scriptPath, payloadJson, { allowEmptyStdout }) {
-  const scriptName = path.basename(scriptPath);
-  return new Promise((resolve, reject) => {
-    let settled = false;
-
-    const child = spawn('bash', [scriptPath, 'claude'], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      detached: true,
-    });
-
-    const stdoutChunks = [];
-    const stderrChunks = [];
-
-    const finish = (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    };
-
-    const timer = setTimeout(() => {
-      terminateChild(child);
-      destroyStreams(child);
-      finish(
-        new Error(
-          `owo-harness: ${scriptName} timed out after ${GUARD_TIMEOUT_MS}ms (fail-closed)`,
-        ),
-      );
-    }, GUARD_TIMEOUT_MS);
-
-    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk));
-    child.stderr.on('data', (chunk) => stderrChunks.push(chunk));
-    child.stdin.on('error', (error) => {
-      if (error && error.code === 'EPIPE') return;
-      terminateChild(child);
-      destroyStreams(child);
-      finish(
-        new Error(
-          `owo-harness: ${scriptName} stdin error: ${error.message} (fail-closed)`,
-          { cause: error },
-        ),
-      );
-    });
-
-    child.on('error', (error) => {
-      finish(
-        new Error(
-          `owo-harness: failed to spawn ${scriptName}: ${error.message} (fail-closed)`,
-          { cause: error },
-        ),
-      );
-    });
-
-    child.on('close', (code, signal) => {
-      if (settled) return;
-      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
-      const stderr = Buffer.concat(stderrChunks).toString('utf8').trim();
-      if (code !== 0) {
-        const detail = stderr ? `: ${stderr}` : signal ? ` (signal ${signal})` : '';
-        finish(
-          new Error(
-            `owo-harness: ${scriptName} exited with code ${code ?? 'null'}${detail} (fail-closed)`,
-          ),
-        );
-        return;
-      }
-      try {
-        parseGuardResponse(scriptName, stdout, allowEmptyStdout);
-        finish();
-      } catch (error) {
-        finish(error);
-      }
-    });
-
-    child.stdin.end(payloadJson);
+  await enforceToolGuards({
+    pluginRoot,
+    rawTool,
+    rawArgs,
+    baseCwd,
+    prefix: 'owo-harness',
+    allowedCwdKeys: OPENCODE_CWD_KEYS,
+    logErr,
   });
 }
 
-async function enforceToolGuards(first, second, defaultCwd) {
-  const payload = buildGuardPayload(first, second, defaultCwd);
-  const payloadJson = JSON.stringify(payload);
-  await runGuardScript(secretGuardPath, payloadJson, { allowEmptyStdout: false });
-  if (payload.tool_name === 'Bash') {
-    await runGuardScript(gitGuardPath, payloadJson, { allowEmptyStdout: true });
-  }
-}
-
+/** Removes matching outer single or double quotes from a YAML frontmatter scalar. */
 function stripWrappingQuotes(value) {
   const trimmed = value.trim();
   if (
@@ -282,6 +64,7 @@ function stripWrappingQuotes(value) {
   return trimmed;
 }
 
+/** Parses one `SKILL.md` file with optional YAML frontmatter into OpenCode's V2 skill descriptor. */
 function parseSkillMarkdown(rawContent, fallbackId, filePath) {
   const normalized = rawContent.replace(/\r\n/g, '\n');
   if (!normalized.startsWith('---\n')) {
@@ -318,6 +101,7 @@ function parseSkillMarkdown(rawContent, fallbackId, filePath) {
   };
 }
 
+/** Loads all `skills/<name>/SKILL.md` definitions from `skillsDir` for OpenCode V2 registration. */
 function loadSkills(skillsDir) {
   let entries;
   try {
@@ -376,7 +160,7 @@ export default {
 
     const defaultCwd = ctx?.directory || ctx?.worktree || '';
     await ctx.tool.hook('execute.before', async (input, output) => {
-      await enforceToolGuards(input, output, defaultCwd);
+      await enforceOpenCodeToolGuards(input, output, defaultCwd);
     });
   },
 
@@ -405,7 +189,7 @@ export default {
       },
 
       'tool.execute.before': async (toolInput, toolOutput) => {
-        await enforceToolGuards(toolInput, toolOutput, defaultCwd);
+        await enforceOpenCodeToolGuards(toolInput, toolOutput, defaultCwd);
       },
     };
   },
