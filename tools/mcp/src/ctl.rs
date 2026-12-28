@@ -1,12 +1,13 @@
 //! Outbound `owod.sock` (`owo-ctl/v1`) client, `AbilityManifest` builder, inbound
 //! request/notification dispatcher, and broker reconnect state machine.
 
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use owo_ctl::logging::{LogLevel, OwoLogger};
@@ -31,7 +32,7 @@ use serde_json::{Map, Value, json};
 use crate::logging::emit_log;
 use crate::runner::MonitorSnapshotRecord;
 use crate::security::{
-    HarnessTomlSummary, OwoTomlSummary, contains_secret_payload, inspect_harness_toml,
+    HarnessTomlSummary, McpPolicyTier, OwoTomlSummary, contains_secret_payload, inspect_harness_toml,
     inspect_owo_toml,
 };
 use crate::state::{
@@ -63,8 +64,7 @@ struct ForwardedCall {
     call_stack: Vec<String>,
     deadline_unix_ms: u64,
     approval_token: Option<String>,
-    #[serde(rename = "idempotency_key")]
-    _idempotency_key: Option<String>,
+    idempotency_key: Option<String>,
     #[serde(rename = "target_host")]
     _target_host: Option<String>,
 }
@@ -135,6 +135,22 @@ const DEFAULT_HEALTH_REPORT_INTERVAL: Duration = Duration::from_millis(PING_INTE
 
 /// Default interval between periodic `state.publish` notifications to `owod` `StateTable`.
 const DEFAULT_STATE_PUBLISH_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Maximum Layer-0 idempotency cache entries retained in memory.
+const MAX_IDEMPOTENCY_ENTRIES: usize = 256;
+
+/// Layer-0 idempotency cache TTL in seconds.
+const IDEMPOTENCY_TTL_SECS: u64 = 600;
+
+/// Suggested retry delay when a mutating call is refused during drain.
+const DRAIN_RETRY_AFTER_MS: u64 = 250;
+
+#[derive(Clone)]
+struct IdempotencyEntry {
+    canonical_args: String,
+    reply: Envelope,
+    stored_at: Instant,
+}
 
 /// Terminal lifecycle status returned by [`run_hub_client_loop`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -400,6 +416,12 @@ pub struct HarnessCtlState {
     quit_requested: bool,
     hub_reconnect_after_ms: Option<u64>,
     publish_from_cache_only: bool,
+    in_flight_ops: AtomicU64,
+    state_seq: AtomicU64,
+    last_published_seq: u64,
+    idempotency: HashMap<(String, String), IdempotencyEntry>,
+    idempotency_order: VecDeque<(String, String)>,
+    idempotency_ttl: Duration,
 }
 
 impl std::fmt::Debug for HarnessCtlState {
@@ -435,7 +457,29 @@ impl HarnessCtlState {
             quit_requested: false,
             hub_reconnect_after_ms: None,
             publish_from_cache_only: false,
+            in_flight_ops: AtomicU64::new(0),
+            state_seq: AtomicU64::new(0),
+            last_published_seq: 0,
+            idempotency: HashMap::new(),
+            idempotency_order: VecDeque::new(),
+            idempotency_ttl: Duration::from_secs(IDEMPOTENCY_TTL_SECS),
         }
+    }
+
+    /// Returns the last `state.publish` sequence assigned by [`Self::build_state_publish`].
+    #[must_use]
+    pub const fn last_published_seq(&self) -> u64 {
+        self.last_published_seq
+    }
+
+    /// Overrides the Layer-0 idempotency TTL. Used by isolated tests.
+    pub fn set_idempotency_ttl(&mut self, ttl: Duration) {
+        self.idempotency_ttl = ttl;
+    }
+
+    /// Sets the in-flight mutation counter. Used by isolated readiness tests.
+    pub fn set_in_flight_ops(&self, count: u64) {
+        self.in_flight_ops.store(count, Ordering::SeqCst);
     }
 
     /// Hub-loop publishes must not collect snapshots on the socket thread.
@@ -639,7 +683,7 @@ impl HarnessCtlState {
     }
 
     /// Builds a validated, `RULE-036`-scanned `state.publish` payload for `owod`'s `StateTable`.
-    pub fn build_state_publish(&self) -> Result<StatePublishParams, CtlError> {
+    pub fn build_state_publish(&mut self) -> Result<StatePublishParams, CtlError> {
         let now_epoch = self.ctx.now_epoch_secs();
         let toml_summary = inspect_harness_toml(&self.ctx.config_dir);
         let record = self.snapshot_record_for_publish();
@@ -652,6 +696,8 @@ impl HarnessCtlState {
             .map_or(0, |dir| count_pending_approvals(dir, now_epoch));
         let snapshot =
             snapshot_from_monitor_json(&record.snapshot, degraded, pending_approvals, now_epoch);
+        let seq = self.state_seq.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        self.last_published_seq = seq;
         build_state_publish_params(&snapshot)
     }
 
@@ -772,28 +818,45 @@ impl HarnessCtlState {
     }
 
     fn handle_command_invoke(
-        &self,
+        &mut self,
         id: u64,
         method: &str,
         params: Map<String, Value>,
         peer: &VerifiedPeer,
     ) -> Envelope {
+        let started = Instant::now();
         // 1. Fail-closed PTY ancestry isolation (`LOCAL_PEERPID`).
         if peer.origin == CallerOrigin::PtyDescendant {
-            return Envelope::ResErr {
+            let reply = Envelope::ResErr {
                 id,
                 error: ErrorObject::new(
                     ErrorCode::PtyAncestryDenied,
                     "PTY descendant processes are denied harness command.invoke",
                 ),
             };
+            self.audit_invoke(
+                peer,
+                "unknown",
+                None,
+                false,
+                false,
+                "unknown",
+                "pty_denied",
+                started,
+            );
+            return reply;
         }
 
         // Both wire formats use the same approval checks and tool handler.
-        let req = if method == "service.call" {
+        let (req, idempotency_key) = if method == "service.call" {
             let call = match parse_params(id, method, params, ForwardedCall::validate) {
                 Ok(call) => call,
-                Err(env) => return env,
+                Err(env) => {
+                    self.audit_invoke(
+                        peer, "unknown", None, false, false, "unknown", "invalid", started,
+                    );
+                    return env;
+                }
             };
             let request = CommandInvokeParams {
                 command: format!("{SERVICE_NAME}.{}", call.action),
@@ -803,17 +866,28 @@ impl HarnessCtlState {
                 timeout_ms: None,
             };
             if let Err(err) = request.validate() {
+                self.audit_invoke(
+                    peer, "unknown", None, false, false, "unknown", "invalid", started,
+                );
                 return Envelope::ResErr { id, error: err.to_error_object() };
             }
-            request
+            (request, call.idempotency_key)
         } else {
             match parse_params(id, method, params, CommandInvokeParams::validate) {
-                Ok(p) => p,
-                Err(env) => return env,
+                Ok(p) => (p, None),
+                Err(env) => {
+                    self.audit_invoke(
+                        peer, "unknown", None, false, false, "unknown", "invalid", started,
+                    );
+                    return env;
+                }
             }
         };
 
         let Some(action) = req.command.strip_prefix("harness.") else {
+            self.audit_invoke(
+                peer, "unknown", None, false, false, "unknown", "unknown_command", started,
+            );
             return Envelope::ResErr {
                 id,
                 error: ErrorObject::new(
@@ -824,30 +898,233 @@ impl HarnessCtlState {
         };
 
         let args_val = Value::Object(req.arguments.clone());
-        let started = Instant::now();
-        match self.ctx.authorize_and_dispatch(
+        let preflight = match self.ctx.preflight_invoke(action, &args_val) {
+            Ok(preflight) => preflight,
+            Err(err) => {
+                let reply = Envelope::ResErr {
+                    id,
+                    error: err.to_error_object(),
+                };
+                self.audit_invoke(
+                    peer,
+                    action,
+                    idempotency_key.as_deref(),
+                    false,
+                    false,
+                    "unknown",
+                    "denied",
+                    started,
+                );
+                return reply;
+            }
+        };
+
+        if self.draining && preflight.is_privileged {
+            let mut data = Map::new();
+            data.insert("retry_after_ms".into(), Value::from(DRAIN_RETRY_AFTER_MS));
+            data.insert("busy_reason".into(), Value::String("draining".into()));
+            let reply = Envelope::ResErr {
+                id,
+                error: ErrorObject::new(
+                    ErrorCode::Unavailable,
+                    "harness is draining; mutating calls are refused",
+                )
+                .with_retryable(true)
+                .with_data(data),
+            };
+            self.audit_invoke(
+                peer,
+                action,
+                idempotency_key.as_deref(),
+                true,
+                false,
+                policy_tier_label(preflight.policy_tier),
+                "draining",
+                started,
+            );
+            return reply;
+        }
+
+        if let Some(key) = idempotency_key.as_deref() {
+            match self.lookup_idempotency(action, key, &args_val) {
+                IdempotencyLookup::Hit(cached) => {
+                    let reply = rewrite_reply_id(cached, id);
+                    self.audit_invoke(
+                        peer,
+                        action,
+                        Some(key),
+                        preflight.is_privileged,
+                        true,
+                        policy_tier_label(preflight.policy_tier),
+                        "replay",
+                        started,
+                    );
+                    return reply;
+                }
+                IdempotencyLookup::Conflict => {
+                    let reply = Envelope::ResErr {
+                        id,
+                        error: ErrorObject::new(
+                            ErrorCode::Conflict,
+                            "idempotency_key reused with different canonical arguments",
+                        ),
+                    };
+                    self.audit_invoke(
+                        peer,
+                        action,
+                        Some(key),
+                        preflight.is_privileged,
+                        false,
+                        policy_tier_label(preflight.policy_tier),
+                        "conflict",
+                        started,
+                    );
+                    return reply;
+                }
+                IdempotencyLookup::Miss => {}
+            }
+        }
+
+        self.in_flight_ops.fetch_add(1, Ordering::SeqCst);
+        let dispatch = self.ctx.authorize_and_dispatch(
             action,
             &args_val,
             req.approval_token.as_deref(),
             self.approvals_dir.as_deref(),
-        ) {
+        );
+        self.in_flight_ops.fetch_sub(1, Ordering::SeqCst);
+
+        let reply = match dispatch {
             Ok(output) => {
                 if method == "service.call" {
-                    return Envelope::ResOk { id, result: output };
+                    Envelope::ResOk { id, result: output }
+                } else {
+                    let result = CommandInvokeResult {
+                        command: req.command.clone(),
+                        service_id: SERVICE_NAME.to_string(),
+                        duration_ms: Some(started.elapsed().as_millis() as u64),
+                        output,
+                    };
+                    serialize_res_ok(id, &result)
                 }
-                let result = CommandInvokeResult {
-                    command: req.command,
-                    service_id: SERVICE_NAME.to_string(),
-                    duration_ms: Some(started.elapsed().as_millis() as u64),
-                    output,
-                };
-                serialize_res_ok(id, &result)
             }
             Err(err) => Envelope::ResErr {
                 id,
                 error: err.to_error_object(),
             },
+        };
+
+        if matches!(reply, Envelope::ResOk { .. })
+            && let Some(key) = idempotency_key.as_deref()
+        {
+            self.store_idempotency(action, key, &args_val, reply.clone());
         }
+
+        let outcome = match &reply {
+            Envelope::ResOk { .. } => "ok",
+            Envelope::ResErr { .. } => "error",
+            _ => "error",
+        };
+        self.audit_invoke(
+            peer,
+            action,
+            idempotency_key.as_deref(),
+            preflight.is_privileged,
+            false,
+            policy_tier_label(preflight.policy_tier),
+            outcome,
+            started,
+        );
+        reply
+    }
+
+    fn lookup_idempotency(
+        &mut self,
+        action: &str,
+        key: &str,
+        args: &Value,
+    ) -> IdempotencyLookup {
+        self.prune_idempotency();
+        let cache_key = (action.to_string(), key.to_string());
+        let Some(entry) = self.idempotency.get(&cache_key) else {
+            return IdempotencyLookup::Miss;
+        };
+        if entry.canonical_args != crate::security::canonical_json(args) {
+            return IdempotencyLookup::Conflict;
+        }
+        IdempotencyLookup::Hit(entry.reply.clone())
+    }
+
+    fn store_idempotency(&mut self, action: &str, key: &str, args: &Value, reply: Envelope) {
+        self.prune_idempotency();
+        let cache_key = (action.to_string(), key.to_string());
+        if !self.idempotency.contains_key(&cache_key) {
+            self.idempotency_order.push_back(cache_key.clone());
+        }
+        self.idempotency.insert(
+            cache_key,
+            IdempotencyEntry {
+                canonical_args: crate::security::canonical_json(args),
+                reply,
+                stored_at: Instant::now(),
+            },
+        );
+        while self.idempotency.len() > MAX_IDEMPOTENCY_ENTRIES {
+            if let Some(oldest) = self.idempotency_order.pop_front() {
+                self.idempotency.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn prune_idempotency(&mut self) {
+        let ttl = self.idempotency_ttl;
+        let now = Instant::now();
+        self.idempotency.retain(|_, entry| now.duration_since(entry.stored_at) < ttl);
+        self.idempotency_order
+            .retain(|key| self.idempotency.contains_key(key));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn audit_invoke(
+        &self,
+        peer: &VerifiedPeer,
+        action: &str,
+        idempotency_key: Option<&str>,
+        privileged: bool,
+        idempotent_replay: bool,
+        policy_tier: &str,
+        outcome: &str,
+        started: Instant,
+    ) {
+        let mut fields = Map::new();
+        fields.insert("action".into(), Value::String(action.to_string()));
+        fields.insert("peer_pid".into(), Value::from(peer.pid));
+        fields.insert("peer_uid".into(), Value::from(peer.euid));
+        fields.insert(
+            "caller_origin".into(),
+            Value::String(format!("{:?}", peer.origin)),
+        );
+        fields.insert("policy_tier".into(), Value::String(policy_tier.to_string()));
+        fields.insert("privileged".into(), Value::Bool(privileged));
+        fields.insert(
+            "has_idempotency_key".into(),
+            Value::Bool(idempotency_key.is_some()),
+        );
+        fields.insert("idempotent_replay".into(), Value::Bool(idempotent_replay));
+        fields.insert("outcome".into(), Value::String(outcome.to_string()));
+        fields.insert(
+            "duration_ms".into(),
+            Value::from(started.elapsed().as_millis() as u64),
+        );
+        emit_log(
+            self.logger.as_deref(),
+            LogLevel::Info,
+            "harness::ctl",
+            "command.invoke",
+            fields,
+        );
     }
 
     fn handle_health_get(&self, id: u64, params: Map<String, Value>) -> Envelope {
@@ -914,10 +1191,11 @@ impl HarnessCtlState {
         {
             return env;
         }
+        let busy = self.in_flight_ops.load(Ordering::SeqCst) > 0;
         let result = UpdatePrepareResult {
-            ready: true,
-            busy_reason: None,
-            retry_after_ms: None,
+            ready: !busy,
+            busy_reason: busy.then(|| "in_flight_ops".to_string()),
+            retry_after_ms: busy.then_some(DRAIN_RETRY_AFTER_MS),
         };
         serialize_res_ok(id, &result)
     }
@@ -926,12 +1204,15 @@ impl HarnessCtlState {
         if let Err(env) = parse_params(id, "update.drain", params, UpdateDrainParams::validate) {
             return env;
         }
-        self.draining = true;
+        let busy = self.in_flight_ops.load(Ordering::SeqCst) > 0;
+        if !busy {
+            self.draining = true;
+        }
         let result = UpdateDrainResult {
-            ready: true,
-            flushed: Some(true),
+            ready: !busy,
+            flushed: Some(!busy),
             exiting: Some(false),
-            busy_reason: None,
+            busy_reason: busy.then(|| "in_flight_ops".to_string()),
         };
         serialize_res_ok(id, &result)
     }
@@ -1034,11 +1315,22 @@ fn write_notify_frame<W: Write>(
     params: Map<String, Value>,
     max_frame_bytes: usize,
 ) -> Result<(), CtlError> {
+    write_notify_frame_seq(writer, method, None, ts_ms, params, max_frame_bytes)
+}
+
+fn write_notify_frame_seq<W: Write>(
+    writer: &mut W,
+    method: &str,
+    seq: Option<u64>,
+    ts_ms: Option<u64>,
+    params: Map<String, Value>,
+    max_frame_bytes: usize,
+) -> Result<(), CtlError> {
     owo_ctl::write_frame(
         writer,
         &Envelope::Notify {
             method: method.to_string(),
-            seq: None,
+            seq,
             ts_ms,
             params,
         },
@@ -1070,20 +1362,29 @@ fn send_health_report_frame<W: Write>(
 pub fn send_state_publish<S: Read + Write>(
     client: &mut CtlClient<S>,
     state_params: &StatePublishParams,
+    seq: u64,
 ) -> Result<(), CtlError> {
     state_params.validate()?;
     let (ts_ms, params) = encode_notify_params("state.publish", state_params, true)?;
-    client.send_notify("state.publish", None, ts_ms, params)
+    client.send_notify("state.publish", Some(seq), ts_ms, params)
 }
 
 fn send_state_publish_frame<W: Write>(
     writer: &mut W,
     state_params: &StatePublishParams,
+    seq: u64,
     max_frame_bytes: usize,
 ) -> Result<(), CtlError> {
     state_params.validate()?;
     let (ts_ms, params) = encode_notify_params("state.publish", state_params, true)?;
-    write_notify_frame(writer, "state.publish", ts_ms, params, max_frame_bytes)
+    write_notify_frame_seq(
+        writer,
+        "state.publish",
+        Some(seq),
+        ts_ms,
+        params,
+        max_frame_bytes,
+    )
 }
 
 /// Subscribes to `owod` `config.harness.changed` and `theme.changed` topics via `event.subscribe`.
@@ -1205,9 +1506,9 @@ pub fn run_hub_client_loop(
             reconnect.wait_or_dir_event(watcher.as_mut());
             continue;
         }
-        let initial_publish = state
-            .build_state_publish()
-            .and_then(|params| send_state_publish(&mut client, &params));
+        let initial_publish = state.build_state_publish().and_then(|params| {
+            send_state_publish(&mut client, &params, state.last_published_seq())
+        });
         if let Err(err) = initial_publish {
             if is_security_error(&err) {
                 return HubClientStatus::SecurityHalted;
@@ -1241,7 +1542,12 @@ pub fn run_hub_client_loop(
 
             if last_state_publish.elapsed() >= config.state_publish_interval {
                 let publish_res = state.build_state_publish().and_then(|params| {
-                    send_state_publish_frame(&mut stream, &params, max_frame_bytes)
+                    send_state_publish_frame(
+                        &mut stream,
+                        &params,
+                        state.last_published_seq(),
+                        max_frame_bytes,
+                    )
                 });
                 if let Err(err) = publish_res {
                     if is_security_error(&err) {
@@ -1359,6 +1665,30 @@ fn parse_params<T: DeserializeOwned>(
     Ok(parsed)
 }
 
+enum IdempotencyLookup {
+    Hit(Envelope),
+    Conflict,
+    Miss,
+}
+
+fn policy_tier_label(tier: McpPolicyTier) -> &'static str {
+    match tier {
+        McpPolicyTier::Allow => "allow",
+        McpPolicyTier::PromptUser => "prompt-user",
+        McpPolicyTier::ReadOnly => "read-only",
+        McpPolicyTier::Deny => "deny",
+        McpPolicyTier::Off => "off",
+    }
+}
+
+fn rewrite_reply_id(reply: Envelope, id: u64) -> Envelope {
+    match reply {
+        Envelope::ResOk { result, .. } => Envelope::ResOk { id, result },
+        Envelope::ResErr { error, .. } => Envelope::ResErr { id, error },
+        other => other,
+    }
+}
+
 fn serialize_res_ok<T: Serialize>(id: u64, payload: &T) -> Envelope {
     match serde_json::to_value(payload) {
         Ok(Value::Object(result)) => Envelope::ResOk { id, result },
@@ -1408,25 +1738,6 @@ fn output_schema_for_action(action: &str) -> Map<String, Value> {
                 "target_file": { "type": "string" },
                 "key": { "type": "string" },
                 "value": {},
-                "approval_id": { "type": "string" },
-                "ui_surface": { "type": "string" },
-                "ui_command": { "type": "string" },
-                "auto_execute_in_zone_b": { "type": "boolean" },
-                "card": { "type": "object" }
-            },
-            "required": ["status"],
-            "additionalProperties": true
-        })),
-        "request_script_action" => json_object(json!({
-            "type": "object",
-            "properties": {
-                "status": { "type": "string" },
-                "executed": { "type": "boolean" },
-                "action": { "type": "string" },
-                "ok": { "type": "boolean" },
-                "exit_code": { "type": ["integer", "null"] },
-                "stdout": { "type": "string" },
-                "stderr": { "type": "string" },
                 "approval_id": { "type": "string" },
                 "ui_surface": { "type": "string" },
                 "ui_command": { "type": "string" },

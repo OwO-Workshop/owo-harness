@@ -29,8 +29,8 @@ Pass the same JSON object as tool arguments or as `--json` on the CLI. An omitte
 | Inspect skills | `owo harness list_skills` | `owo_harness_list_skills` |
 | Find rules and guides | `owo harness list_docs` | `owo_harness_list_docs` |
 | Read a listed document | `owo harness read_doc --json '{"path":"harness/rules/AGENTS.md"}'` | `owo_harness_read_doc` |
-| Review audits | `owo harness list_audits` | `owo_harness_list_audits` |
-| Review artifacts | `owo harness list_artifacts` | `owo_harness_list_artifacts` |
+| Review audits | `owo harness list_docs` | `owo_harness_list_docs` |
+| Review artifacts | `owo harness artifact --json '{"subcommand":"list"}'` | `owo_harness_artifact` |
 | Inspect tools and usage | `owo harness monitor_snapshot` | `owo_harness_monitor_snapshot` |
 | Edit a supported setting | `owo harness propose_config_edit --json '{"key":"monitor.refresh_interval_ms","value":1500}'` | `owo_harness_propose_config_edit` |
 

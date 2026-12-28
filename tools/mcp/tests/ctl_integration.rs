@@ -256,7 +256,7 @@ fn hello_and_register_conform_to_hello_schema_and_ability_manifest() -> Result<(
         manifest
             .commands
             .iter()
-            .any(|c| c.name == "harness.request_script_action"
+            .any(|c| c.name == "harness.sync"
                 && c.risk_tier == RiskTier::Privileged
                 && !c.requires_approval)
     );
@@ -315,8 +315,8 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
                 id: 21,
                 method: "command.invoke".to_string(),
                 params: json_map(json!({
-                    "command": "harness.request_script_action",
-                    "arguments": { "action": "sync", "args": ["--check"] }
+                    "command": "harness.sync",
+                    "arguments": { "dry_run": true }
                 })),
             },
             &peer,
@@ -377,7 +377,7 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
     )?;
     let parsed_downgrade = load_harness_mcp_policy(&config_open);
     assert_eq!(
-        parsed_downgrade.effective_tier("request_script_action", true),
+        parsed_downgrade.effective_tier("sync", true),
         McpPolicyTier::PromptUser
     );
     assert_eq!(
@@ -513,8 +513,8 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
                 id: 10,
                 method: "command.invoke".to_string(),
                 params: json_map(json!({
-                    "command": "harness.request_script_action",
-                    "arguments": { "action": "sync", "args": ["--check"] }
+                    "command": "harness.sync",
+                    "arguments": { "dry_run": true }
                 })),
             },
             &peer,
@@ -535,8 +535,8 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
         &approvals_dir,
         &config_dir,
         token,
-        "harness.request_script_action",
-        json!({ "action": "sync", "args": ["--check"] }),
+        "harness.sync",
+        json!({ "dry_run": true }),
         "sync",
     )?;
 
@@ -546,8 +546,8 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
                 id: 12,
                 method: "command.invoke".to_string(),
                 params: json_map(json!({
-                    "command": "harness.request_script_action",
-                    "arguments": { "action": "sync", "args": ["--check"] },
+                    "command": "harness.sync",
+                    "arguments": { "dry_run": true },
                     "approval_token": token
                 })),
             },
@@ -579,8 +579,8 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
                 id: 13,
                 method: "command.invoke".to_string(),
                 params: json_map(json!({
-                    "command": "harness.request_script_action",
-                    "arguments": { "action": "sync", "args": ["--check"] },
+                    "command": "harness.sync",
+                    "arguments": { "dry_run": true },
                     "approval_token": token
                 })),
             },
@@ -600,8 +600,8 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
                 id: 15,
                 method: "command.invoke".to_string(),
                 params: json_map(json!({
-                    "command": "harness.request_script_action",
-                    "arguments": { "action": "sync" },
+                    "command": "harness.sync",
+                    "arguments": { "dry_run": true },
                     "approval_token": "apr_fedcba9876543210fedc"
                 })),
             },
@@ -980,11 +980,8 @@ fn ability_manifest_has_complete_draft_2020_12_schemas_including_sync() -> Resul
         "harness.list_skills",
         "harness.list_docs",
         "harness.read_doc",
-        "harness.list_audits",
-        "harness.list_artifacts",
         "harness.monitor_snapshot",
         "harness.propose_config_edit",
-        "harness.request_script_action",
         "harness.sync",
     ];
     for name in expected_commands {
@@ -1041,14 +1038,14 @@ fn ability_manifest_has_complete_draft_2020_12_schemas_including_sync() -> Resul
         }
     }
 
-    let list_artifacts = manifest
+    let artifact = manifest
         .commands
         .iter()
-        .find(|c| c.name == "harness.list_artifacts")
-        .ok_or("missing harness.list_artifacts")?;
+        .find(|c| c.name == "harness.artifact")
+        .ok_or("missing harness.artifact")?;
     assert_eq!(
-        list_artifacts.input_schema["properties"]["limit"]["default"],
-        json!(50)
+        artifact.input_schema["properties"]["subcommand"]["type"],
+        json!("string")
     );
 
     let propose = manifest
@@ -2231,7 +2228,7 @@ fn default_open_policy_unit_and_effective_tier_matrix() -> Result<(), Box<dyn Er
             "tool_denylist = [\"owo_harness_sync\"]\n",
             "tool_prompt_list = [\"propose_config_edit\"]\n",
             "[services.harness.rules]\n",
-            "request_script_action = \"prompt-user\"\n",
+            "ticket = \"prompt-user\"\n",
             "[actions]\n",
             "owo_harness_read_doc = \"deny\"\n",
         ),
@@ -2240,7 +2237,7 @@ fn default_open_policy_unit_and_effective_tier_matrix() -> Result<(), Box<dyn Er
     assert_eq!(rules_policy.service_tier, McpPolicyTier::Allow);
     assert_eq!(rules_policy.effective_tier("sync", true), McpPolicyTier::Deny);
     assert_eq!(rules_policy.effective_tier("propose_config_edit", true), McpPolicyTier::PromptUser);
-    assert_eq!(rules_policy.effective_tier("request_script_action", true), McpPolicyTier::PromptUser);
+    assert_eq!(rules_policy.effective_tier("ticket", true), McpPolicyTier::PromptUser);
     assert_eq!(rules_policy.effective_tier("read_doc", false), McpPolicyTier::Deny);
     assert_eq!(rules_policy.effective_tier("info", false), McpPolicyTier::Allow);
 
@@ -2302,15 +2299,15 @@ fn sim_policy_toggles_across_owod_and_legacy_rpc_fixture() -> Result<(), Box<dyn
 
     // 1. Absent mcp-policy.toml -> Allow on both Control and the isolated fixture.
     assert!(matches!(
-        invoke_ctl(1, "harness.request_script_action", json!({ "action": "sync" }), None)?,
+        invoke_ctl(1, "harness.sync", json!({ "dry_run": true }), None)?,
         Envelope::ResOk { .. }
     ));
-    assert!(invoke_direct("owo_harness_request_script_action", json!({ "action": "sync" })).is_ok());
+    assert!(invoke_direct("owo_harness_sync", json!({ "dry_run": true })).is_ok());
 
     // 2. Opt-in prompt-user -> owod.sock demands approval_token, then succeeds with single-use token.
     fs::write(&policy_path, "schema_version = 1\n[services.harness]\nmode = \"prompt-user\"\n")?;
     fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
-    match invoke_ctl(2, "harness.request_script_action", json!({ "action": "sync" }), None)? {
+    match invoke_ctl(2, "harness.sync", json!({ "dry_run": true }), None)? {
         Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::ApprovalRequired),
         other => return Err(format!("expected ApprovalRequired, got {other:?}").into()),
     }
@@ -2319,25 +2316,25 @@ fn sim_policy_toggles_across_owod_and_legacy_rpc_fixture() -> Result<(), Box<dyn
         &approvals_dir,
         &config_dir,
         apr_id,
-        "harness.request_script_action",
-        json!({ "action": "sync" }),
+        "harness.sync",
+        json!({ "dry_run": true }),
         "sync",
     )?;
     assert!(matches!(
-        invoke_ctl(3, "harness.request_script_action", json!({ "action": "sync" }), Some(apr_id))?,
+        invoke_ctl(3, "harness.sync", json!({ "dry_run": true }), Some(apr_id))?,
         Envelope::ResOk { .. }
     ));
 
     // 3. Opt-in read-only -> info allowed, privileged PolicyDenied on both sockets.
     fs::write(&policy_path, "schema_version = 1\n[services.harness]\nmode = \"read-only\"\n")?;
     assert!(matches!(invoke_ctl(4, "harness.info", json!({}), None)?, Envelope::ResOk { .. }));
-    match invoke_ctl(5, "harness.request_script_action", json!({ "action": "sync" }), None)? {
+    match invoke_ctl(5, "harness.sync", json!({ "dry_run": true }), None)? {
         Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
         other => return Err(format!("expected PolicyDenied under read-only, got {other:?}").into()),
     }
     assert!(invoke_direct("info", json!({})).is_ok());
     assert!(matches!(
-        invoke_direct("owo_harness_request_script_action", json!({ "action": "sync" })),
+        invoke_direct("owo_harness_sync", json!({ "dry_run": true })),
         Err(HarnessError::PolicyDenied { .. })
     ));
 
@@ -2400,7 +2397,7 @@ fn fuzz_adversarial_policy_tampering_and_secret_exfiltration_under_default_open(
     for (req_id, cmd, args) in [
         (2, "harness.read_doc", json!({ "path": "../etc/passwd" })),
         (3, "harness.read_doc", json!({ "path": "credentials/README.md" })),
-        (4, "harness.request_script_action", json!({ "action": "sync", "args": ["../../secret"] })),
+        (4, "harness.sync", json!({ "reason": format!("leak {}{}", "gh", "p_1234567890abcdef") })),
         (
             5,
             "harness.propose_config_edit",
@@ -2444,7 +2441,7 @@ fn fuzz_adversarial_policy_tampering_and_secret_exfiltration_under_default_open(
         "schema_version = 1\nfail_closed_on_invalid = false\n",
         "schema_version = 1\n[services.harness]\nmode = \"allow\"\nallow_execution = \"maybe\"\n",
         "schema_version = 1\n[services.harness]\ntool_denylist = [unterminated\n",
-        "schema_version = 1\n[services.harness]\ntool_denylist = [\"propose_config_edit\"\n\"request_script_action\"]\n",
+        "schema_version = 1\n[services.harness]\ntool_denylist = [\"propose_config_edit\"\n\"sync\"]\n",
         "schema_version = 1\n[services.harness]\ntool_denylist = [\"a\",,\"b\"]\n",
         "schema_version = 1\n[actions]\nowo_harness_info = \"read-only\"\n",
     ] {
@@ -3115,7 +3112,7 @@ fn hub_loop_stays_responsive_while_snapshot_worker_runs_and_reports_monitor_fail
     let record = fail_ctx.refresh_snapshot_cache();
     assert!(!record.source_ok);
     assert_eq!(record.last_error.as_deref(), Some("IOReport failure"));
-    let state = HarnessCtlState::new(Arc::new(fail_ctx), None);
+    let mut state = HarnessCtlState::new(Arc::new(fail_ctx), None);
     let report = state.build_health_report();
     assert_eq!(report.status, ServiceHealthStatus::Degraded);
     assert!(report.last_error.is_some());
@@ -3164,5 +3161,450 @@ fn bound_approval_rejects_substituted_config_key_without_mutating_disk()
         other => return Err(format!("expected ApprovalRequired on substitution, got {other:?}").into()),
     }
     assert_eq!(fs::read(config_dir.join("harness.toml"))?, before);
+    Ok(())
+}
+
+fn service_call_params(
+    action: &str,
+    arguments: Value,
+    idempotency_key: Option<&str>,
+) -> Result<Map<String, Value>, Box<dyn Error>> {
+    let deadline = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64 + 30_000;
+    let mut params = json_map(json!({
+        "service_id": "harness",
+        "action": action,
+        "arguments": arguments,
+        "timeout_ms": 30_000,
+        "call_stack": ["harness"],
+        "deadline_unix_ms": deadline
+    }));
+    if let Some(key) = idempotency_key {
+        params.insert("idempotency_key".to_string(), json!(key));
+    }
+    Ok(params)
+}
+
+fn count_sync_effects(path: &Path) -> Result<usize, Box<dyn Error>> {
+    if !path.exists() {
+        return Ok(0);
+    }
+    Ok(fs::read_to_string(path)?.lines().filter(|l| !l.is_empty()).count())
+}
+
+#[test]
+fn idempotency_key_dedups_and_drain_refuses_mutations() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("idem-drain")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let effects = owo_home.join("sync-effects");
+    let fake_sync = owo_home.join("harness/libexec/owo-sync");
+    fs::write(
+        &fake_sync,
+        format!(
+            "#!/bin/sh\necho sync >> '{}'\necho fake-sync \"$*\"\nexit 0\n",
+            effects.display()
+        ),
+    )?;
+    fs::set_permissions(&fake_sync, fs::Permissions::from_mode(0o700))?;
+
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir.clone(), None));
+    let mut state = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir.clone()));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+
+    let first = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 1,
+                method: "service.call".to_string(),
+                params: service_call_params("sync", json!({ "dry_run": true }), Some("retry-1"))?,
+            },
+            &peer,
+        )
+        .ok_or("missing first sync reply")?;
+    match &first {
+        Envelope::ResOk { .. } => {}
+        other => return Err(format!("expected first sync ok, got {other:?}").into()),
+    }
+    assert_eq!(count_sync_effects(&effects)?, 1);
+
+    let replay = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 2,
+                method: "service.call".to_string(),
+                params: service_call_params("sync", json!({ "dry_run": true }), Some("retry-1"))?,
+            },
+            &peer,
+        )
+        .ok_or("missing replay reply")?;
+    match (&first, &replay) {
+        (Envelope::ResOk { result: a, .. }, Envelope::ResOk { result: b, .. }) => {
+            assert_eq!(a, b);
+        }
+        other => return Err(format!("expected cached replay, got {other:?}").into()),
+    }
+    assert_eq!(count_sync_effects(&effects)?, 1);
+
+    let conflict = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 3,
+                method: "service.call".to_string(),
+                params: service_call_params("sync", json!({ "doctor": true }), Some("retry-1"))?,
+            },
+            &peer,
+        )
+        .ok_or("missing conflict reply")?;
+    match conflict {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::Conflict),
+        other => return Err(format!("expected Conflict, got {other:?}").into()),
+    }
+    assert_eq!(count_sync_effects(&effects)?, 1);
+
+    let second = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 4,
+                method: "service.call".to_string(),
+                params: service_call_params("sync", json!({ "dry_run": true }), Some("retry-2"))?,
+            },
+            &peer,
+        )
+        .ok_or("missing second key reply")?;
+    match second {
+        Envelope::ResOk { .. } => {}
+        other => return Err(format!("expected second distinct mutation, got {other:?}").into()),
+    }
+    assert_eq!(count_sync_effects(&effects)?, 2);
+
+    let drain = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 5,
+                method: "update.drain".to_string(),
+                params: json_map(json!({ "target_version": "0.2.0", "deadline_ms": 2000 })),
+            },
+            &peer,
+        )
+        .ok_or("missing drain reply")?;
+    match drain {
+        Envelope::ResOk { result, .. } => {
+            assert_eq!(result.get("ready").and_then(Value::as_bool), Some(true));
+        }
+        other => return Err(format!("expected drain ok, got {other:?}").into()),
+    }
+
+    let refused = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 6,
+                method: "service.call".to_string(),
+                params: service_call_params("sync", json!({ "dry_run": true }), Some("retry-3"))?,
+            },
+            &peer,
+        )
+        .ok_or("missing drain refusal")?;
+    match refused {
+        Envelope::ResErr { error, .. } => {
+            assert_eq!(error.code, ErrorCode::Unavailable);
+            assert!(error.retryable);
+        }
+        other => return Err(format!("expected Unavailable during drain, got {other:?}").into()),
+    }
+    assert_eq!(count_sync_effects(&effects)?, 2);
+
+    let info = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 7,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({ "command": "harness.info", "arguments": {} })),
+            },
+            &peer,
+        )
+        .ok_or("missing info during drain")?;
+    match info {
+        Envelope::ResOk { .. } => {}
+        other => return Err(format!("read-only info must survive drain, got {other:?}").into()),
+    }
+
+    let first_pub = state.build_state_publish()?;
+    let seq1 = state.last_published_seq();
+    let second_pub = state.build_state_publish()?;
+    let seq2 = state.last_published_seq();
+    assert_eq!(seq1, 1);
+    assert_eq!(seq2, 2);
+    assert!(serde_json::to_vec(&first_pub.payload)?.len() <= 4096);
+    assert!(serde_json::to_vec(&second_pub.payload)?.len() <= 4096);
+    assert!(first_pub.payload.contains_key("usage_status"));
+    assert!(first_pub.payload.contains_key("sessions_status"));
+    assert!(first_pub.payload.contains_key("config_revision"));
+    Ok(())
+}
+
+#[test]
+fn prompt_user_retry_replays_without_reconsuming_token() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("idem-apr")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(
+        tmp.path(),
+        Some("schema_version = 1\n[services.harness]\nmode = \"prompt-user\"\n"),
+    )?;
+    let effects = owo_home.join("sync-effects");
+    let fake_sync = owo_home.join("harness/libexec/owo-sync");
+    fs::write(
+        &fake_sync,
+        format!(
+            "#!/bin/sh\necho sync >> '{}'\necho fake-sync \"$*\"\nexit 0\n",
+            effects.display()
+        ),
+    )?;
+    fs::set_permissions(&fake_sync, fs::Permissions::from_mode(0o700))?;
+    write_bound_approval(
+        &approvals_dir,
+        &config_dir,
+        "apr_1111222233334444",
+        "harness.sync",
+        json!({ "dry_run": true }),
+        "sync",
+    )?;
+
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+    let mut state = HarnessCtlState::new(ctx, Some(approvals_dir.clone()));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+    let mut params = service_call_params("sync", json!({ "dry_run": true }), Some("apr-retry"))?;
+    params.insert("approval_token".to_string(), json!("apr_1111222233334444"));
+
+    let first = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 1,
+                method: "service.call".to_string(),
+                params: params.clone(),
+            },
+            &peer,
+        )
+        .ok_or("missing approved sync")?;
+    match first {
+        Envelope::ResOk { .. } => {}
+        other => return Err(format!("expected approved sync, got {other:?}").into()),
+    }
+    assert_eq!(count_sync_effects(&effects)?, 1);
+    let token_path = approvals_dir.join("apr_1111222233334444.json");
+    assert!(
+        !token_path.exists()
+            || fs::read_to_string(&token_path)
+                .unwrap_or_default()
+                .contains("\"consumed\": true"),
+        "first prompt-user call must consume the single-use token"
+    );
+
+    let replay = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 2,
+                method: "service.call".to_string(),
+                params,
+            },
+            &peer,
+        )
+        .ok_or("missing approved replay")?;
+    match replay {
+        Envelope::ResOk { .. } => {}
+        other => return Err(format!("dropped-reply retry must replay cache, got {other:?}").into()),
+    }
+    assert_eq!(count_sync_effects(&effects)?, 1);
+    Ok(())
+}
+
+fn write_counting_sync(owo_home: &Path, effects: &Path) -> Result<(), Box<dyn Error>> {
+    let fake_sync = owo_home.join("harness/libexec/owo-sync");
+    fs::write(
+        &fake_sync,
+        format!(
+            "#!/bin/sh\necho sync >> '{}'\necho fake-sync \"$*\"\nexit 0\n",
+            effects.display()
+        ),
+    )?;
+    fs::set_permissions(&fake_sync, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[test]
+fn idempotency_ttl_expiry_and_policy_revocation_block_replay() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("idem-ttl")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let effects = owo_home.join("sync-effects");
+    write_counting_sync(&owo_home, &effects)?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir.clone(), None));
+    let mut state = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir));
+    state.set_idempotency_ttl(Duration::from_millis(20));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+
+    let first = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 1,
+                method: "service.call".to_string(),
+                params: service_call_params("sync", json!({ "dry_run": true }), Some("ttl-1"))?,
+            },
+            &peer,
+        )
+        .ok_or("missing ttl first")?;
+    match first {
+        Envelope::ResOk { .. } => {}
+        other => return Err(format!("expected ttl first ok, got {other:?}").into()),
+    }
+    assert_eq!(count_sync_effects(&effects)?, 1);
+
+    thread::sleep(Duration::from_millis(40));
+    let expired = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 2,
+                method: "service.call".to_string(),
+                params: service_call_params("sync", json!({ "dry_run": true }), Some("ttl-1"))?,
+            },
+            &peer,
+        )
+        .ok_or("missing ttl expiry reply")?;
+    match expired {
+        Envelope::ResOk { .. } => {}
+        other => return Err(format!("expired key must execute again, got {other:?}").into()),
+    }
+    assert_eq!(count_sync_effects(&effects)?, 2);
+
+    let cached = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 3,
+                method: "service.call".to_string(),
+                params: service_call_params("sync", json!({ "dry_run": true }), Some("ttl-2"))?,
+            },
+            &peer,
+        )
+        .ok_or("missing policy cache seed")?;
+    match cached {
+        Envelope::ResOk { .. } => {}
+        other => return Err(format!("expected cache seed ok, got {other:?}").into()),
+    }
+    assert_eq!(count_sync_effects(&effects)?, 3);
+
+    let policy_path = config_dir.join("mcp-policy.toml");
+    fs::write(
+        &policy_path,
+        "schema_version = 1\n[services.harness]\nmode = \"deny\"\n",
+    )?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
+    let revoked = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 4,
+                method: "service.call".to_string(),
+                params: service_call_params("sync", json!({ "dry_run": true }), Some("ttl-2"))?,
+            },
+            &peer,
+        )
+        .ok_or("missing revoked replay")?;
+    match revoked {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
+        other => return Err(format!("revoked policy must block cached replay, got {other:?}").into()),
+    }
+    assert_eq!(count_sync_effects(&effects)?, 3);
+    Ok(())
+}
+
+#[test]
+fn update_prepare_and_drain_report_in_flight_busy() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("inflight")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+    let mut state = HarnessCtlState::new(ctx, Some(approvals_dir));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+    state.set_in_flight_ops(1);
+
+    let prepare = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 1,
+                method: "update.prepare".to_string(),
+                params: json_map(json!({ "target_version": "0.2.0" })),
+            },
+            &peer,
+        )
+        .ok_or("missing prepare")?;
+    match prepare {
+        Envelope::ResOk { result, .. } => {
+            assert_eq!(result.get("ready").and_then(Value::as_bool), Some(false));
+            assert_eq!(
+                result.get("busy_reason").and_then(Value::as_str),
+                Some("in_flight_ops")
+            );
+        }
+        other => return Err(format!("expected busy prepare, got {other:?}").into()),
+    }
+
+    let drain = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 2,
+                method: "update.drain".to_string(),
+                params: json_map(json!({ "target_version": "0.2.0", "deadline_ms": 2000 })),
+            },
+            &peer,
+        )
+        .ok_or("missing drain")?;
+    match drain {
+        Envelope::ResOk { result, .. } => {
+            assert_eq!(result.get("ready").and_then(Value::as_bool), Some(false));
+            assert_eq!(
+                result.get("busy_reason").and_then(Value::as_str),
+                Some("in_flight_ops")
+            );
+        }
+        other => return Err(format!("expected busy drain, got {other:?}").into()),
+    }
+    assert!(!state.is_draining());
+    Ok(())
+}
+
+#[test]
+fn command_invoke_emits_metadata_only_audit_log() -> Result<(), Box<dyn Error>> {
+    use owo_ctl::logging::{LogLevel, LoggerConfig, OwoLogger};
+
+    let tmp = TempDir::new("audit-log")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let log_dir = tmp.path().join("logs");
+    fs::create_dir_all(&log_dir)?;
+    fs::set_permissions(&log_dir, fs::Permissions::from_mode(0o700))?;
+    let logger = Arc::new(OwoLogger::new(LoggerConfig {
+        service: "harness".into(),
+        level: LogLevel::Info,
+        log_dir: Some(log_dir.clone()),
+        max_file_bytes: 1024 * 1024,
+        max_rotated_files: 2,
+        env_override: None,
+    })?);
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+    let mut state = HarnessCtlState::new(ctx, Some(approvals_dir)).with_logger(Arc::clone(&logger));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+    let reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 1,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({ "command": "harness.info", "arguments": {} })),
+            },
+            &peer,
+        )
+        .ok_or("missing info")?;
+    match reply {
+        Envelope::ResOk { .. } => {}
+        other => return Err(format!("expected info ok, got {other:?}").into()),
+    }
+    let log_text = fs::read_to_string(logger.log_path())?;
+    assert!(log_text.contains("command.invoke"), "{log_text}");
+    assert!(log_text.contains("\"action\":\"info\"") || log_text.contains("\"action\": \"info\""));
+    assert!(log_text.contains("policy_tier"));
+    assert!(log_text.contains("peer_pid"));
+    assert!(!log_text.contains("arguments"));
     Ok(())
 }
