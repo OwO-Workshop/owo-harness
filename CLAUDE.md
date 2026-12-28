@@ -33,4 +33,4 @@ Every PR editing `rules/AGENTS.md` or `guides/*.md` ("Grow the next edition") mu
 1. **Failure case:** concrete example exposing the gap the edit fixes.
 2. **Negative-control case:** scenario where the new/edited rule must stay silent (no false trigger or bloat).
 3. **Byte deltas:** raw `wc -c` delta and expanded `SessionStart` + `SubagentStart` character deltas.
-4. **2-task fresh-session replay check:** results of replaying (a) the previously failing task and (b) a baseline task / cold-start canary in a fresh session (or explicit unverified note with the missing observation per `RULE-042`).
+4. **2-task fresh-session replay check:** replay (a) the previously failing task and (b) a baseline task / cold-start canary in a fresh session and record both outcomes.

@@ -162,6 +162,7 @@ check "rules/AGENTS.md requires timed-out write reconciliation in RULE-037" bash
 check "rules/AGENTS.md requires plan triple, claim limits, and missing observation in RULE-042" bash -c '
     line="$(grep -E "^\*\*RULE-042 - " "$1")" &&
     grep -qi "starting state" <<< "$line" &&
+    grep -qi "action" <<< "$line" &&
     grep -qi "expected effect" <<< "$line" &&
     grep -qi "limit" <<< "$line" &&
     grep -qi "missing" <<< "$line"
@@ -492,7 +493,7 @@ script = os.path.join(root, "scripts", "inject-rules.sh")
 def run_raw(event_name, extra_env):
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "PLUGIN_ROOT")}
     env.update(extra_env)
-    return subprocess.run(["bash", script, event_name], capture_output=True, text=True, env=env)
+    return subprocess.run(["bash", script, event_name], capture_output=True, text=True, env=env, timeout=2)
 
 with tempfile.TemporaryDirectory() as td:
     codex_root = os.path.join(td, "codex-root")
@@ -516,6 +517,14 @@ with tempfile.TemporaryDirectory() as td:
     ctx = json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"]
     assert "CLAUDE_OK" in ctx and f"{claude_root}/guides/voice.md" in ctx, ctx
 
+    # Symlinked plugin_root (e.g. Homebrew opt or $OWO_HOME/harness symlink) still succeeds
+    sym_plugin_root = os.path.join(td, "sym-plugin-root")
+    os.symlink(codex_root, sym_plugin_root)
+    res = run_raw("SessionStart", {"CLAUDE_PLUGIN_ROOT": sym_plugin_root})
+    assert res.returncode == 0, f"symlinked plugin_root must succeed: {res.stderr}"
+    ctx = json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "CODEX_OK" in ctx and f"{sym_plugin_root}/guides/voice.md" in ctx, ctx
+
     # Symlinked rules/AGENTS.md fails closed
     sym_file_root = os.path.join(td, "sym-file-root")
     os.makedirs(os.path.join(sym_file_root, "rules"))
@@ -534,6 +543,15 @@ with tempfile.TemporaryDirectory() as td:
     assert res.stdout == "", f"expected empty stdout on symlink dir refusal, got {res.stdout!r}"
     assert "symlink" in res.stderr.lower(), f"expected symlink diagnostic, got {res.stderr!r}"
 
+    # Non-regular FIFO rules/AGENTS.md fails closed immediately without hanging
+    fifo_root = os.path.join(td, "fifo-root")
+    os.makedirs(os.path.join(fifo_root, "rules"))
+    os.mkfifo(os.path.join(fifo_root, "rules", "AGENTS.md"))
+    res = run_raw("SessionStart", {"CLAUDE_PLUGIN_ROOT": fifo_root})
+    assert res.returncode != 0, "FIFO rules/AGENTS.md must fail closed"
+    assert res.stdout == "", f"expected empty stdout on FIFO refusal, got {res.stdout!r}"
+    assert "non-regular" in res.stderr.lower(), f"expected non-regular diagnostic, got {res.stderr!r}"
+
     # Empty / whitespace-only rules/AGENTS.md fails closed
     empty_root = os.path.join(td, "empty-root")
     os.makedirs(os.path.join(empty_root, "rules"))
@@ -542,6 +560,7 @@ with tempfile.TemporaryDirectory() as td:
     res = run_raw("SessionStart", {"CLAUDE_PLUGIN_ROOT": empty_root})
     assert res.returncode != 0, "empty rules/AGENTS.md must fail closed"
     assert res.stdout == "", f"expected empty stdout on empty rules refusal, got {res.stdout!r}"
+    assert "empty" in res.stderr.lower(), f"expected empty diagnostic, got {res.stderr!r}"
 
     # SubagentStart emptying a workflow-only rules file fails closed
     wf_only_root = os.path.join(td, "wf-only-root")
@@ -551,6 +570,7 @@ with tempfile.TemporaryDirectory() as td:
     res_sub = run_raw("SubagentStart", {"CLAUDE_PLUGIN_ROOT": wf_only_root})
     assert res_sub.returncode != 0, "empty SubagentStart output must fail closed"
     assert res_sub.stdout == "", f"expected empty stdout, got {res_sub.stdout!r}"
+    assert "empty" in res_sub.stderr.lower(), f"expected empty diagnostic, got {res_sub.stderr!r}"
 
     # Residual __PLUGIN_ROOT__ placeholder in expanded output fails closed
     poison_root = os.path.join(td, "bad__PLUGIN_ROOT__dir")
@@ -568,17 +588,18 @@ check "inject-rules.sh enforces CODEX_PLUGIN_ROOT precedence and fails closed on
 # 12. Repo-local CLAUDE.md structure (excluded from shipped hooks)
 check "CLAUDE.md defines Project brief, authority boundary, critical-path files, and rule change gate" bash -c '
     f="$1"
+    crit="$(grep -E "^- Shared code and critical path:" "$f")" || exit 1
     grep -q "^## Project brief$" "$f" &&
     grep -q "^## Rule & harness change gate$" "$f" &&
     grep -q "EXT-017" "$f" &&
-    grep -q "rules/AGENTS.md" "$f" &&
-    grep -q "tools/lib/owo-mux.sh" "$f" &&
-    grep -q "scripts/secret-guard.sh" "$f" &&
-    grep -q "scripts/git-guard.sh" "$f" &&
-    grep -q "scripts/inject-rules.sh" "$f" &&
-    grep -q "\.pi/extensions/owo-guard\.ts" "$f" &&
-    grep -q "\.opencode/plugins/owo-harness\.mjs" "$f" &&
-    grep -q "tools/mcp/src/security\.rs" "$f"
+    grep -q "rules/AGENTS.md" <<< "$crit" &&
+    grep -q "tools/lib/owo-mux.sh" <<< "$crit" &&
+    grep -q "scripts/secret-guard.sh" <<< "$crit" &&
+    grep -q "scripts/git-guard.sh" <<< "$crit" &&
+    grep -q "scripts/inject-rules.sh" <<< "$crit" &&
+    grep -q "\.pi/extensions/owo-guard\.ts" <<< "$crit" &&
+    grep -q "\.opencode/plugins/owo-harness\.mjs" <<< "$crit" &&
+    grep -q "tools/mcp/src/security\.rs" <<< "$crit"
 ' _ "$repo_root/CLAUDE.md"
 
 echo ""
