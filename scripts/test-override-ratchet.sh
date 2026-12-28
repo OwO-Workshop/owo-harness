@@ -7,7 +7,17 @@ repo_root="$(cd "$script_dir/.." && pwd)"
 checker="$repo_root/scripts/check-override-ratchet.py"
 
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/test-override-ratchet.XXXXXX")"
-trap 'rm -rf -- "$tmp_dir"' EXIT
+live_sync_bak=""
+live_logging_bak=""
+restore_live_files() {
+    if [ -n "$live_sync_bak" ] && [ -f "$live_sync_bak" ]; then
+        cp "$live_sync_bak" "$repo_root/libexec/owo-sync"
+    fi
+    if [ -n "$live_logging_bak" ] && [ -f "$live_logging_bak" ]; then
+        cp "$live_logging_bak" "$repo_root/tools/monitor/src/logging.rs"
+    fi
+}
+trap 'restore_live_files; rm -rf -- "$tmp_dir"' EXIT
 
 make_fixture() {
     local root="$1"
@@ -64,6 +74,36 @@ out="$(python3 "$checker" --repo-root "$fx_hint")"
 printf '%s\n' "$out" | grep -q 'ratchet-down hint: remove `tools/artifact/artifact.sh`'
 
 # 5. Live repo passes against its own ceiling file
+python3 "$checker" --repo-root "$repo_root" >/dev/null
+
+# 6. Injected inline Python in libexec/owo-sync fails closed
+live_sync_bak="$tmp_dir/owo-sync.bak"
+cp "$repo_root/libexec/owo-sync" "$live_sync_bak"
+cat >> "$repo_root/libexec/owo-sync" <<'EOF'
+
+python3 - <<'PY'
+print("injected-inline-python")
+PY
+EOF
+if python3 "$checker" --repo-root "$repo_root" >/dev/null 2>&1; then
+    echo "FAIL: expected injected libexec/owo-sync inline Python to fail" >&2
+    exit 1
+fi
+cp "$live_sync_bak" "$repo_root/libexec/owo-sync"
+live_sync_bak=""
+
+# 7. Injected extract_custom_toml in logging.rs fails closed
+live_logging_bak="$tmp_dir/logging.rs.bak"
+cp "$repo_root/tools/monitor/src/logging.rs" "$live_logging_bak"
+printf '\nfn extract_custom_toml() {}\n' >> "$repo_root/tools/monitor/src/logging.rs"
+if python3 "$checker" --repo-root "$repo_root" >/dev/null 2>&1; then
+    echo "FAIL: expected injected extract_custom_toml parser to fail" >&2
+    exit 1
+fi
+cp "$live_logging_bak" "$repo_root/tools/monitor/src/logging.rs"
+live_logging_bak=""
+
+# 8. Restored live repo still passes
 python3 "$checker" --repo-root "$repo_root" >/dev/null
 
 echo "test-override-ratchet.sh: all checks passed."

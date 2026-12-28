@@ -7,6 +7,7 @@ description = "Terminal dashboard for macOS dev machines and live agent sessions
 publish = false
 
 [dependencies]
+toml = "=1.2.3"
 crossterm = "=0.29.0"
 owo-ctl = { path = "../../.owo-spec/crates/owo-ctl" }
 ratatui = "=0.30.2"

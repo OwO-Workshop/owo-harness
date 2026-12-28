@@ -7,6 +7,8 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use serde_json::{Map, Value};
+
 /// Default relative glob for Pi v3 session transcripts scanned alongside `SESSION_LOGS_GLOB`.
 const DEFAULT_PI_SESSIONS_GLOB: &str = ".pi/agent/sessions/**/*.jsonl";
 
@@ -68,8 +70,8 @@ pub(crate) fn scan_sessions_at(glob_pattern: &str, home: &Path, now: SystemTime)
     let mut paths = expand_glob(&resolved_pattern, MAX_GLOB_FILES, now);
     let normalized_home: PathBuf = home.components().collect();
     let normalized_pattern: PathBuf = Path::new(&resolved_pattern).components().collect();
-    let merge_pi = !Path::new(trimmed).is_absolute()
-        || normalized_pattern.starts_with(&normalized_home);
+    let merge_pi =
+        !Path::new(trimmed).is_absolute() || normalized_pattern.starts_with(&normalized_home);
     let pi_pattern = expand_glob_pattern(DEFAULT_PI_SESSIONS_GLOB, home);
     let normalized_pi_pattern: PathBuf = Path::new(&pi_pattern).components().collect();
     if merge_pi && normalized_pi_pattern != normalized_pattern && paths.len() < MAX_GLOB_FILES {
@@ -425,15 +427,15 @@ enum TranscriptKind {
 }
 
 /// Extracts plain text from a message's `content` (string or array of text blocks).
-fn extract_content_text(msg: &[(String, JsonValue)]) -> String {
+fn extract_content_text(msg: &Map<String, Value>) -> String {
     match obj_get(msg, "content") {
-        Some(JsonValue::String(s)) => s.clone(),
-        Some(JsonValue::Array(items)) => items
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(items)) => items
             .iter()
             .filter_map(|item| match item {
-                JsonValue::Object(obj)
+                Value::Object(obj)
                     if obj_get(obj, "type").is_none()
-                        || matches!(obj_get(obj, "type"), Some(JsonValue::String(k)) if k == "text") =>
+                        || matches!(obj_get(obj, "type"), Some(Value::String(k)) if k == "text") =>
                 {
                     obj_str(obj, "text")
                 }
@@ -446,7 +448,7 @@ fn extract_content_text(msg: &[(String, JsonValue)]) -> String {
 }
 
 /// Computes context token count from a Pi v3 assistant `message.usage` object.
-fn pi_v3_usage_tokens(usage: &[(String, JsonValue)]) -> u64 {
+fn pi_v3_usage_tokens(usage: &Map<String, Value>) -> u64 {
     let total = nonneg_int(obj_get(usage, "totalTokens"));
     if total > 0 {
         return total;
@@ -482,14 +484,14 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
             LineRead::Line => {}
         }
         let line = String::from_utf8_lossy(&line_buf);
-        let Some(JsonValue::Object(record)) = parse_json(&line) else {
+        let Some(Value::Object(record)) = parse_json(&line) else {
             continue;
         };
         let rec_type = obj_str(&record, "type");
         if kind == TranscriptKind::Unknown {
             match rec_type {
-                Some("session") => match obj_get(&record, "version") {
-                    Some(JsonValue::Int(3)) => kind = TranscriptKind::PiV3,
+                Some("session") => match obj_get(&record, "version").and_then(Value::as_i64) {
+                    Some(3) => kind = TranscriptKind::PiV3,
                     _ => return None,
                 },
                 Some("message") => kind = TranscriptKind::PiV3,
@@ -506,14 +508,15 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
             continue;
         }
         let user_msg = match kind {
-            TranscriptKind::PiV3 if rec_type == Some("message") => match obj_get(&record, "message")
-            {
-                Some(JsonValue::Object(msg)) if obj_str(msg, "role") == Some("user") => Some(msg),
-                _ => None,
-            },
+            TranscriptKind::PiV3 if rec_type == Some("message") => {
+                match obj_get(&record, "message") {
+                    Some(Value::Object(msg)) if obj_str(msg, "role") == Some("user") => Some(msg),
+                    _ => None,
+                }
+            }
             TranscriptKind::Claude if rec_type == Some("user") => match obj_get(&record, "message")
             {
-                Some(JsonValue::Object(msg)) => Some(msg),
+                Some(Value::Object(msg)) => Some(msg),
                 _ => None,
             },
             _ => None,
@@ -532,7 +535,9 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
     let tail_start = size.saturating_sub(TAIL_SCAN_BYTES);
     file.seek(SeekFrom::Start(tail_start)).ok()?;
     let mut tail_bytes = Vec::new();
-    file.take(TAIL_SCAN_BYTES).read_to_end(&mut tail_bytes).ok()?;
+    file.take(TAIL_SCAN_BYTES)
+        .read_to_end(&mut tail_bytes)
+        .ok()?;
     let tail_text = String::from_utf8_lossy(&tail_bytes);
     let mut chunk_lines: Vec<&str> = tail_text.lines().collect();
     if size > TAIL_SCAN_BYTES && !chunk_lines.is_empty() {
@@ -543,7 +548,7 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
     let mut cwd = fallback_cwd;
     let mut found_usage = false;
     for line in chunk_lines.into_iter().rev() {
-        let Some(JsonValue::Object(record)) = parse_json(line) else {
+        let Some(Value::Object(record)) = parse_json(line) else {
             continue;
         };
         if kind == TranscriptKind::PiV3
@@ -552,13 +557,13 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
             if obj_str(&record, "type") != Some("message") {
                 continue;
             }
-            let Some(JsonValue::Object(msg)) = obj_get(&record, "message") else {
+            let Some(Value::Object(msg)) = obj_get(&record, "message") else {
                 continue;
             };
             if obj_str(msg, "role") != Some("assistant") {
                 continue;
             }
-            let Some(JsonValue::Object(usage)) = obj_get(msg, "usage") else {
+            let Some(Value::Object(usage)) = obj_get(msg, "usage") else {
                 continue;
             };
             let tokens = pi_v3_usage_tokens(usage);
@@ -569,24 +574,28 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
             found_usage = true;
             break;
         }
-        let Some(JsonValue::Object(msg)) = obj_get(&record, "message") else {
+        let Some(Value::Object(msg)) = obj_get(&record, "message") else {
             continue;
         };
-        let Some(JsonValue::Object(usage_root)) = obj_get(msg, "usage") else {
+        let Some(Value::Object(usage_root)) = obj_get(msg, "usage") else {
             continue;
         };
         let usage = match obj_get(usage_root, "iterations") {
-            Some(JsonValue::Array(iters)) => match iters.last() {
-                Some(JsonValue::Object(last_iter)) => last_iter,
+            Some(Value::Array(iters)) => match iters.last() {
+                Some(Value::Object(last_iter)) => last_iter,
                 _ => usage_root,
             },
             _ => usage_root,
         };
-        ctx = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"]
-            .iter()
-            .fold(0_u64, |acc, key| {
-                acc.saturating_add(nonneg_int(obj_get(usage, key)))
-            });
+        ctx = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ]
+        .iter()
+        .fold(0_u64, |acc, key| {
+            acc.saturating_add(nonneg_int(obj_get(usage, key)))
+        });
         if let Some(rec_cwd) = obj_str(&record, "cwd").filter(|s| !s.is_empty()) {
             cwd = rec_cwd.to_string();
         }
@@ -669,271 +678,50 @@ fn collapse_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Minimal depth-bounded JSON AST for transcript parsing without external dependencies.
-#[derive(Debug, PartialEq)]
-pub(crate) enum JsonValue {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    String(String),
-    Array(Vec<JsonValue>),
-    Object(Vec<(String, JsonValue)>),
-}
-
-/// Looks up a field value in a parsed JSON object (last matching key wins, matching RFC 8259 / Python `json`).
-pub(crate) fn obj_get<'a>(obj: &'a [(String, JsonValue)], key: &str) -> Option<&'a JsonValue> {
-    obj.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
+/// Looks up a field value in a parsed JSON object.
+pub(crate) fn obj_get<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
+    obj.get(key)
 }
 
 /// Looks up a string field in a parsed JSON object.
-fn obj_str<'a>(obj: &'a [(String, JsonValue)], key: &str) -> Option<&'a str> {
-    match obj_get(obj, key) {
-        Some(JsonValue::String(s)) => Some(s.as_str()),
-        _ => None,
-    }
+fn obj_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    obj_get(obj, key).and_then(Value::as_str)
 }
 
 /// Converts a JSON number to a non-negative integer, returning `0` on non-numbers, bools, or negatives.
-fn nonneg_int(val: Option<&JsonValue>) -> u64 {
+fn nonneg_int(val: Option<&Value>) -> u64 {
     match val {
-        Some(JsonValue::Int(n)) if *n > 0 => *n as u64,
-        Some(JsonValue::Float(f)) if f.is_finite() && *f >= 1.0 && *f <= u64::MAX as f64 => {
-            *f as u64
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_u64() {
+                i
+            } else if let Some(i) = n.as_i64() {
+                u64::try_from(i).unwrap_or(0)
+            } else if let Some(f) = n.as_f64() {
+                if f.is_finite() && f >= 1.0 && f <= u64::MAX as f64 {
+                    f as u64
+                } else {
+                    0
+                }
+            } else {
+                0
+            }
         }
         _ => 0,
     }
 }
 
+fn json_depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(json_depth).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(json_depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// Parses one JSON value from `input`, enforcing `MAX_JSON_DEPTH` and rejecting trailing garbage.
-pub(crate) fn parse_json(input: &str) -> Option<JsonValue> {
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    let val = parse_json_value(bytes, &mut i, 0)?;
-    skip_ws(bytes, &mut i);
-    (i == bytes.len()).then_some(val)
-}
-
-fn skip_ws(bytes: &[u8], i: &mut usize) {
-    while matches!(bytes.get(*i), Some(b' ' | b'\t' | b'\r' | b'\n')) {
-        *i += 1;
-    }
-}
-
-fn parse_json_value(bytes: &[u8], i: &mut usize, depth: usize) -> Option<JsonValue> {
-    if depth > MAX_JSON_DEPTH {
-        return None;
-    }
-    skip_ws(bytes, i);
-    match *bytes.get(*i)? {
-        b'"' => parse_json_string(bytes, i).map(JsonValue::String),
-        b'{' => parse_json_object(bytes, i, depth + 1),
-        b'[' => parse_json_array(bytes, i, depth + 1),
-        b't' => {
-            if bytes.get(*i..*i + 4) == Some(b"true") {
-                *i += 4;
-                Some(JsonValue::Bool(true))
-            } else {
-                None
-            }
-        }
-        b'f' => {
-            if bytes.get(*i..*i + 5) == Some(b"false") {
-                *i += 5;
-                Some(JsonValue::Bool(false))
-            } else {
-                None
-            }
-        }
-        b'n' => {
-            if bytes.get(*i..*i + 4) == Some(b"null") {
-                *i += 4;
-                Some(JsonValue::Null)
-            } else {
-                None
-            }
-        }
-        b'-' | b'0'..=b'9' => parse_json_number(bytes, i),
-        _ => None,
-    }
-}
-
-fn parse_json_object(bytes: &[u8], i: &mut usize, depth: usize) -> Option<JsonValue> {
-    *i += 1; // '{'
-    skip_ws(bytes, i);
-    let mut fields = Vec::new();
-    if bytes.get(*i) == Some(&b'}') {
-        *i += 1;
-        return Some(JsonValue::Object(fields));
-    }
-    loop {
-        skip_ws(bytes, i);
-        let key = parse_json_string(bytes, i)?;
-        skip_ws(bytes, i);
-        if bytes.get(*i) != Some(&b':') {
-            return None;
-        }
-        *i += 1;
-        let val = parse_json_value(bytes, i, depth)?;
-        fields.push((key, val));
-        skip_ws(bytes, i);
-        match bytes.get(*i) {
-            Some(&b',') => *i += 1,
-            Some(&b'}') => {
-                *i += 1;
-                return Some(JsonValue::Object(fields));
-            }
-            _ => return None,
-        }
-    }
-}
-
-fn parse_json_array(bytes: &[u8], i: &mut usize, depth: usize) -> Option<JsonValue> {
-    *i += 1; // '['
-    skip_ws(bytes, i);
-    let mut items = Vec::new();
-    if bytes.get(*i) == Some(&b']') {
-        *i += 1;
-        return Some(JsonValue::Array(items));
-    }
-    loop {
-        items.push(parse_json_value(bytes, i, depth)?);
-        skip_ws(bytes, i);
-        match bytes.get(*i) {
-            Some(&b',') => *i += 1,
-            Some(&b']') => {
-                *i += 1;
-                return Some(JsonValue::Array(items));
-            }
-            _ => return None,
-        }
-    }
-}
-
-fn parse_json_number(bytes: &[u8], i: &mut usize) -> Option<JsonValue> {
-    let start = *i;
-    if bytes.get(*i) == Some(&b'-') {
-        *i += 1;
-    }
-    match bytes.get(*i) {
-        Some(&b'0') => *i += 1,
-        Some(b'1'..=b'9') => {
-            while matches!(bytes.get(*i), Some(b'0'..=b'9')) {
-                *i += 1;
-            }
-        }
-        _ => return None,
-    }
-    let mut is_float = false;
-    if bytes.get(*i) == Some(&b'.') {
-        is_float = true;
-        *i += 1;
-        if !matches!(bytes.get(*i), Some(b'0'..=b'9')) {
-            return None;
-        }
-        while matches!(bytes.get(*i), Some(b'0'..=b'9')) {
-            *i += 1;
-        }
-    }
-    if matches!(bytes.get(*i), Some(b'e' | b'E')) {
-        is_float = true;
-        *i += 1;
-        if matches!(bytes.get(*i), Some(b'+' | b'-')) {
-            *i += 1;
-        }
-        if !matches!(bytes.get(*i), Some(b'0'..=b'9')) {
-            return None;
-        }
-        while matches!(bytes.get(*i), Some(b'0'..=b'9')) {
-            *i += 1;
-        }
-    }
-    let slice = std::str::from_utf8(bytes.get(start..*i)?).ok()?;
-    if !is_float
-        && let Ok(n) = slice.parse::<i64>()
-    {
-        return Some(JsonValue::Int(n));
-    }
-    let f = slice.parse::<f64>().ok()?;
-    f.is_finite().then_some(JsonValue::Float(f))
-}
-
-fn parse_json_string(bytes: &[u8], i: &mut usize) -> Option<String> {
-    if bytes.get(*i) != Some(&b'"') {
-        return None;
-    }
-    *i += 1;
-    let mut out = String::new();
-    let mut raw_chunk_start = *i;
-    while let Some(&b) = bytes.get(*i) {
-        if b == b'"' {
-            out.push_str(std::str::from_utf8(bytes.get(raw_chunk_start..*i)?).ok()?);
-            *i += 1;
-            return Some(out);
-        }
-        if b == b'\\' {
-            out.push_str(std::str::from_utf8(bytes.get(raw_chunk_start..*i)?).ok()?);
-            *i += 1;
-            let &esc = bytes.get(*i)?;
-            *i += 1;
-            match esc {
-                b'"' => out.push('"'),
-                b'\\' => out.push('\\'),
-                b'/' => out.push('/'),
-                b'b' => out.push('\u{0008}'),
-                b'f' => out.push('\u{000C}'),
-                b'n' => out.push('\n'),
-                b'r' => out.push('\r'),
-                b't' => out.push('\t'),
-                b'u' => {
-                    let code = parse_hex4(bytes, i)?;
-                    if (0xD800..=0xDBFF).contains(&code) {
-                        if bytes.get(*i..*i + 2) == Some(b"\\u") {
-                            let saved = *i;
-                            *i += 2;
-                            let low = parse_hex4(bytes, i)?;
-                            if (0xDC00..=0xDFFF).contains(&low) {
-                                let cp = 0x10000
-                                    + (((u32::from(code) - 0xD800) << 10)
-                                        | (u32::from(low) - 0xDC00));
-                                out.push(char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER));
-                            } else {
-                                // Not a low surrogate: emit replacement for the unpaired high surrogate
-                                // and rewind so the following `\uXXXX` is decoded on the next iteration.
-                                *i = saved;
-                                out.push(char::REPLACEMENT_CHARACTER);
-                            }
-                        } else {
-                            out.push(char::REPLACEMENT_CHARACTER);
-                        }
-                    } else {
-                        out.push(
-                            char::from_u32(u32::from(code)).unwrap_or(char::REPLACEMENT_CHARACTER),
-                        );
-                    }
-                }
-                _ => return None,
-            }
-            raw_chunk_start = *i;
-            continue;
-        }
-        if b < 0x20 {
-            return None;
-        }
-        *i += 1;
-    }
-    None
-}
-
-fn parse_hex4(bytes: &[u8], i: &mut usize) -> Option<u16> {
-    let hex = bytes.get(*i..*i + 4)?;
-    if !hex.iter().all(u8::is_ascii_hexdigit) {
-        return None;
-    }
-    let s = std::str::from_utf8(hex).ok()?;
-    let val = u16::from_str_radix(s, 16).ok()?;
-    *i += 4;
-    Some(val)
+pub(crate) fn parse_json(input: &str) -> Option<Value> {
+    let value: Value = serde_json::from_str(input).ok()?;
+    (json_depth(&value) <= MAX_JSON_DEPTH).then_some(value)
 }
 
 #[cfg(test)]
@@ -1050,7 +838,11 @@ mod tests {
         let parsed = scan_sessions_at(&pattern.to_string_lossy(), root.path(), future_now);
         assert!(parsed.is_empty());
 
-        let deep = format!("{}{}", "[".repeat(MAX_JSON_DEPTH + 5), "]".repeat(MAX_JSON_DEPTH + 5));
+        let deep = format!(
+            "{}{}",
+            "[".repeat(MAX_JSON_DEPTH + 5),
+            "]".repeat(MAX_JSON_DEPTH + 5)
+        );
         assert!(parse_json(&deep).is_none());
         Ok(())
     }
@@ -1070,19 +862,24 @@ mod tests {
         // Bounded line reader: oversized line mid-file and at EOF without trailing newline.
         let mut reader = BufReader::new(&b"0123456789abcdef\nok\ntoo_long_eof"[..]);
         let mut buf = Vec::new();
-        assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Oversized);
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, 8),
+            LineRead::Oversized
+        );
         assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Line);
         assert_eq!(buf, b"ok");
-        assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Oversized);
+        assert_eq!(
+            read_bounded_line(&mut reader, &mut buf, 8),
+            LineRead::Oversized
+        );
         assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Eof);
 
         // Syntactically malformed JSON and invalid `+` in `\u` escape.
         assert!(parse_json("{truncated").is_none());
         assert!(parse_json(r#""\u+041""#).is_none());
 
-        // Unpaired high surrogate followed by non-low `\u0041` preserves `'A'`.
-        let parsed = parse_json(r#""\uD83D\u0041""#);
-        assert!(matches!(parsed, Some(JsonValue::String(ref s)) if s == "\u{FFFD}A"));
+        // serde_json rejects unpaired surrogate escapes.
+        assert!(parse_json(r#""\uD83D\u0041""#).is_none());
 
         // Consecutive `**` collapse.
         let (_, segs) = split_glob_pattern("/a/**/**/**/*.jsonl");
@@ -1101,7 +898,8 @@ mod tests {
             let link_dir = root.path().join("link");
             std::os::unix::fs::symlink(&real_dir, &link_dir)?;
             let pattern = root.path().join("link/*.jsonl");
-            let found = scan_sessions_at(&pattern.to_string_lossy(), root.path(), SystemTime::now());
+            let found =
+                scan_sessions_at(&pattern.to_string_lossy(), root.path(), SystemTime::now());
             assert!(found.is_empty());
         }
         Ok(())
@@ -1179,9 +977,18 @@ mod tests {
         let pi_alpha = combined.iter().find(|s| s.cwd == "/work/pi-alpha");
         let pi_beta = combined.iter().find(|s| s.cwd == "/work/pi-beta");
         assert!(claude_sess.is_some());
-        assert_eq!(claude_sess.map(|s| (s.tokens, s.label.as_str())), Some((1000, "claude task")));
-        assert_eq!(pi_alpha.map(|s| (s.tokens, s.label.as_str())), Some((2390, "build pi telemetry")));
-        assert_eq!(pi_beta.map(|s| (s.tokens, s.label.as_str())), Some((1000, "ship pi monitor")));
+        assert_eq!(
+            claude_sess.map(|s| (s.tokens, s.label.as_str())),
+            Some((1000, "claude task"))
+        );
+        assert_eq!(
+            pi_alpha.map(|s| (s.tokens, s.label.as_str())),
+            Some((2390, "build pi telemetry"))
+        );
+        assert_eq!(
+            pi_beta.map(|s| (s.tokens, s.label.as_str())),
+            Some((1000, "ship pi monitor"))
+        );
 
         // Scanning Pi glob directly (including with `./` prefix) deduplicates so each Pi session appears once
         let pi_only = scan_sessions(".pi/agent/sessions/**/*.jsonl", root.path());

@@ -506,7 +506,7 @@ pub(crate) fn push_json_escaped(out: &mut String, raw: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::{JsonValue, obj_get, parse_json};
+    use crate::sessions::{obj_get, parse_json};
 
     #[test]
     fn format_snapshot_json_emits_valid_parseable_structure() {
@@ -570,7 +570,7 @@ mod tests {
             &sess,
         );
         let parsed = parse_json(&json);
-        let Some(JsonValue::Object(entries)) = parsed else {
+        let Some(serde_json::Value::Object(entries)) = parsed else {
             assert!(
                 parsed.is_some(),
                 "snapshot JSON must parse as an object: {json}"
@@ -579,11 +579,11 @@ mod tests {
         };
         assert_eq!(
             obj_get(&entries, "source"),
-            Some(&JsonValue::String("owo-monitor".to_string()))
+            Some(&serde_json::Value::String("owo-monitor".to_string()))
         );
         assert_eq!(
             obj_get(&entries, "keep_awake"),
-            Some(&JsonValue::String("Native".to_string()))
+            Some(&serde_json::Value::String("Native".to_string()))
         );
         assert!(obj_get(&entries, "cpu").is_some());
         assert!(obj_get(&entries, "memory").is_some());

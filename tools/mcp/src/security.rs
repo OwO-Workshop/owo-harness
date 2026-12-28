@@ -210,45 +210,41 @@ pub fn validate_safe_read_path(root: &Path, rel: &str) -> Result<PathBuf, String
     }
 
     if is_secret_path(rel_path) {
-        return Err(
-            "refusing access to secret or credential path under RULE-036".to_string(),
-        );
+        return Err("refusing access to secret or credential path under RULE-036".to_string());
     }
 
-    let root_meta = fs::symlink_metadata(root)
-        .map_err(|e| format!("$OWO_HOME unavailable: {e}"))?;
+    let root_meta =
+        fs::symlink_metadata(root).map_err(|e| format!("$OWO_HOME unavailable: {e}"))?;
     if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
         return Err("$OWO_HOME must be a real directory, not a symlink".to_string());
     }
-    let canonical_root = fs::canonicalize(root)
-        .map_err(|e| format!("failed to canonicalize $OWO_HOME: {e}"))?;
+    let canonical_root =
+        fs::canonicalize(root).map_err(|e| format!("failed to canonicalize $OWO_HOME: {e}"))?;
 
     // Check every intermediate component for symlinks before touching the target.
     let mut cursor = canonical_root.clone();
     for comp in rel_path.components() {
         if let Component::Normal(seg) = comp {
             cursor.push(seg);
-            let meta = fs::symlink_metadata(&cursor)
-                .map_err(|e| format!("path not accessible: {e}"))?;
+            let meta =
+                fs::symlink_metadata(&cursor).map_err(|e| format!("path not accessible: {e}"))?;
             if meta.file_type().is_symlink() {
                 return Err("refusing symlink inside $OWO_HOME".to_string());
             }
         }
     }
 
-    let target_meta = fs::symlink_metadata(&cursor)
-        .map_err(|e| format!("file not accessible: {e}"))?;
+    let target_meta =
+        fs::symlink_metadata(&cursor).map_err(|e| format!("file not accessible: {e}"))?;
     if target_meta.file_type().is_symlink() || !target_meta.is_file() {
         return Err("target must be a regular non-symlink file".to_string());
     }
     if target_meta.len() > MAX_DOC_BYTES as u64 {
-        return Err(format!(
-            "document exceeds {MAX_DOC_BYTES}-byte read cap"
-        ));
+        return Err(format!("document exceeds {MAX_DOC_BYTES}-byte read cap"));
     }
 
-    let canonical_file = fs::canonicalize(&cursor)
-        .map_err(|e| format!("failed to canonicalize target: {e}"))?;
+    let canonical_file =
+        fs::canonicalize(&cursor).map_err(|e| format!("failed to canonicalize target: {e}"))?;
     if !canonical_file.starts_with(&canonical_root) {
         return Err("path escapes $OWO_HOME root".to_string());
     }
@@ -287,11 +283,7 @@ pub fn list_non_secret_machine_env_keys(owo_home: &Path) -> Vec<String> {
             continue;
         };
         let key = key_raw.trim();
-        if key.is_empty()
-            || !key
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-        {
+        if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             continue;
         }
         let upper = key.to_ascii_uppercase();
@@ -385,40 +377,6 @@ fn read_private_toml(path: &Path, label: &str) -> Result<Option<String>, String>
         .map_err(|err| format!("failed to read {label}: {err}"))
 }
 
-/// Strips a `#` TOML comment only outside single- or double-quoted string literals.
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_double {
-            match ch {
-                '\\' => escaped = true,
-                '"' => in_double = false,
-                _ => {}
-            }
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_double = true,
-            '\'' => in_single = true,
-            '#' => return line[..idx].trim(),
-            _ => {}
-        }
-    }
-    line.trim()
-}
-
 /// Reads and summarizes `~/.config/owo/harness.toml` fail-closed on tampered/malformed files.
 /// Parses `workspace.auto_execute_in_zone_b` as an optional boolean (default `true`, accepting legacy `false`).
 #[must_use]
@@ -459,7 +417,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
         }
     };
 
-    let mut section = String::new();
+    let parsed = raw.parse::<toml::Table>();
     let mut schema_ok = false;
     let mut auto_execute_in_zone_b: Option<bool> = None;
     let mut invalid_auto_execute = false;
@@ -468,82 +426,53 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
     let mut usage_tsv_path = None;
     let mut keep_awake = None;
     let mut skip_keep_awake_in_mux = None;
+    let mut parse_error = false;
 
-    for line in raw.lines() {
-        let stripped = strip_toml_comment(line);
-        if stripped.is_empty() {
-            continue;
-        }
-        if let Some(header) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = header.trim().to_string();
-            continue;
-        }
-        let Some((k, v)) = stripped.split_once('=') else {
-            continue;
-        };
-        let key = k.trim();
-        let val = v.trim();
-        match (section.as_str(), key) {
-            ("", "schema_version") if val == "1" => schema_ok = true,
-            ("workspace", "auto_execute_in_zone_b") | ("", "workspace.auto_execute_in_zone_b") => {
-                if val == "true" {
-                    auto_execute_in_zone_b = Some(true);
-                } else if val == "false" {
-                    auto_execute_in_zone_b = Some(false);
-                } else {
-                    invalid_auto_execute = true;
+    match parsed {
+        Ok(root) => {
+            schema_ok = root.get("schema_version").and_then(toml::Value::as_integer) == Some(1);
+            if let Some(workspace) = root.get("workspace").and_then(toml::Value::as_table) {
+                match workspace.get("auto_execute_in_zone_b") {
+                    Some(toml::Value::Boolean(flag)) => auto_execute_in_zone_b = Some(*flag),
+                    Some(_) => invalid_auto_execute = true,
+                    None => {}
                 }
-            }
-            ("workspace", "default_merge_level") => {
-                let unquoted = val.trim_matches('"').to_string();
-                if matches!(
-                    unquoted.as_str(),
-                    "restrictive" | "branch-dominion" | "free-rein"
-                ) {
-                    default_merge_level = Some(unquoted);
-                }
-            }
-            ("workspace", "pull_only_harness") => {
-                if val == "true" {
-                    pull_only_harness = Some(true);
-                } else if val == "false" {
-                    pull_only_harness = Some(false);
-                }
-            }
-            ("monitor", "usage_tsv_path") => {
-                let unquoted = val
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')));
-                if let Some(s) = unquoted
-                    && !s.is_empty()
+                if let Some(level) = workspace
+                    .get("default_merge_level")
+                    .and_then(toml::Value::as_str)
+                    && matches!(level, "restrictive" | "branch-dominion" | "free-rein")
                 {
-                    usage_tsv_path = Some(s.to_string());
+                    default_merge_level = Some(level.to_string());
                 }
+                pull_only_harness = workspace
+                    .get("pull_only_harness")
+                    .and_then(toml::Value::as_bool);
             }
-            ("monitor", "keep_awake") => {
-                if val == "true" {
-                    keep_awake = Some(true);
-                } else if val == "false" {
-                    keep_awake = Some(false);
+            if let Some(monitor) = root.get("monitor").and_then(toml::Value::as_table) {
+                if let Some(path) = monitor.get("usage_tsv_path").and_then(toml::Value::as_str)
+                    && !path.is_empty()
+                {
+                    usage_tsv_path = Some(path.to_string());
                 }
+                keep_awake = monitor.get("keep_awake").and_then(toml::Value::as_bool);
+                skip_keep_awake_in_mux = monitor
+                    .get("skip_keep_awake_in_mux")
+                    .and_then(toml::Value::as_bool);
             }
-            ("monitor", "skip_keep_awake_in_mux") => {
-                if val == "true" {
-                    skip_keep_awake_in_mux = Some(true);
-                } else if val == "false" {
-                    skip_keep_awake_in_mux = Some(false);
-                }
-            }
-            _ => {}
         }
+        Err(_) => parse_error = true,
     }
 
-    let valid = schema_ok && !invalid_auto_execute;
-    let error = if !schema_ok {
+    let valid = schema_ok && !invalid_auto_execute && !parse_error;
+    let error = if parse_error {
+        Some("harness.toml is malformed".to_string())
+    } else if !schema_ok {
         Some("harness.toml missing required schema_version = 1".to_string())
     } else if invalid_auto_execute {
-        Some("harness.toml has invalid workspace.auto_execute_in_zone_b (expected boolean)".to_string())
+        Some(
+            "harness.toml has invalid workspace.auto_execute_in_zone_b (expected boolean)"
+                .to_string(),
+        )
     } else {
         None
     };
@@ -562,50 +491,12 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
         pull_only_harness,
         usage_tsv_path: if valid { usage_tsv_path } else { None },
         keep_awake: if valid { keep_awake } else { None },
-        skip_keep_awake_in_mux: if valid {
-            skip_keep_awake_in_mux
-        } else {
-            None
-        },
+        skip_keep_awake_in_mux: if valid { skip_keep_awake_in_mux } else { None },
         error,
     }
 }
 
 static NEXT_TOML_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-fn format_toml_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn format_toml_value(value: &Value) -> Result<String, String> {
-    match value {
-        Value::Bool(b) => Ok(if *b { "true" } else { "false" }.to_string()),
-        Value::Number(n) => Ok(n.to_string()),
-        Value::String(s) => Ok(format_toml_string(s)),
-        Value::Array(items) => {
-            let mut parts = Vec::with_capacity(items.len());
-            for item in items {
-                let Some(s) = item.as_str() else {
-                    return Err("array config values must contain only strings".to_string());
-                };
-                parts.push(format_toml_string(s));
-            }
-            Ok(format!("[{}]", parts.join(", ")))
-        }
-        _ => Err("unsupported TOML value type".to_string()),
-    }
-}
 
 /// Applies an updated `section.field = value` into raw `harness.toml` text, preserving
 /// comments, `schema_version = 1`, and unrelated sections/keys.
@@ -613,92 +504,50 @@ pub fn apply_toml_key_update(raw: &str, key: &str, value: &Value) -> Result<Stri
     let Some((target_section, target_field)) = key.split_once('.') else {
         return Err(format!("invalid dotted config key '{key}'"));
     };
-    let toml_val = format_toml_value(value)?;
-    let assignment = format!("{target_field} = {toml_val}");
-
-    let raw_lines: Vec<&str> = raw.lines().collect();
-    let mut lines: Vec<String> = Vec::with_capacity(raw_lines.len() + 4);
-    let mut has_schema_version = false;
-    let mut current_section = String::new();
-    let mut replaced = false;
-    let mut section_insert_idx: Option<usize> = None;
-    let mut skip_multiline_array = false;
-
-    for raw_line in raw_lines {
-        let stripped = strip_toml_comment(raw_line);
-        if skip_multiline_array {
-            if stripped.contains(']') {
-                skip_multiline_array = false;
-            }
-            continue;
-        }
-        if stripped.is_empty() {
-            lines.push(raw_line.to_string());
-            continue;
-        }
-        if let Some(header) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            current_section = header.trim().to_string();
-            lines.push(raw_line.to_string());
-            if current_section == target_section {
-                section_insert_idx = Some(lines.len());
-            }
-            continue;
-        }
-        if let Some((k, v)) = stripped.split_once('=') {
-            let k_trim = k.trim();
-            let v_trim = v.trim();
-            if current_section.is_empty() && k_trim == "schema_version" {
-                has_schema_version = true;
-            }
-            if !replaced && current_section == target_section && k_trim == target_field {
-                lines.push(assignment.clone());
-                replaced = true;
-                if v_trim.starts_with('[') && !v_trim.contains(']') {
-                    skip_multiline_array = true;
-                }
-                if current_section == target_section {
-                    section_insert_idx = Some(lines.len());
-                }
-                continue;
-            } else if !replaced && current_section.is_empty() && k_trim == key {
-                lines.push(format!("{key} = {toml_val}"));
-                replaced = true;
-                if v_trim.starts_with('[') && !v_trim.contains(']') {
-                    skip_multiline_array = true;
-                }
-                continue;
-            }
-        }
-        lines.push(raw_line.to_string());
-        if current_section == target_section {
-            section_insert_idx = Some(lines.len());
-        }
+    let mut doc = raw
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|err| format!("failed to parse harness.toml: {err}"))?;
+    if doc.get("schema_version").is_none() {
+        doc["schema_version"] = toml_edit::value(1);
     }
-
-    if !replaced {
-        if let Some(insert_at) = section_insert_idx {
-            lines.insert(insert_at, assignment);
-        } else {
-            if !lines.is_empty() && !lines.last().is_some_and(|l| l.trim().is_empty()) {
-                lines.push(String::new());
-            }
-            lines.push(format!("[{target_section}]"));
-            lines.push(assignment);
-        }
-    }
-
-    if !has_schema_version {
-        lines.insert(0, "schema_version = 1".to_string());
-    }
-
-    let mut out = lines.join("\n");
+    doc[target_section][target_field] = json_to_toml_edit(value)?;
+    let mut out = doc.to_string();
     if !out.ends_with('\n') {
         out.push('\n');
     }
     if out.len() > MAX_DOC_BYTES {
-        return Err(format!("updated harness.toml exceeds {MAX_DOC_BYTES}-byte cap"));
+        return Err(format!(
+            "updated harness.toml exceeds {MAX_DOC_BYTES}-byte cap"
+        ));
     }
     Ok(out)
+}
+
+fn json_to_toml_edit(value: &Value) -> Result<toml_edit::Item, String> {
+    match value {
+        Value::Bool(flag) => Ok(toml_edit::value(*flag)),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(toml_edit::value(i))
+            } else if let Some(f) = n.as_f64() {
+                Ok(toml_edit::value(f))
+            } else {
+                Err("unsupported TOML number".to_string())
+            }
+        }
+        Value::String(s) => Ok(toml_edit::value(s.as_str())),
+        Value::Array(items) => {
+            let mut arr = toml_edit::Array::new();
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err("array config values must contain only strings".to_string());
+                };
+                arr.push(s);
+            }
+            Ok(toml_edit::value(arr))
+        }
+        _ => Err("unsupported TOML value type".to_string()),
+    }
 }
 
 /// Atomically updates a validated non-secret key in `<config_dir>/harness.toml` with `0600` mode.
@@ -728,10 +577,7 @@ pub fn update_harness_toml_atomic(
     let updated = apply_toml_key_update(&existing, key, value)?;
 
     let seq = NEXT_TOML_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = config_dir.join(format!(
-        ".harness.toml.tmp.{}.{seq}",
-        std::process::id()
-    ));
+    let tmp_path = config_dir.join(format!(".harness.toml.tmp.{}.{seq}", std::process::id()));
     let write_res = (|| -> io::Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
@@ -760,7 +606,11 @@ pub fn parse_theme_preset(raw: &str) -> Option<ThemePreset> {
     let unquoted = trimmed
         .strip_prefix('"')
         .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+        })
         .unwrap_or(trimmed);
     serde_json::from_value::<ThemePreset>(Value::String(unquoted.to_string())).ok()
 }
@@ -810,7 +660,6 @@ pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
         }
     };
 
-    let mut section = String::new();
     let mut schema_ok = false;
     let mut theme_preset = None;
     let mut follow_system = None;
@@ -820,80 +669,64 @@ pub fn inspect_owo_toml(config_dir: &Path) -> OwoTomlSummary {
     let mut logging_max_file_mb = None;
     let mut logging_max_rotated_files = None;
     let mut invalid_theme: Option<String> = None;
+    let mut parse_error = false;
 
-    for line in raw.lines() {
-        let stripped = strip_toml_comment(line);
-        if stripped.is_empty() {
-            continue;
-        }
-        if let Some(header) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = header.trim().to_string();
-            continue;
-        }
-        let Some((k, v)) = stripped.split_once('=') else {
-            continue;
-        };
-        let key = k.trim();
-        let val = v.trim();
-        match (section.as_str(), key) {
-            ("", "schema_version") if val == "1" => schema_ok = true,
-            ("theme", "preset") => match parse_theme_preset(val) {
-                Some(preset) => theme_preset = Some(preset),
-                None => invalid_theme = Some(format!("owo.toml has invalid theme.preset {val}")),
-            },
-            ("theme", "follow_system") => {
-                if val == "true" {
-                    follow_system = Some(true);
-                } else if val == "false" {
-                    follow_system = Some(false);
+    match raw.parse::<toml::Table>() {
+        Ok(root) => {
+            schema_ok = root.get("schema_version").and_then(toml::Value::as_integer) == Some(1);
+            if let Some(theme) = root.get("theme").and_then(toml::Value::as_table) {
+                if let Some(preset) = theme.get("preset").and_then(toml::Value::as_str) {
+                    match parse_theme_preset(preset) {
+                        Some(parsed) => theme_preset = Some(parsed),
+                        None => {
+                            invalid_theme =
+                                Some(format!("owo.toml has invalid theme.preset {preset}"));
+                        }
+                    }
+                }
+                follow_system = theme.get("follow_system").and_then(toml::Value::as_bool);
+                if let Some(hex) = theme.get("accent_hex").and_then(toml::Value::as_str)
+                    && is_valid_hex_color(hex)
+                {
+                    accent_hex = Some(hex.to_string());
                 }
             }
-            ("theme", "accent_hex") => {
-                let unquoted = val
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-                    .unwrap_or(val);
-                if is_valid_hex_color(unquoted) {
-                    accent_hex = Some(unquoted.to_string());
+            if let Some(logging) = root.get("logging").and_then(toml::Value::as_table) {
+                if let Some(level) = logging.get("level").and_then(toml::Value::as_str)
+                    && let Ok(parsed) = level.parse::<LogLevel>()
+                {
+                    logging_level = Some(parsed);
                 }
-            }
-            ("logging", "level") => {
-                let unquoted = val
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-                    .unwrap_or(val);
-                if let Ok(level) = unquoted.parse::<LogLevel>() {
-                    logging_level = Some(level);
-                }
-            }
-            ("logging", "max_file_mb") => {
-                if let Ok(mb) = val.parse::<u64>() {
+                if let Some(mb) = logging.get("max_file_mb").and_then(toml::Value::as_integer)
+                    && let Ok(mb) = u64::try_from(mb)
+                {
                     logging_max_file_mb = Some(mb.clamp(MIN_MAX_FILE_MB, MAX_MAX_FILE_MB));
                 }
-            }
-            ("logging", "max_rotated_files") => {
-                if let Ok(count) = val.parse::<usize>() {
+                if let Some(count) = logging
+                    .get("max_rotated_files")
+                    .and_then(toml::Value::as_integer)
+                    && let Ok(count) = usize::try_from(count)
+                {
                     logging_max_rotated_files =
                         Some(count.clamp(MIN_MAX_ROTATED_FILES, MAX_MAX_ROTATED_FILES));
                 }
-            }
-            ("logging.services", "harness") => {
-                let unquoted = val
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .or_else(|| val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-                    .unwrap_or(val);
-                if let Ok(level) = unquoted.parse::<LogLevel>() {
-                    logging_harness_level = Some(level);
+                if let Some(level) = logging
+                    .get("services")
+                    .and_then(toml::Value::as_table)
+                    .and_then(|services| services.get("harness"))
+                    .and_then(toml::Value::as_str)
+                    && let Ok(parsed) = level.parse::<LogLevel>()
+                {
+                    logging_harness_level = Some(parsed);
                 }
             }
-            _ => {}
         }
+        Err(_) => parse_error = true,
     }
 
-    let error = if !schema_ok {
+    let error = if parse_error {
+        Some("owo.toml is malformed".to_string())
+    } else if !schema_ok {
         Some("owo.toml missing required schema_version = 1".to_string())
     } else {
         invalid_theme
@@ -944,7 +777,11 @@ impl McpPolicyTier {
         let unquoted = trimmed
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
-            .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .or_else(|| {
+                trimmed
+                    .strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+            })
             .unwrap_or(trimmed);
         match unquoted {
             "off" => Some(Self::Off),
@@ -1060,132 +897,17 @@ fn list_matches_action(list: &[String], bare_action: &str) -> bool {
         .any(|entry| normalize_harness_action(entry) == bare_action)
 }
 
-fn parse_toml_key(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(rest) = trimmed.strip_prefix('"') {
-        let inner = rest.strip_suffix('"')?;
-        if inner.is_empty() || inner.contains('"') {
+fn string_array(value: &toml::Value) -> Option<Vec<String>> {
+    let items = value.as_array()?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let text = item.as_str()?;
+        if text.is_empty() {
             return None;
         }
-        return Some(inner);
-    }
-    if let Some(rest) = trimmed.strip_prefix('\'') {
-        let inner = rest.strip_suffix('\'')?;
-        if inner.is_empty() || inner.contains('\'') {
-            return None;
-        }
-        return Some(inner);
-    }
-    if trimmed.contains('"') || trimmed.contains('\'') {
-        return None;
-    }
-    Some(trimmed)
-}
-
-fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
-    let trimmed = raw.trim();
-    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?.trim();
-    if inner.is_empty() {
-        return Some(Vec::new());
-    }
-    let mut out = Vec::new();
-    let bytes = inner.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let quote = bytes[i];
-        if quote != b'"' && quote != b'\'' {
-            return None;
-        }
-        i += 1;
-        let mut item = String::new();
-        let mut closed = false;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if quote == b'"' && b == b'\\' {
-                i += 1;
-                if i >= bytes.len() {
-                    return None;
-                }
-                item.push(bytes[i] as char);
-                i += 1;
-                continue;
-            }
-            if b == quote {
-                closed = true;
-                i += 1;
-                break;
-            }
-            let ch = inner[i..].chars().next()?;
-            item.push(ch);
-            i += ch.len_utf8();
-        }
-        if !closed || item.is_empty() {
-            return None;
-        }
-        out.push(item);
-
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i < bytes.len() {
-            if bytes[i] != b',' {
-                return None;
-            }
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            // Reject consecutive commas like ["a",, "b"].
-            if i < bytes.len() && bytes[i] == b',' {
-                return None;
-            }
-        }
+        out.push(text.to_string());
     }
     Some(out)
-}
-
-fn bracket_balance(line: &str) -> i32 {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    let mut balance = 0i32;
-    for ch in line.chars() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if in_double {
-            match ch {
-                '\\' => escaped = true,
-                '"' => in_double = false,
-                _ => {}
-            }
-            continue;
-        }
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_double = true,
-            '\'' => in_single = true,
-            '[' => balance += 1,
-            ']' => balance -= 1,
-            _ => {}
-        }
-    }
-    balance
 }
 
 fn insert_stricter_rule(
@@ -1215,8 +937,6 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
         Err(_) => return HarnessMcpPolicy::fail_closed(),
     };
 
-    let mut section = String::new();
-    let mut schema_ok = false;
     let mut default_tier: Option<McpPolicyTier> = None;
     let mut harness_tier: Option<McpPolicyTier> = None;
     let mut allow_execution = true;
@@ -1225,137 +945,107 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
     let mut tool_prompt_list = Vec::new();
     let mut parse_error = false;
 
-    let mut lines = raw.lines();
-    while let Some(line) = lines.next() {
-        let stripped = strip_toml_comment(line);
-        if stripped.is_empty() {
-            continue;
+    let Ok(root) = raw.parse::<toml::Table>() else {
+        return HarnessMcpPolicy::fail_closed();
+    };
+    let schema_ok = root.get("schema_version").and_then(toml::Value::as_integer) == Some(1);
+    if let Some(flag) = root.get("fail_closed_on_invalid")
+        && flag.as_bool() != Some(true)
+    {
+        parse_error = true;
+    }
+    if let Some(flag) = root.get("immutable_via_mcp")
+        && flag.as_bool().is_none()
+    {
+        parse_error = true;
+    }
+    if let Some(action) = root.get("default_action") {
+        match action.as_str().and_then(McpPolicyTier::parse) {
+            Some(tier) => default_tier = Some(tier),
+            None => parse_error = true,
         }
-        if stripped.starts_with("[[") && stripped.ends_with("]]") {
-            section = "[[".to_string();
-            continue;
-        }
-        if let Some(header) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = header.trim().to_string();
-            continue;
-        }
-        let Some((k, v)) = stripped.split_once('=') else {
-            parse_error = true;
-            break;
-        };
-        let Some(key) = parse_toml_key(k) else {
-            parse_error = true;
-            break;
-        };
-        let mut val = v.trim().to_string();
-        if val.starts_with('[') {
-            let mut depth = bracket_balance(&val);
-            while depth > 0 {
-                let Some(next_line) = lines.next() else {
-                    parse_error = true;
-                    break;
-                };
-                let next_stripped = strip_toml_comment(next_line);
-                if !next_stripped.is_empty() {
-                    val.push(' ');
-                    val.push_str(next_stripped);
-                    depth += bracket_balance(next_stripped);
+    }
+    if let Some(services) = root.get("services").and_then(toml::Value::as_table)
+        && let Some(harness) = services.get("harness")
+    {
+        if let Some(tier_name) = harness.as_str() {
+            match McpPolicyTier::parse(tier_name) {
+                Some(tier) => harness_tier = Some(tier),
+                None => parse_error = true,
+            }
+        } else if let Some(harness_table) = harness.as_table() {
+            if let Some(flag) = harness_table.get("allow_execution") {
+                match flag.as_bool() {
+                    Some(value) => allow_execution = value,
+                    None => parse_error = true,
                 }
             }
-            if parse_error || depth != 0 {
-                parse_error = true;
-                break;
-            }
-        }
-        let val = val.as_str();
-
-        match (section.as_str(), key) {
-            ("", "schema_version") => {
-                if val == "1" {
-                    schema_ok = true;
-                } else {
-                    parse_error = true;
-                    break;
+            if let Some(list) = harness_table.get("tool_denylist") {
+                match string_array(list) {
+                    Some(items) => tool_denylist = items,
+                    None => parse_error = true,
                 }
             }
-            ("", "fail_closed_on_invalid") if val != "true" => {
-                parse_error = true;
-                break;
+            if let Some(list) = harness_table.get("tool_prompt_list") {
+                match string_array(list) {
+                    Some(items) => tool_prompt_list = items,
+                    None => parse_error = true,
+                }
             }
-            ("", "immutable_via_mcp") if !matches!(val, "true" | "false") => {
-                parse_error = true;
-                break;
-            }
-            ("", "default_action") => match McpPolicyTier::parse(val) {
-                Some(tier) => default_tier = Some(tier),
-                None => {
-                    parse_error = true;
-                    break;
-                }
-            },
-            ("services.harness", "allow_execution") => match val {
-                "true" => allow_execution = true,
-                "false" => allow_execution = false,
-                _ => {
-                    parse_error = true;
-                    break;
-                }
-            },
-            ("services.harness", "tool_denylist") => match parse_toml_string_array(val) {
-                Some(items) => tool_denylist = items,
-                None => {
-                    parse_error = true;
-                    break;
-                }
-            },
-            ("services.harness", "tool_prompt_list") => match parse_toml_string_array(val) {
-                Some(items) => tool_prompt_list = items,
-                None => {
-                    parse_error = true;
-                    break;
-                }
-            },
-            ("services", "harness") | ("services.harness", "mode" | "tier" | "action") => {
-                match McpPolicyTier::parse(val) {
-                    Some(tier) => harness_tier = Some(tier),
-                    None => {
-                        parse_error = true;
-                        break;
+            for key in ["mode", "tier", "action"] {
+                if let Some(value) = harness_table.get(key) {
+                    match value.as_str().and_then(McpPolicyTier::parse) {
+                        Some(tier) => harness_tier = Some(tier),
+                        None => parse_error = true,
                     }
                 }
             }
-            ("services.harness.rules" | "services.harness.actions", rule_action) => {
-                match McpPolicyTier::parse_action_decision(val) {
-                    Some(tier) => insert_stricter_rule(
-                        &mut action_rules,
-                        normalize_harness_action(rule_action),
-                        tier,
-                    ),
-                    None => {
-                        parse_error = true;
-                        break;
+            for table_name in ["rules", "actions"] {
+                if let Some(table) = harness_table
+                    .get(table_name)
+                    .and_then(toml::Value::as_table)
+                {
+                    for (rule_action, value) in table {
+                        match value
+                            .as_str()
+                            .and_then(McpPolicyTier::parse_action_decision)
+                        {
+                            Some(tier) => insert_stricter_rule(
+                                &mut action_rules,
+                                normalize_harness_action(rule_action),
+                                tier,
+                            ),
+                            None => parse_error = true,
+                        }
                     }
                 }
             }
-            ("actions", wire_tool) => match McpPolicyTier::parse_action_decision(val) {
+        } else {
+            parse_error = true;
+        }
+    }
+    if let Some(actions) = root.get("actions").and_then(toml::Value::as_table) {
+        for (wire_tool, value) in actions {
+            match value
+                .as_str()
+                .and_then(McpPolicyTier::parse_action_decision)
+            {
                 Some(tier) => {
                     if let Some(bare) = wire_tool.strip_prefix("owo_harness_") {
                         insert_stricter_rule(&mut action_rules, bare, tier);
                     }
                 }
-                None => {
-                    parse_error = true;
-                    break;
-                }
-            },
-            _ => {}
+                None => parse_error = true,
+            }
         }
     }
 
     if !schema_ok || parse_error {
         return HarnessMcpPolicy::fail_closed();
     }
-    let service_tier = harness_tier.or(default_tier).unwrap_or(McpPolicyTier::Allow);
+    let service_tier = harness_tier
+        .or(default_tier)
+        .unwrap_or(McpPolicyTier::Allow);
     HarnessMcpPolicy {
         service_tier,
         allow_execution,
@@ -1373,13 +1063,14 @@ pub fn contains_secret_payload(val: &Value) -> bool {
         Value::String(s) => is_secret_string(s),
         Value::Array(items) => items.iter().any(contains_secret_payload),
         Value::Object(map) => {
-            let is_project_markers = map.get("key").and_then(Value::as_str)
-                == Some("monitor.project_markers");
+            let is_project_markers =
+                map.get("key").and_then(Value::as_str) == Some("monitor.project_markers");
             map.iter().any(|(k, v)| {
                 if is_secret_key_name(k) {
                     return true;
                 }
-                if is_project_markers && k == "value"
+                if is_project_markers
+                    && k == "value"
                     && let Some(arr) = v.as_array()
                 {
                     return arr.iter().any(|item| {
@@ -1437,14 +1128,13 @@ pub fn verify_standalone_approval_token(
     if !is_valid_approval_id(token) {
         return Err(format!("invalid approval_token format '{token}'"));
     }
-    verify_socket_dir(approvals_dir)
-        .map_err(|e| format!("insecure approvals directory: {e}"))?;
+    verify_socket_dir(approvals_dir).map_err(|e| format!("insecure approvals directory: {e}"))?;
     let dir_meta = fs::symlink_metadata(approvals_dir)
         .map_err(|e| format!("failed to stat approvals directory: {e}"))?;
 
     let path = approvals_dir.join(format!("{token}.json"));
-    let meta = fs::symlink_metadata(&path)
-        .map_err(|_| format!("approval token '{token}' not found"))?;
+    let meta =
+        fs::symlink_metadata(&path).map_err(|_| format!("approval token '{token}' not found"))?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return Err("approval record must be a regular non-symlink file".to_string());
     }
@@ -1460,8 +1150,8 @@ pub fn verify_standalone_approval_token(
     if meta.len() > MAX_DOC_BYTES as u64 {
         return Err("approval record exceeds size cap".to_string());
     }
-    let raw = fs::read_to_string(&path)
-        .map_err(|e| format!("failed to read approval record: {e}"))?;
+    let raw =
+        fs::read_to_string(&path).map_err(|e| format!("failed to read approval record: {e}"))?;
     let parsed: Value =
         serde_json::from_str(&raw).map_err(|e| format!("malformed approval record: {e}"))?;
 
@@ -1472,7 +1162,10 @@ pub fn verify_standalone_approval_token(
     if !approved {
         return Err("approval record is not approved".to_string());
     }
-    let service_id = parsed.get("service_id").and_then(Value::as_str).unwrap_or("");
+    let service_id = parsed
+        .get("service_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if service_id != "harness" {
         return Err(format!(
             "approval record service_id '{service_id}' does not match 'harness'"

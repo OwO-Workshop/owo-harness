@@ -137,7 +137,9 @@ pub(crate) fn resolve_owo_home_from_config(
     let home_dir = home
         .filter(|value| !value.is_empty())
         .map(|value| normalize_path(Path::new(value)));
-    if let Some(configured) = config_owo_home.map(str::trim).filter(|value| !value.is_empty())
+    if let Some(configured) = config_owo_home
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
         && let Some(expanded) = expand_config_path(configured, home_dir.as_deref())
     {
         return Some(expanded);
@@ -156,7 +158,10 @@ pub(crate) fn resolve_owo_home_from_config(
 
 /// Resolves `$OWO_HOME` using the 4-step environment/home contract without config overlay.
 #[cfg(test)]
-pub(crate) fn resolve_owo_home_from(owo_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+pub(crate) fn resolve_owo_home_from(
+    owo_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Option<PathBuf> {
     resolve_owo_home_from_config(owo_home, None, home)
 }
 
@@ -270,7 +275,10 @@ pub(crate) fn resolve_owo_cli_bin_with(
         return is_executable_file(&path).then_some(path);
     }
     if let Some(root) = owo_home {
-        for rel in ["global/releases/current/bin/owo", "global/releases/current/owo"] {
+        for rel in [
+            "global/releases/current/bin/owo",
+            "global/releases/current/owo",
+        ] {
             let candidate = root.join(rel);
             if is_executable_file(&candidate) {
                 return Some(candidate);
@@ -388,7 +396,8 @@ pub(crate) fn resolve_projects_dir(
         .or_else(|| config_root.map(str::trim).filter(|value| !value.is_empty()))
         .unwrap_or(DEFAULT_PROJECT_ROOT);
 
-    expand_config_path(raw, Some(home)).unwrap_or_else(|| normalize_path(&home.join(DEFAULT_PROJECT_ROOT)))
+    expand_config_path(raw, Some(home))
+        .unwrap_or_else(|| normalize_path(&home.join(DEFAULT_PROJECT_ROOT)))
 }
 
 /// Formats `root` for the `DISK BY PROJECT` panel title, shortening `$HOME/` prefixes to `~/`.
@@ -457,7 +466,7 @@ pub(crate) fn load_harness_config(home: &Path) -> HarnessConfig {
     let Ok(contents) = String::from_utf8(raw) else {
         return HarnessConfig::default();
     };
-    parse_harness_toml(&contents)
+    harness_config_from_toml(&contents)
 }
 
 /// Returns `true` on Unix when the opened fd matches the `lstat` inode/device and shares the directory owner.
@@ -494,116 +503,8 @@ pub(crate) fn is_group_or_world_writable(_meta: &fs::Metadata) -> bool {
     false
 }
 
-/// Tracks whether the current TOML character sits inside a single- or double-quoted string.
-#[derive(Default)]
-pub(crate) struct TomlQuoteState {
-    pub(crate) in_double: bool,
-    pub(crate) in_single: bool,
-    pub(crate) escaped: bool,
-}
-
-impl TomlQuoteState {
-    /// Advances state for `ch` and returns `true` only when `ch` is an unquoted character.
-    fn step_unquoted(&mut self, ch: char) -> bool {
-        if self.in_double {
-            if self.escaped {
-                self.escaped = false;
-            } else if ch == '\\' {
-                self.escaped = true;
-            } else if ch == '"' {
-                self.in_double = false;
-            }
-            return false;
-        }
-        if self.in_single {
-            if ch == '\'' {
-                self.in_single = false;
-            }
-            return false;
-        }
-        match ch {
-            '"' => {
-                self.in_double = true;
-                false
-            }
-            '\'' => {
-                self.in_single = true;
-                false
-            }
-            _ => true,
-        }
-    }
-
-    fn is_open(&self) -> bool {
-        self.in_double || self.in_single
-    }
-}
-
-/// Strips TOML `#` comments outside quoted strings and trims surrounding whitespace.
-pub(crate) fn strip_toml_comment(raw: &str) -> &str {
-    let mut state = TomlQuoteState::default();
-    for (idx, ch) in raw.char_indices() {
-        if state.step_unquoted(ch) && ch == '#' {
-            return raw[..idx].trim();
-        }
-    }
-    raw.trim()
-}
-
-/// Returns the net `[` minus `]` nesting delta outside quoted strings.
-pub(crate) fn bracket_balance(text: &str) -> isize {
-    let mut state = TomlQuoteState::default();
-    let mut depth: isize = 0;
-    for ch in text.chars() {
-        if state.step_unquoted(ch) {
-            if ch == '[' {
-                depth += 1;
-            } else if ch == ']' {
-                depth -= 1;
-            }
-        }
-    }
-    depth
-}
-
-/// Parses a single- or double-quoted TOML string value.
-pub(crate) fn parse_toml_string(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        if inner.contains('\'') {
-            return None;
-        }
-        return Some(inner.to_string());
-    }
-    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                match chars.next()? {
-                    '"' => out.push('"'),
-                    '\\' => out.push('\\'),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    _ => return None,
-                }
-            } else if ch == '"' {
-                return None;
-            } else {
-                out.push(ch);
-            }
-        }
-        return Some(out);
-    }
-    None
-}
-
 /// Validates a non-empty bounded path string with no control characters or `..` traversal components.
-pub(crate) fn parse_toml_path(raw: &str) -> Option<String> {
-    let value = parse_toml_string(raw)?;
+fn checked_config_path(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_CONFIG_PATH_LEN
@@ -617,49 +518,28 @@ pub(crate) fn parse_toml_path(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-/// Parses a non-negative TOML integer with optional `_` separators within `min..=max`.
-pub(crate) fn parse_toml_u64_in_range(raw: &str, min: u64, max: u64) -> Option<u64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.starts_with('_')
-        || trimmed.ends_with('_')
-        || trimmed.contains("__")
-    {
-        return None;
-    }
-    let compact: String = trimmed.chars().filter(|&ch| ch != '_').collect();
-    if compact.is_empty() || !compact.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let val = compact.parse::<u64>().ok()?;
-    (min..=max).contains(&val).then_some(val)
+fn table_get<'a>(table: &'a toml::Table, key: &str) -> Option<&'a toml::Value> {
+    table.get(key)
 }
 
-/// Parses a TOML boolean (`true` or `false`).
-pub(crate) fn parse_toml_bool(raw: &str) -> Option<bool> {
-    match raw.trim() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
+fn nested_table<'a>(root: &'a toml::Table, key: &str) -> Option<&'a toml::Table> {
+    root.get(key).and_then(toml::Value::as_table)
 }
 
-/// Parses a TOML array of safe single-segment project marker names (at most `MAX_PROJECT_MARKERS`).
-pub(crate) fn parse_toml_project_markers(raw: &str) -> Option<Vec<String>> {
-    let trimmed = raw.trim();
-    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?.trim();
-    if inner.is_empty() {
-        return Some(Vec::new());
+fn u64_in_range(value: &toml::Value, min: u64, max: u64) -> Option<u64> {
+    let n = value.as_integer()?;
+    let n = u64::try_from(n).ok()?;
+    (min..=max).contains(&n).then_some(n)
+}
+
+fn checked_markers(value: &toml::Value) -> Option<Vec<String>> {
+    let items = value.as_array()?;
+    if items.len() > MAX_PROJECT_MARKERS {
+        return None;
     }
-    let mut items = Vec::new();
-    let mut state = TomlQuoteState::default();
-    let mut start = 0;
-    let mut push_segment = |segment: &str| -> Option<()> {
-        let seg = segment.trim();
-        if seg.is_empty() {
-            return None;
-        }
-        let marker = parse_toml_string(seg)?;
+    let mut markers = Vec::with_capacity(items.len());
+    for item in items {
+        let marker = item.as_str()?;
         if marker.is_empty()
             || marker.len() > MAX_MARKER_LEN
             || marker == "."
@@ -670,160 +550,90 @@ pub(crate) fn parse_toml_project_markers(raw: &str) -> Option<Vec<String>> {
         {
             return None;
         }
-        if items.len() >= MAX_PROJECT_MARKERS {
-            return None;
-        }
-        items.push(marker);
-        Some(())
-    };
-    for (idx, ch) in inner.char_indices() {
-        if state.step_unquoted(ch) && ch == ',' {
-            push_segment(&inner[start..idx])?;
-            start = idx + 1;
-        }
+        markers.push(marker.to_string());
     }
-    if state.is_open() {
-        return None;
-    }
-    let tail = inner[start..].trim();
-    if !tail.is_empty() {
-        push_segment(tail)?;
-    }
-    Some(items)
+    Some(markers)
 }
 
 /// Parses `~/.config/owo/harness.toml` per `schemas/v1/harness.schema.json`.
 /// Fails closed to [`HarnessConfig::default`] if `schema_version` is missing or not `1`;
 /// individual out-of-range or malformed fields fall back to their schema defaults.
-pub(crate) fn parse_harness_toml(contents: &str) -> HarnessConfig {
+pub(crate) fn harness_config_from_toml(contents: &str) -> HarnessConfig {
+    let Ok(root) = contents.parse::<toml::Table>() else {
+        return HarnessConfig::default();
+    };
+    match table_get(&root, "schema_version").and_then(toml::Value::as_integer) {
+        Some(1) => {}
+        _ => return HarnessConfig::default(),
+    }
+
     let mut config = HarnessConfig::default();
-    let mut schema_version: Option<u64> = None;
-    let mut section = String::new();
-    let mut lines = contents.lines();
-
-    while let Some(raw_line) = lines.next() {
-        let line = strip_toml_comment(raw_line);
-        if line.is_empty() {
-            continue;
+    if let Some(workspace) = nested_table(&root, "workspace") {
+        if let Some(path) = workspace
+            .get("owo_home")
+            .and_then(toml::Value::as_str)
+            .and_then(checked_config_path)
+        {
+            config.workspace.owo_home = Some(path);
         }
-        if line.starts_with("[[") && line.ends_with("]]") {
-            section = "[[".to_string();
-            continue;
+        if let Some(path) = workspace
+            .get("projects_dir")
+            .and_then(toml::Value::as_str)
+            .and_then(checked_config_path)
+        {
+            config.workspace.projects_dir = Some(path);
         }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = line[1..line.len() - 1].trim().to_string();
-            continue;
-        }
-        let Some((raw_key, raw_value_start)) = line.split_once('=') else {
-            continue;
-        };
-        let key = raw_key.trim();
-        let mut value = raw_value_start.trim().to_string();
-        if value.starts_with('[') {
-            let mut depth = bracket_balance(&value);
-            while depth > 0 {
-                let Some(next_line) = lines.next() else {
-                    break;
-                };
-                let stripped = strip_toml_comment(next_line);
-                if !stripped.is_empty() {
-                    value.push(' ');
-                    value.push_str(stripped);
-                    depth += bracket_balance(stripped);
-                }
-            }
-        }
-
-        let (sec, field) = if section.is_empty() {
-            if let Some((prefix, rest)) = key.split_once('.') {
-                (prefix.trim(), rest.trim())
-            } else {
-                ("", key)
-            }
-        } else {
-            (section.as_str(), key)
-        };
-
-        match (sec, field) {
-            ("", "schema_version") => {
-                schema_version = parse_toml_u64_in_range(&value, 0, u64::MAX);
-                if schema_version.is_none() {
-                    return HarnessConfig::default();
-                }
-            }
-            ("workspace", "owo_home") => {
-                if let Some(path) = parse_toml_path(&value) {
-                    config.workspace.owo_home = Some(path);
-                }
-            }
-            ("workspace", "projects_dir") => {
-                if let Some(path) = parse_toml_path(&value) {
-                    config.workspace.projects_dir = Some(path);
-                }
-            }
-            ("workspace", "auto_execute_in_zone_b") => {
-                if parse_toml_bool(&value).is_none() {
-                    return HarnessConfig::default();
-                }
-            }
-            ("monitor", "refresh_interval_ms") => {
-                if let Some(ms) = parse_toml_u64_in_range(
-                    &value,
-                    MIN_REFRESH_INTERVAL_MS,
-                    MAX_REFRESH_INTERVAL_MS,
-                ) {
-                    config.monitor.refresh_interval_ms = ms;
-                }
-            }
-            ("monitor", "disk_scan_interval_mins") => {
-                if let Some(mins) = parse_toml_u64_in_range(
-                    &value,
-                    MIN_DISK_SCAN_INTERVAL_MINS,
-                    MAX_DISK_SCAN_INTERVAL_MINS,
-                ) {
-                    config.monitor.disk_scan_interval_mins = mins;
-                }
-            }
-            ("monitor", "session_scan_interval_secs") => {
-                if let Some(secs) = parse_toml_u64_in_range(
-                    &value,
-                    MIN_SESSION_SCAN_INTERVAL_SECS,
-                    MAX_SESSION_SCAN_INTERVAL_SECS,
-                ) {
-                    config.monitor.session_scan_interval_secs = secs;
-                }
-            }
-            ("monitor", "keep_awake") => {
-                if let Some(flag) = parse_toml_bool(&value) {
-                    config.monitor.keep_awake = flag;
-                }
-            }
-            ("monitor", "skip_keep_awake_in_mux") => {
-                if let Some(flag) = parse_toml_bool(&value) {
-                    config.monitor.skip_keep_awake_in_mux = flag;
-                }
-            }
-            ("monitor", "no_color") => {
-                if let Some(flag) = parse_toml_bool(&value) {
-                    config.monitor.no_color = flag;
-                }
-            }
-            ("monitor", "usage_tsv_path") => {
-                if let Some(path) = parse_toml_path(&value) {
-                    config.monitor.usage_tsv_path = Some(path);
-                }
-            }
-            ("monitor", "project_markers") => {
-                if let Some(markers) = parse_toml_project_markers(&value) {
-                    config.monitor.project_markers = markers;
-                }
-            }
-            _ => {}
+        if let Some(flag) = workspace.get("auto_execute_in_zone_b")
+            && flag.as_bool().is_none()
+        {
+            return HarnessConfig::default();
         }
     }
 
-    if schema_version != Some(1) {
-        return HarnessConfig::default();
+    if let Some(monitor) = nested_table(&root, "monitor") {
+        if let Some(ms) = monitor
+            .get("refresh_interval_ms")
+            .and_then(|v| u64_in_range(v, MIN_REFRESH_INTERVAL_MS, MAX_REFRESH_INTERVAL_MS))
+        {
+            config.monitor.refresh_interval_ms = ms;
+        }
+        if let Some(mins) = monitor
+            .get("disk_scan_interval_mins")
+            .and_then(|v| u64_in_range(v, MIN_DISK_SCAN_INTERVAL_MINS, MAX_DISK_SCAN_INTERVAL_MINS))
+        {
+            config.monitor.disk_scan_interval_mins = mins;
+        }
+        if let Some(secs) = monitor.get("session_scan_interval_secs").and_then(|v| {
+            u64_in_range(
+                v,
+                MIN_SESSION_SCAN_INTERVAL_SECS,
+                MAX_SESSION_SCAN_INTERVAL_SECS,
+            )
+        }) {
+            config.monitor.session_scan_interval_secs = secs;
+        }
+        if let Some(flag) = monitor.get("keep_awake").and_then(toml::Value::as_bool) {
+            config.monitor.keep_awake = flag;
+        }
+        if let Some(flag) = monitor
+            .get("skip_keep_awake_in_mux")
+            .and_then(toml::Value::as_bool)
+        {
+            config.monitor.skip_keep_awake_in_mux = flag;
+        }
+        if let Some(flag) = monitor.get("no_color").and_then(toml::Value::as_bool) {
+            config.monitor.no_color = flag;
+        }
+        if let Some(path) = monitor
+            .get("usage_tsv_path")
+            .and_then(toml::Value::as_str)
+            .and_then(checked_config_path)
+        {
+            config.monitor.usage_tsv_path = Some(path);
+        }
+        if let Some(markers) = monitor.get("project_markers").and_then(checked_markers) {
+            config.monitor.project_markers = markers;
+        }
     }
     config
 }
@@ -892,7 +702,7 @@ project_markers = [
 skip_keep_awake_in_mux = true
 no_color = false
 "#;
-        let cfg = parse_harness_toml(sample);
+        let cfg = harness_config_from_toml(sample);
         assert_eq!(cfg.workspace.owo_home.as_deref(), Some("~/custom-owo"));
         assert_eq!(cfg.workspace.projects_dir.as_deref(), Some("/opt/repos#1"));
         assert_eq!(cfg.monitor.refresh_interval_ms, 500);
@@ -912,7 +722,7 @@ no_color = false
 
         // Dotted keys at top level work too when schema_version = 1.
         let dotted = "schema_version = 1\nworkspace.owo_home = '/srv/owo'\nmonitor.skip_keep_awake_in_mux = false\nmonitor.refresh_interval_ms = 250\n";
-        let dotted_cfg = parse_harness_toml(dotted);
+        let dotted_cfg = harness_config_from_toml(dotted);
         assert_eq!(dotted_cfg.workspace.owo_home.as_deref(), Some("/srv/owo"));
         assert!(!dotted_cfg.monitor.skip_keep_awake_in_mux);
         assert_eq!(dotted_cfg.monitor.refresh_interval_ms, 250);
@@ -922,15 +732,15 @@ no_color = false
     fn rejects_missing_or_wrong_schema_version_and_out_of_range_fields() {
         // Missing or wrong schema_version fails closed to defaults.
         assert_eq!(
-            parse_harness_toml("[monitor]\nkeep_awake = false\nrefresh_interval_ms = 500\n"),
+            harness_config_from_toml("[monitor]\nkeep_awake = false\nrefresh_interval_ms = 500\n"),
             HarnessConfig::default()
         );
         assert_eq!(
-            parse_harness_toml("schema_version = 2\n[monitor]\nkeep_awake = false\n"),
+            harness_config_from_toml("schema_version = 2\n[monitor]\nkeep_awake = false\n"),
             HarnessConfig::default()
         );
         assert_eq!(
-            parse_harness_toml("schema_version = \"1\"\n[monitor]\nkeep_awake = false\n"),
+            harness_config_from_toml("schema_version = \"1\"\n[monitor]\nkeep_awake = false\n"),
             HarnessConfig::default()
         );
 
@@ -950,11 +760,14 @@ no_color = 1
 usage_tsv_path = ""
 project_markers = ["../escape", "ok"]
 "#;
-        assert_eq!(parse_harness_toml(out_of_range), HarnessConfig::default());
+        assert_eq!(
+            harness_config_from_toml(out_of_range),
+            HarnessConfig::default()
+        );
 
         // Upper bounds and >16 markers are rejected.
         let too_high = "schema_version = 1\n[monitor]\nrefresh_interval_ms = 10001\ndisk_scan_interval_mins = 4\nsession_scan_interval_secs = 301\n";
-        assert_eq!(parse_harness_toml(too_high), HarnessConfig::default());
+        assert_eq!(harness_config_from_toml(too_high), HarnessConfig::default());
 
         let too_many_markers = format!(
             "schema_version = 1\n[monitor]\nproject_markers = [{}]\n",
@@ -964,29 +777,55 @@ project_markers = ["../escape", "ok"]
                 .join(", ")
         );
         assert_eq!(
-            parse_harness_toml(&too_many_markers).monitor.project_markers,
+            harness_config_from_toml(&too_many_markers)
+                .monitor
+                .project_markers,
             MonitorConfig::default().project_markers
         );
 
         // Empty array is schema-valid (maxItems = 16, no minItems).
         let empty_markers = "schema_version = 1\n[monitor]\nproject_markers = []\n";
-        assert!(parse_harness_toml(empty_markers).monitor.project_markers.is_empty());
+        assert!(
+            harness_config_from_toml(empty_markers)
+                .monitor
+                .project_markers
+                .is_empty()
+        );
 
         // Path traversal '..' components are rejected per policies/security.md §5.
         let traversal = "schema_version = 1\n[workspace]\nowo_home = \"../escape\"\nprojects_dir = \"~/a/../b\"\n[monitor]\nusage_tsv_path = \"${OWO_HOME}/../secret\"\n";
-        assert_eq!(parse_harness_toml(traversal), HarnessConfig::default());
+        assert_eq!(
+            harness_config_from_toml(traversal),
+            HarnessConfig::default()
+        );
 
         // Array-of-tables [[other]] resets section so its keys cannot leak into [monitor].
         let array_table = "schema_version = 1\n[monitor]\nrefresh_interval_ms = 500\n[[other]]\nkeep_awake = false\nrefresh_interval_ms = 250\n";
-        let at_cfg = parse_harness_toml(array_table);
+        let at_cfg = harness_config_from_toml(array_table);
         assert_eq!(at_cfg.monitor.refresh_interval_ms, 500);
         assert!(at_cfg.monitor.keep_awake);
 
         // workspace.auto_execute_in_zone_b accepts true/false/omitted; non-boolean fails closed.
-        for line in ["auto_execute_in_zone_b = true\n", "auto_execute_in_zone_b = false\n", ""] {
-            assert_eq!(parse_harness_toml(&format!("schema_version = 1\n[workspace]\n{line}[monitor]\nrefresh_interval_ms = 500\n")).monitor.refresh_interval_ms, 500);
+        for line in [
+            "auto_execute_in_zone_b = true\n",
+            "auto_execute_in_zone_b = false\n",
+            "",
+        ] {
+            assert_eq!(
+                harness_config_from_toml(&format!(
+                    "schema_version = 1\n[workspace]\n{line}[monitor]\nrefresh_interval_ms = 500\n"
+                ))
+                .monitor
+                .refresh_interval_ms,
+                500
+            );
         }
-        assert_eq!(parse_harness_toml("schema_version = 1\n[workspace]\nauto_execute_in_zone_b = \"yes\"\n[monitor]\nrefresh_interval_ms = 500\n"), HarnessConfig::default());
+        assert_eq!(
+            harness_config_from_toml(
+                "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = \"yes\"\n[monitor]\nrefresh_interval_ms = 500\n"
+            ),
+            HarnessConfig::default()
+        );
     }
 
     #[test]
@@ -1188,5 +1027,4 @@ project_markers = ["../escape", "ok"]
         );
         Ok(())
     }
-
 }

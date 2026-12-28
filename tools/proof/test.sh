@@ -151,6 +151,87 @@ set -e
 check "--run with nonzero exit causes proof.py to exit non-zero" [ "$rf_rc" -ne 0 ]
 check "--run failure still writes HTML" [ -f "$rf_html" ]
 
+# 5b. Vacuous 0/0 runs fail closed
+empty_html="$scratch/empty.html"
+set +e
+run_proof \
+    --title "empty" \
+    --out "$empty_html" \
+    --no-open >/dev/null
+empty_rc=$?
+set -e
+check "zero-check proof exits non-zero" [ "$empty_rc" -ne 0 ]
+check "zero-check proof still writes HTML" [ -f "$empty_html" ]
+check "zero-check proof never renders PASS badge" file_lacks "$empty_html" "badge-pass\">PASS"
+check "zero-check proof renders FAIL" file_contains "$empty_html" "FAIL"
+
+# 5c. --expect-fail of a missing command (exit 127) fails closed
+missing_html="$scratch/missing.html"
+set +e
+run_proof \
+    --title "missing" \
+    --expect-fail "missing=nonexistent_owo_cmd_xyz" \
+    --out "$missing_html" \
+    --no-open >/dev/null
+missing_rc=$?
+set -e
+check "--expect-fail of missing command exits non-zero" [ "$missing_rc" -ne 0 ]
+check "--expect-fail of missing command never renders PASS badge" file_lacks "$missing_html" "badge-pass\">PASS"
+check "--expect-fail of missing command records FAIL" file_contains "$missing_html" "FAIL"
+
+# 5d. --expect-fail of exit 126 fails closed
+perm_html="$scratch/perm.html"
+set +e
+run_proof \
+    --title "perm" \
+    --expect-fail "perm=exit 126" \
+    --out "$perm_html" \
+    --no-open >/dev/null
+perm_rc=$?
+set -e
+check "--expect-fail of exit 126 exits non-zero" [ "$perm_rc" -ne 0 ]
+check "--expect-fail of exit 126 never renders PASS badge" file_lacks "$perm_html" "badge-pass\">PASS"
+
+# 5e. --expect-fail of a real nonzero command still passes
+real_fail_html="$scratch/real-fail.html"
+set +e
+run_proof \
+    --title "real-fail" \
+    --expect-fail "fail-closed=exit 7" \
+    --out "$real_fail_html" \
+    --no-open >/dev/null
+real_fail_rc=$?
+set -e
+check "--expect-fail of exit 7 still exits 0" [ "$real_fail_rc" -eq 0 ]
+check "--expect-fail of exit 7 renders PASS" file_contains "$real_fail_html" "PASS"
+
+# 5f. Optional --expect-fail-status requires the exact code
+status_ok_html="$scratch/status-ok.html"
+set +e
+run_proof \
+    --title "status-ok" \
+    --expect-fail "denied=exit 7" \
+    --expect-fail-status "denied=7" \
+    --out "$status_ok_html" \
+    --no-open >/dev/null
+status_ok_rc=$?
+set -e
+check "--expect-fail-status matching exit 7 exits 0" [ "$status_ok_rc" -eq 0 ]
+
+status_bad_html="$scratch/status-bad.html"
+set +e
+run_proof \
+    --title "status-bad" \
+    --expect-fail "denied=exit 7" \
+    --expect-fail-status "denied=2" \
+    --out "$status_bad_html" \
+    --no-open >/dev/null
+status_bad_rc=$?
+set -e
+check "--expect-fail-status mismatch exits non-zero" [ "$status_bad_rc" -ne 0 ]
+check "--expect-fail-status mismatch still writes HTML" [ -f "$status_bad_html" ]
+check "--expect-fail-status mismatch never renders PASS badge" file_lacks "$status_bad_html" "badge-pass\">PASS"
+
 # 6. Invalid arguments exit non-zero
 expect_bad_args() {
     local desc="$1"
