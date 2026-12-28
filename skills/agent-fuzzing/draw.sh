@@ -10,8 +10,14 @@ die() {
 
 is_uint() {
     case "$1" in
-        ''|*[!0-9]*) return 1 ;;
-        *) return 0 ;;
+        0) return 0 ;;
+        [1-9]*)
+            case "$1" in
+                *[!0-9]*) return 1 ;;
+                *) return 0 ;;
+            esac
+            ;;
+        *) return 1 ;;
     esac
 }
 
