@@ -46,6 +46,19 @@ run_shellcheck() {
         esac
         scripts+=("$file")
     done < <(git ls-files -z '*.sh' 'libexec/owo-sync')
+    if [ -f skills/agent-fuzzing/draw.sh ]; then
+        local already=0
+        local existing
+        for existing in "${scripts[@]+"${scripts[@]}"}"; do
+            if [ "$existing" = "skills/agent-fuzzing/draw.sh" ]; then
+                already=1
+                break
+            fi
+        done
+        if [ "$already" -eq 0 ]; then
+            scripts+=("skills/agent-fuzzing/draw.sh")
+        fi
+    fi
     if [ "${#scripts[@]}" -gt 0 ]; then
         shellcheck -S warning "${scripts[@]}"
     fi
@@ -115,6 +128,9 @@ run_check() {
     section "Dependency pins and lockfile checker tests"
     bash templates/repo/test-check-pins-and-lockfiles.sh
 
+    section "Repo template planted-fault tests"
+    bash templates/repo/test-repo-templates.sh
+
     section "Unit graph dependency gate (PROG-037)"
     python3 templates/repo/check-unit-graph.py --lang rust-workspace --units tools --core harness-core
 
@@ -176,6 +192,9 @@ run_check() {
 
     section "Ticket CLI tool tests"
     bash tools/ticket/test.sh
+
+    section "Audit metrics offline tests"
+    bash tools/ticket/test-audit-metrics.sh
 
     section "Ticket-close tool tests"
     bash tools/ticket-close/test.sh

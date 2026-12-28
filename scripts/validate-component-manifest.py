@@ -24,7 +24,6 @@ def regex_matches(pattern: str, text: str) -> bool:
     return re.search(pattern, text) is not None
 
 
-# shortcut: validates the Draft 2020-12 subset used by owo-component.schema.json; upgrade to jsonschema if schema adds external refs or conditional keywords.
 def validate_node(value, schema: dict, root_schema: dict, path: str, errors: list[str]) -> None:
     if "$ref" in schema:
         schema = resolve_ref(root_schema, schema["$ref"])
@@ -39,6 +38,23 @@ def validate_node(value, schema: dict, root_schema: dict, path: str, errors: lis
         sub_errors: list[str] = []
         validate_node(value, subschema, root_schema, path, sub_errors)
         return not sub_errors
+
+    if "allOf" in schema:
+        for idx, branch in enumerate(schema["allOf"]):
+            if not isinstance(branch, dict):
+                errors.append(f"{path}: allOf[{idx}] is not an object schema")
+                continue
+            validate_node(value, branch, root_schema, path, errors)
+
+    if "if" in schema and isinstance(schema["if"], dict):
+        if matches(schema["if"]):
+            then_schema = schema.get("then")
+            if isinstance(then_schema, dict):
+                validate_node(value, then_schema, root_schema, path, errors)
+        else:
+            else_schema = schema.get("else")
+            if isinstance(else_schema, dict):
+                validate_node(value, else_schema, root_schema, path, errors)
 
     if "not" in schema and isinstance(schema["not"], dict) and matches(schema["not"]):
         errors.append(f"{path}: value matched forbidden 'not' schema")
@@ -68,15 +84,23 @@ def validate_node(value, schema: dict, root_schema: dict, path: str, errors: lis
                     if not regex_matches(pat, key):
                         errors.append(f"{path}: property name {key!r} does not match {pat!r}")
         props = schema.get("properties", {})
+        pattern_props = schema.get("patternProperties", {})
         addl = schema.get("additionalProperties", True)
+        pattern_matched: set[str] = set()
+        if isinstance(pattern_props, dict):
+            for key, subval in value.items():
+                for pat, subschema in pattern_props.items():
+                    if regex_matches(pat, key) and isinstance(subschema, dict):
+                        pattern_matched.add(key)
+                        validate_node(subval, subschema, root_schema, f"{path}.{key}", errors)
         if addl is False:
             for key in value:
-                if key not in props:
+                if key not in props and key not in pattern_matched:
                     errors.append(f"{path}: unexpected property {key!r}")
         for key, subval in value.items():
             if key in props:
                 validate_node(subval, props[key], root_schema, f"{path}.{key}", errors)
-            elif isinstance(addl, dict):
+            elif isinstance(addl, dict) and key not in pattern_matched:
                 validate_node(subval, addl, root_schema, f"{path}.{key}", errors)
     elif expected_type == "array" or (expected_type is None and isinstance(value, list)):
         if not isinstance(value, list):
@@ -114,7 +138,19 @@ def validate_node(value, schema: dict, root_schema: dict, path: str, errors: lis
             errors.append(f"{path}: {value} > maximum {schema['maximum']}")
 
 
-def validate_manifest_file(manifest_path: str, schema_path: str) -> list[str]:
+def resolve_config_schema(repo_root: str, rel: str):
+    direct = os.path.join(repo_root, rel)
+    if os.path.isfile(direct):
+        return direct
+    prefix = "share/owo/"
+    if rel.startswith(prefix):
+        mirror = os.path.join(repo_root, ".owo-spec", rel[len(prefix) :])
+        if os.path.isfile(mirror):
+            return mirror
+    return None
+
+
+def validate_manifest_file(manifest_path: str, schema_path: str, repo_root=None) -> list:
     errors: list[str] = []
     try:
         with open(schema_path, "r", encoding="utf-8") as fh:
@@ -144,6 +180,15 @@ def validate_manifest_file(manifest_path: str, schema_path: str) -> list[str]:
     if "direct_socket" in manifest:
         errors.append("$.direct_socket: forbidden in OwO v2 component manifests (use owod.sock only)")
 
+    config_schema_rel = manifest.get("config_schema_rel")
+    if isinstance(config_schema_rel, str) and config_schema_rel:
+        root = repo_root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if resolve_config_schema(root, config_schema_rel) is None:
+            errors.append(
+                f"$.config_schema_rel: {config_schema_rel!r} does not exist under the repo root "
+                "or the .owo-spec mirror of a share/owo/ path"
+            )
+
     return errors
 
 
@@ -155,7 +200,7 @@ def main() -> int:
     schema_path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
         repo_root, ".owo-spec", "schemas", "v2", "owo-component.schema.json"
     )
-    errors = validate_manifest_file(manifest_path, schema_path)
+    errors = validate_manifest_file(manifest_path, schema_path, repo_root=repo_root)
     if errors:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)

@@ -1235,6 +1235,81 @@ for rel in scope:
 assert len(found) <= ceiling, f"{len(found)} non-docstring comments over ceiling {ceiling}:\n" + "\n".join(found)
 PY
 
+# 10. Wave 3 plugin, MCP, quarantine, whitespace-path, and progress-bar gates
+check "wipe-agent-context and harness-setup stay quarantined with disable-model-invocation true" python3 - "$repo_root" <<'PY'
+import os, sys
+root = sys.argv[1]
+for skill in ("wipe-agent-context", "harness-setup"):
+    path = os.path.join(root, "skills", skill, "SKILL.md")
+    text = open(path, encoding="utf-8").read()
+    assert "disable-model-invocation: true" in text.split("---", 2)[1], skill
+PY
+
+check "MCP tool names stay within 64 chars and descriptions within 160 B" python3 - "$repo_root" <<'PY'
+import os, re, sys
+root = sys.argv[1]
+path = os.environ.get("MCP_TOOLS_RS", os.path.join(root, "tools", "mcp", "src", "tools.rs"))
+text = open(path, encoding="utf-8").read()
+pairs = re.findall(r'name:\s*"([^"]+)"\.to_string\(\),\s*description:\s*"([^"]+)"\.to_string\(\)', text)
+assert pairs, f"no MCP tool definitions found in {path}"
+for name, desc in pairs:
+    prefixed = "mcp__owo__" + name
+    assert len(name) <= 64, f"{name} is {len(name)} chars"
+    assert len(prefixed) <= 64, f"{prefixed} is {len(prefixed)} chars"
+    suffix = name[len("owo_harness_"):] if name.startswith("owo_harness_") else name
+    assert "__" not in suffix, f"{name} has '__' in the method suffix"
+    desc_bytes = len(desc.encode("utf-8"))
+    assert desc_bytes <= 160, f"{name} description is {desc_bytes} B (ceiling 160 B)"
+PY
+
+check "skills/owo/SKILL.md keeps coordinator-offline recovery, timed-out write reconciliation, and zero Brain/Nerves drift" python3 - "$repo_root" <<'PY'
+import os, sys
+text = open(os.path.join(sys.argv[1], "skills", "owo", "SKILL.md"), encoding="utf-8").read()
+assert "Coordinator-Offline" in text or "owod` unavailable" in text or "owod unavailable" in text
+assert "Lost-reply" in text or "timed-out" in text.lower() or "timeout" in text.lower()
+assert "Brain" not in text and "Nerves" not in text
+PY
+
+check_whitespace_plugin_root() {
+    local spaced payload
+    spaced="$(mktemp -d "${TMPDIR:-/tmp}/owo plugin root.XXXXXX")"
+    mkdir -p "$spaced/scripts/lib" "$spaced/rules" "$spaced/tools/lib"
+    cp "$repo_root/scripts/inject-rules.sh" "$repo_root/scripts/secret-guard.sh" "$repo_root/scripts/git-guard.sh" "$spaced/scripts/"
+    cp "$repo_root/scripts/lib/inject_rules.py" "$repo_root/scripts/lib/secret_guard.py" "$repo_root/scripts/lib/git_guard.py" "$repo_root/scripts/lib/hook_guard.py" "$spaced/scripts/lib/"
+    cp "$repo_root/rules/AGENTS.md" "$spaced/rules/AGENTS.md"
+    cp "$repo_root/tools/lib/owo-home.sh" "$spaced/tools/lib/owo-home.sh"
+    chmod +x "$spaced/scripts/"*.sh
+    env CLAUDE_PLUGIN_ROOT="$spaced" bash "$spaced/scripts/inject-rules.sh" SessionStart >/dev/null
+    payload='{"cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"ls"}}'
+    printf '%s' "$payload" | env CLAUDE_PLUGIN_ROOT="$spaced" bash "$spaced/scripts/secret-guard.sh" claude >/dev/null
+    printf '%s' "$payload" | env CLAUDE_PLUGIN_ROOT="$spaced" bash "$spaced/scripts/git-guard.sh" claude >/dev/null
+    rm -rf "$spaced"
+}
+check "inject-rules, secret-guard, and git-guard run under a space-containing plugin root" check_whitespace_plugin_root
+
+if command -v node >/dev/null 2>&1; then
+    check "/owo-drive progress-bar unit check emits a 20-cell bar" node --input-type=module -e '
+        import { formatDriveProgressBar } from "'"$repo_root"'/scripts/lib/js/subagent-core.mjs";
+        const text = formatDriveProgressBar({
+          closed: [{id:"#1"}],
+          active: [{id:"#2"}],
+          needsAttention: [{id:"#3"}],
+          hopper: [{id:"#4"}],
+        });
+        const line = text.split("\n")[0];
+        const cells = line.slice(line.indexOf("[") + 1, line.indexOf("]"));
+        if ([...cells].length !== 20) throw new Error(cells);
+        if (!/Legend: █ closed/.test(text)) throw new Error(text);
+    '
+fi
+
+if command -v claude >/dev/null 2>&1; then
+    check "claude plugin validate --strict passes on marketplace.json" \
+        claude plugin validate --strict "$repo_root/.claude-plugin/marketplace.json"
+    check "claude plugin validate passes on repo root" \
+        claude plugin validate "$repo_root"
+fi
+
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
     exit 1
