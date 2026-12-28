@@ -4,7 +4,11 @@ set -euo pipefail
 # Run from anywhere: bash scripts/test-context-diet.sh
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
-repo_root="$(cd "$script_dir/.." && pwd)"
+repo_root="${TEST_CONTEXT_DIET_ROOT:-$(cd "$script_dir/.." && pwd)}"
+invariants_only=0
+if [ "${1:-}" = "--invariants-only" ]; then
+    invariants_only=1
+fi
 
 failure_count=0
 
@@ -62,6 +66,7 @@ clean_slate_audit="$repo_root/skills/clean-slate-audit/SKILL.md"
 agent_fuzzing="$repo_root/skills/agent-fuzzing/SKILL.md"
 harness_setup="$repo_root/skills/harness-setup/SKILL.md"
 
+if [ "$invariants_only" -eq 0 ]; then
 # 1. Context diet ceiling on rules/AGENTS.md (strictly < 4200 bytes)
 check_agents_size() {
     [ -f "$agents_md" ] || return 1
@@ -619,6 +624,312 @@ check "CLAUDE.md defines Project brief, authority boundary, critical-path files,
     grep -q "\.opencode/plugins/owo-harness\.mjs" <<< "$crit" &&
     grep -q "tools/mcp/src/security\.rs" <<< "$crit"
 ' _ "$repo_root/CLAUDE.md"
+fi
+
+# 13. Wave 3 graduated invariants: link closure, RULE ownership, byte ceilings, templates
+check_wave3_invariants() {
+    python3 - "$repo_root" "$script_dir" <<'PY'
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+root = os.path.realpath(sys.argv[1])
+script_dir = sys.argv[2]
+errors = []
+
+def tracked_files():
+    try:
+        out = subprocess.check_output(["git", "-C", root, "ls-files"], text=True)
+        files = set(out.splitlines())
+        if files:
+            return files
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        pass
+    found = set()
+    for dirpath, _, filenames in os.walk(root):
+        for name in filenames:
+            rel = os.path.relpath(os.path.join(dirpath, name), root)
+            found.add(rel.replace(os.sep, "/"))
+    return found
+
+tracked = tracked_files()
+
+def exists_tracked(rel):
+    rel = rel.replace(os.sep, "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    if rel in tracked:
+        return True
+    prefix = rel.rstrip("/") + "/"
+    return any(path.startswith(prefix) for path in tracked)
+
+def scan_markdown():
+    files = []
+    for pattern in ("rules/**/*.md", "guides/**/*.md", "skills/**/*.md", "README.md", "INSTALL.md"):
+        files.extend(glob.glob(os.path.join(root, pattern), recursive=True))
+    return sorted(set(files))
+
+link_re = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+plugin_re = re.compile(r"__PLUGIN_ROOT__/([A-Za-z0-9._/-]+)")
+skip_link = ("http://", "https://", "mailto:", "#")
+
+for path in scan_markdown():
+    rel = os.path.relpath(path, root).replace(os.sep, "/")
+    text = open(path, encoding="utf-8").read()
+    base = os.path.dirname(rel)
+    for match in link_re.finditer(text):
+        target = match.group(1).strip()
+        if target.startswith(skip_link) or target.startswith("<") or "://" in target:
+            continue
+        target = target.split("#", 1)[0].split("?", 1)[0]
+        if not target or "<" in target or ">" in target:
+            continue
+        resolved = os.path.normpath(os.path.join(base, target)).replace(os.sep, "/")
+        if resolved.startswith("../"):
+            errors.append(f"{rel}: link {target!r} escapes the repo")
+            continue
+        if not exists_tracked(resolved):
+            errors.append(f"{rel}: broken relative link {target!r} -> {resolved}")
+    for match in plugin_re.finditer(text):
+        token = match.group(1).rstrip(".,);:`")
+        if "<" in token:
+            continue
+        if not exists_tracked(token):
+            errors.append(f"{rel}: broken __PLUGIN_ROOT__/{token}")
+
+# Reverse orphan closure for sibling skill markdown.
+skills_dir = os.path.join(root, "skills")
+if os.path.isdir(skills_dir):
+    for skill_name in sorted(os.listdir(skills_dir)):
+        skill_root = os.path.join(skills_dir, skill_name)
+        skill_md = os.path.join(skill_root, "SKILL.md")
+        if not os.path.isfile(skill_md):
+            continue
+        skill_text = open(skill_md, encoding="utf-8").read()
+        for dirpath, _, filenames in os.walk(skill_root):
+            for name in filenames:
+                if not name.endswith(".md") or name == "SKILL.md":
+                    continue
+                sibling = os.path.relpath(os.path.join(dirpath, name), skill_root).replace(os.sep, "/")
+                if sibling not in skill_text and name not in skill_text:
+                    errors.append(f"skills/{skill_name}/SKILL.md: sibling {sibling} is unlinked")
+
+# Conservative backtick closure: repo-prefixed paths and sibling skill files.
+backtick_re = re.compile(r"`([^`]+)`")
+repo_prefixes = ("guides/", "templates/", "skills/", "tools/", "scripts/", "rules/", "libexec/")
+guide_files = [
+    os.path.join(root, "guides", name)
+    for name in ("workflow.md", "audits.md", "voice.md")
+]
+skill_files = glob.glob(os.path.join(root, "skills", "*", "SKILL.md"))
+for path in guide_files + skill_files:
+    if not os.path.isfile(path):
+        continue
+    rel = os.path.relpath(path, root).replace(os.sep, "/")
+    base = os.path.dirname(path)
+    text = open(path, encoding="utf-8").read()
+    for match in backtick_re.finditer(text):
+        token = match.group(1).strip()
+        if not token or " " in token or token.startswith(("$", "<", "-", "~")):
+            continue
+        if any(ch in token for ch in "<>|*"):
+            continue
+        candidate = None
+        if token.startswith(repo_prefixes):
+            candidate = token.split("#", 1)[0]
+        elif "/" not in token and token.endswith((".md", ".sh", ".py")):
+            sibling = os.path.join(base, token)
+            if os.path.isfile(sibling):
+                candidate = os.path.relpath(sibling, root).replace(os.sep, "/")
+        if candidate and not exists_tracked(candidate) and not os.path.exists(os.path.join(root, candidate)):
+            errors.append(f"{rel}: broken backticked path `{token}`")
+
+# Unique RULE-NNN header ownership.
+header_re = re.compile(r"^\*\*RULE-(\d{3}) - ", re.M)
+retired = {"002", "051"}
+dual = {"052", "053"}
+owners = {}
+scan_rule_files = [os.path.join(root, "rules", "AGENTS.md")]
+scan_rule_files.extend(glob.glob(os.path.join(root, "guides", "*.md")))
+scan_rule_files.extend(glob.glob(os.path.join(root, "skills", "*", "SKILL.md")))
+known = {
+    "001", "003", "004", "005", "006", "007", "009", "010", "011", "012", "013",
+    "018", "020", "022", "023", "024", "025", "027", "028", "029", "030", "033",
+    "034", "035", "037", "038", "041", "042", "043", "044", "045", "046", "047",
+    "048", "049", "050", "052", "053", "054", "055",
+}
+for path in scan_rule_files:
+    if not os.path.isfile(path):
+        continue
+    rel = os.path.relpath(path, root).replace(os.sep, "/")
+    text = open(path, encoding="utf-8").read()
+    for match in header_re.finditer(text):
+        rid = match.group(1)
+        if rid in retired:
+            errors.append(f"{rel}: retired RULE-{rid} appears as an active header")
+        if rid not in known:
+            errors.append(f"{rel}: unknown RULE-{rid} header minted outside the registry")
+        owners.setdefault(rid, []).append(rel)
+
+for rid, files in sorted(owners.items()):
+    unique_files = sorted(set(files))
+    if rid in dual:
+        allowed = {"rules/AGENTS.md", "guides/workflow.md"}
+        if set(unique_files) - allowed or unique_files.count("rules/AGENTS.md") > 1:
+            errors.append(f"RULE-{rid} dual-header ownership drifted: {unique_files}")
+        continue
+    if len(files) != 1:
+        errors.append(f"RULE-{rid} header owned by {files}, expected exactly one")
+
+rule_055 = owners.get("055", [])
+if rule_055 != ["skills/artifact/SKILL.md"]:
+    errors.append(f"RULE-055 must be owned exclusively by skills/artifact/SKILL.md, got {rule_055}")
+
+def byte_len(rel):
+    path = os.path.join(root, rel)
+    if not os.path.isfile(path):
+        errors.append(f"missing {rel}")
+        return None
+    return os.path.getsize(path)
+
+ceilings = {
+    "guides/programming.md": 28672,
+    "guides/workflow.md": 10240,
+    "guides/audits.md": 8192,
+    "guides/voice.md": 9216,
+    "templates/repo/project-brief.md": 1500,
+    "templates/repo/spec.md": 1500,
+}
+for rel, limit in ceilings.items():
+    size = byte_len(rel)
+    if size is not None and size > limit:
+        errors.append(f"{rel} is {size} B (ceiling {limit} B)")
+
+agents = os.path.join(root, "rules", "AGENTS.md")
+if os.path.isfile(agents):
+    agents_text = open(agents, encoding="utf-8").read()
+    first = agents_text.splitlines()[0] if agents_text.splitlines() else ""
+    if first != "# Master context":
+        errors.append("rules/AGENTS.md line 1 must be '# Master context'")
+    for guide in ("programming.md", "voice.md", "workflow.md", "audits.md"):
+        token = f"__PLUGIN_ROOT__/guides/{guide}"
+        count = agents_text.count(token)
+        if count != 1:
+            errors.append(f"rules/AGENTS.md must mention {token} exact-once, found {count}")
+
+rules_tmpl = os.path.join(root, "templates", "extensions", "rules.md")
+if not os.path.isfile(rules_tmpl):
+    errors.append("missing templates/extensions/rules.md")
+else:
+    raw = open(rules_tmpl, encoding="utf-8").read()
+    size = len(raw.encode("utf-8"))
+    if size > 64:
+        errors.append(f"templates/extensions/rules.md is {size} B (ceiling 64 B)")
+    if not raw.startswith("## My rules"):
+        errors.append("templates/extensions/rules.md must start with '## My rules'")
+    if "# Master context" in raw or re.search(r"RULE-[0-9]{3}", raw):
+        errors.append("templates/extensions/rules.md must not copy harness RULE headers")
+
+voice_tmpl = os.path.join(root, "templates", "extensions", "voice.md")
+if os.path.isfile(voice_tmpl):
+    raw = open(voice_tmpl, encoding="utf-8").read()
+    lines = raw.splitlines()
+    if len(lines) != 5 or len(raw.encode("utf-8")) != 119:
+        errors.append(
+            f"templates/extensions/voice.md must stay 5 lines / 119 B, got {len(lines)} lines / {len(raw.encode('utf-8'))} B"
+        )
+
+brief = os.path.join(root, "templates", "repo", "project-brief.md")
+if os.path.isfile(brief):
+    text = open(brief, encoding="utf-8").read()
+    if text.count("\n") + (0 if text.endswith("\n") else 1) > 45:
+        errors.append("templates/repo/project-brief.md exceeds 45 lines")
+    for token in ("Greenfield", "Existing", "Reseed", "Authority", "Fresh-agent"):
+        if token not in text:
+            errors.append(f"templates/repo/project-brief.md missing {token}")
+
+voice = os.path.join(root, "guides", "voice.md")
+if os.path.isfile(voice):
+    text = open(voice, encoding="utf-8").read()
+    needed = ["001", "002", "004", "005", "009", "010"] + [f"{n:03d}" for n in range(12, 30)]
+    for num in needed:
+        if not re.search(rf"^\*\*VOICE-{num} - ", text, re.M):
+            errors.append(f"guides/voice.md missing VOICE-{num} header")
+    if "Kalshi" in text:
+        errors.append("guides/voice.md still contains Kalshi")
+
+install = os.path.join(root, "INSTALL.md")
+if os.path.isfile(install):
+    text = open(install, encoding="utf-8").read()
+    if "templates/repo/project-brief.md" not in text:
+        errors.append("INSTALL.md must reference templates/repo/project-brief.md")
+    if "cold-start" not in text.lower() and "Behavioral cold-start canary" not in text:
+        errors.append("INSTALL.md missing cold-start canary")
+    if "none found - clone and link" in text:
+        errors.append("INSTALL.md still contains stale 'none found - clone and link'")
+
+cleanup = os.path.join(root, "skills", "cleanup-comments", "SKILL.md")
+if os.path.isfile(cleanup):
+    text = open(cleanup, encoding="utf-8").read()
+    if "templates/repo/comment-ratchet.py" not in text:
+        errors.append("skills/cleanup-comments/SKILL.md must name templates/repo/comment-ratchet.py")
+    if "shortcut:" not in text:
+        errors.append("skills/cleanup-comments/SKILL.md must keep shortcut:")
+    if "comment-ratchet.sh" in text:
+        errors.append("skills/cleanup-comments/SKILL.md still names stale comment-ratchet.sh")
+
+artifact = os.path.join(root, "skills", "artifact", "SKILL.md")
+if os.path.isfile(artifact):
+    text = open(artifact, encoding="utf-8").read().lower()
+    if "boundary" not in text or "simulator" not in text:
+        errors.append("skills/artifact/SKILL.md must document boundary/simulator substitution")
+    if "open gap" not in text and "named open" not in text:
+        errors.append("skills/artifact/SKILL.md must document named open gaps")
+
+setup = os.path.join(root, "skills", "harness-setup", "SKILL.md")
+if os.path.isfile(setup):
+    text = open(setup, encoding="utf-8").read()
+    if "Former panel actions" in text or "Browser theme, open, stop" in text:
+        errors.append("skills/harness-setup/SKILL.md still has stale panel wording")
+    if "unresolved" not in text or "read back" not in text.lower():
+        errors.append("skills/harness-setup/SKILL.md must cover unresolved-retry hold and read-back")
+
+# Worst-case SessionStart expansion with a 150-char plugin root.
+inject = os.path.join(script_dir, "inject-rules.sh")
+if os.path.isfile(inject) and os.path.isfile(agents):
+    with tempfile.TemporaryDirectory() as td:
+        pad = "p" * max(1, 150 - len(td) - 1)
+        plugin = os.path.join(td, pad)
+        os.makedirs(os.path.join(plugin, "rules"))
+        with open(os.path.join(plugin, "rules", "AGENTS.md"), "w", encoding="utf-8") as fh:
+            fh.write(open(agents, encoding="utf-8").read())
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "PLUGIN_ROOT")}
+        env["CLAUDE_PLUGIN_ROOT"] = plugin
+        proc = subprocess.run(["bash", inject, "SessionStart"], capture_output=True, text=True, env=env)
+        if proc.returncode != 0:
+            errors.append(f"worst-case SessionStart inject failed: {proc.stderr.strip()}")
+        else:
+            ctx = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+            if len(ctx) >= 5500:
+                errors.append(f"worst-case SessionStart is {len(ctx)} chars (must stay < 5500)")
+        proc_sub = subprocess.run(["bash", inject, "SubagentStart"], capture_output=True, text=True, env=env)
+        if proc_sub.returncode == 0:
+            sub = json.loads(proc_sub.stdout)["hookSpecificOutput"]["additionalContext"]
+            for token in ("**RULE-001 - ", "**RULE-030 - ", "**RULE-037 - ", "**RULE-042 - "):
+                if token not in sub:
+                    errors.append(f"SubagentStart missing {token.strip()}")
+
+if errors:
+    for err in errors:
+        sys.stderr.write(f"      {err}\n")
+    sys.exit(1)
+PY
+}
+check "Wave 3 link-closure, RULE ownership, guide ceilings, and template invariants hold" check_wave3_invariants
 
 echo ""
 if [ "$failure_count" -eq 0 ]; then
