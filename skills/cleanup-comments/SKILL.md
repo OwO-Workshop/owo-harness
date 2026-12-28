@@ -26,7 +26,7 @@ Step 3 owns docstrings. **Exempt headers** — shebangs (`#!`) and license heade
 - **Named rule**: names a rule ("we always use checked arithmetic") above the code that keeps it.
 - **Clamp on purpose**: a saturating, wrapping, or truncating operation where that loss is the wanted behaviour — `// saturating_sub - a negative balance shows as zero`.
 - **Repetition on purpose**: repeated code kept because no generic or plain function fits, stated once.
-- **`ponytail:` marker**: a deliberate shortcut naming its ceiling and upgrade path — `ponytail-debt` harvests these.
+- **`shortcut:` marker** (legacy `ponytail:`): a deliberate workaround naming its concrete limit and upgrade path — `(shortcut|ponytail): <limit>, <when to upgrade>` (`guides/programming.md`, `templates/repo/comment-ratchet.py`). Before deleting one, recover the failure that justified it. If the protection now lives elsewhere, retire the workaround after isolated ablation and keep the regression check; preserve the why in the marker, docstring, or ADR.
 
 **Lint suppressions:** audit every lint suppression in the scope (`#[allow(...)]`, `eslint-disable`, `noqa`, `shellcheck disable`, `type: ignore`, and equivalent tool directives):
 
@@ -39,13 +39,13 @@ Done when every non-exempt comment is sorted and acted on, and every lint suppre
 
 - **Comment ratchet**: enforce a lint rule that fails when non-docstring, non-exempt comments in the covered files exceed the **comment ceiling** (the recounted Keep total). On a repeat run, widen the rule to cover this scope and recount. Between runs, only a new Keep raises the ceiling, by one, in the commit that adds it.
 - **Suppression ratchet**: enforce a dedicated lint rule that fails when lint suppressions in the covered files exceed the **suppression ceiling** (the recounted total of surviving justified suppressions). On a repeat run, widen the rule to cover this scope and recount. Between runs, only a newly justified suppression raises the ceiling, by one, in the commit that adds it; removing a suppression lowers it.
-- **Copy**: when the repo lacks `cleanup-comments/SKILL.md`, copy this file unchanged into the folder your harness loads repo skills from so anyone can rerun it.
+- **Shortcut ratchet**: when the repo has `templates/repo/comment-ratchet.py` (or a copy), run `python3 templates/repo/comment-ratchet.py --check-shortcuts --max-shortcuts <n>` on the scope. Surviving well-formed `shortcut:` / `ponytail:` markers must sit at or under the recounted ceiling; malformed or unbounded markers fail.
 
-Done when both ratchet rules cover the scope, pass at their recounted ceilings, and the repo holds `cleanup-comments/SKILL.md`.
+Done when the comment, suppression, and shortcut ratchet rules cover the scope and pass at their recounted ceilings.
 
 ## 3. Docstrings
 
-In the scope, every struct, enum, trait, and function carries a docstring (methods and private items included), along with every field, variant, and constant. Where the language lacks docstring syntax, the comment block directly above the item serves as its docstring. Skip a function whose name states its complete contract.
+In the scope, every public struct, enum, trait, and function carries a docstring, along with every public field, variant, and constant. Skip a private item whose name states its complete contract. Do not rewrite a Keep `//` comment into `///` merely to raise a docstring count. Where the language lacks docstring syntax, the comment block directly above the item serves as its docstring. Skip a function whose name states its complete contract.
 
 A docstring states the item's **contract**: what it does or holds, its inputs and outputs, side effects beyond its return value, failure modes and errors, and every invariant it maintains.
 
@@ -55,4 +55,4 @@ A field's docstring states what it is, why it exists, and — when it copies dat
 
 Rewrite every docstring that drifts from the code or restates the name.
 
-Done when every in-scope item's docstring states its contract as the code stands.
+Done when every in-scope public item's docstring states its contract as the code stands.
