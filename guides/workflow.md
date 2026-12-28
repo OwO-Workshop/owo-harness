@@ -28,7 +28,7 @@ Once per repo, by step 8 (Each repo) of `INSTALL.md`. Done when the repo has a t
 
 - **Greenfield:** one vertical test a person can use, plus the brief. First ticket is that slice.
 - **Existing:** trace one action from requester to owner; preserve what works. If an agent cannot observe or control the running component, ticket 1 is that missing capability.
-- **Reseed:** isolated rehearsal per `PROG-106`. Keep a live legacy oracle, rule each quirk keep-or-change, check each intended difference, and name recovery. Only one version writes real effects.
+- **Reseed:** parallel isolated rehearsal per `PROG-106`. Keep a live legacy oracle, rule each quirk keep-or-change, check each intended difference, and name recovery. Only one version writes real effects.
 
 **RULE-010 - Humans shape tickets**
 
@@ -100,10 +100,10 @@ Merging and deploying are decoupled (single source of truth for `drive-to-clean-
 Name who can merge, deploy, pause, or reverse, and who owns the next check. Before rollout, agree on the target signal, a related end-to-end guardrail, and the stop/recovery action.
 
 - **Verified/Expand** when the agreed evidence supports expansion.
-- **Inconclusive/Hold** when the trigger denominator is 0; keep exposure bounded.
+- **Inconclusive/Hold** when the trigger denominator is 0; keep exposure bounded and arrange a more informative check.
 - **Stop/Reverse** when the stop condition is met: pause, recover, re-verify, and keep a minimal replay.
 
-Stateful upgrades use the 5-step return-trip in `PROG-106`. A write the old version cannot represent is a point-of-no-return human gate.
+Return-trip (`PROG-106`): write A v1, upgrade, read A and write B v2, rollback, then read and update A and B on v1. A write the old version cannot represent is a point-of-no-return human gate.
 
 ## Handoff & takeover
 
