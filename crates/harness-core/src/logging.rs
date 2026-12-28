@@ -116,7 +116,7 @@ impl LiveLoggingReloader {
         }
     }
 
-    /// Re-reads `owo.toml` when `(mtime, ino)` changed and updates `logger` live via `set_level`.
+    /// Re-reads `owo.toml` when `(mtime, ino, mode)` changed and updates `logger` live via `set_level`.
     pub fn check_reload(&mut self, logger: Option<&OwoLogger>) {
         let current_stamp = config_stamp(&self.config_dir);
         if current_stamp == self.last_stamp {

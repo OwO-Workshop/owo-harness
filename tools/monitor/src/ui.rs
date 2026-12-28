@@ -25,6 +25,7 @@ use crate::{
 pub(crate) const TRACK: usize = 8;
 
 /// Renders the full 8-panel dashboard and footer bar into `frame`.
+// Why: passes independently owned per-frame telemetry references directly into Ratatui layout rendering.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(
     frame: &mut Frame,

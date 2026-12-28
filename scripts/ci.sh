@@ -115,6 +115,9 @@ run_check() {
     section "Dependency pins and lockfile checker tests"
     bash templates/repo/test-check-pins-and-lockfiles.sh
 
+    section "Unit graph dependency gate (PROG-037)"
+    python3 templates/repo/check-unit-graph.py --lang rust-workspace --units tools --core harness-core
+
     section "Unit graph checker tests"
     bash templates/repo/test-check-unit-graph.sh
 

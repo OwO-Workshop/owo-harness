@@ -117,53 +117,80 @@ impl Default for MonitorConfig {
 /// Declarative settings parsed from `~/.config/owo/harness.toml` (`schemas/v1/harness.schema.json`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HarnessConfig {
+    /// Non-secret `[workspace]` section settings.
     pub workspace: WorkspaceConfig,
+    /// Non-secret `[monitor]` section settings.
     pub monitor: MonitorConfig,
 }
 
 /// Parsed `harness.toml` with both validated config and explicit presence tracking for optional booleans.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedHarnessToml {
+    /// Validated effective configuration with defaults applied for omitted optional fields.
     pub config: HarnessConfig,
+    /// Explicit `[monitor].keep_awake` value when present and valid in the file.
     pub explicit_keep_awake: Option<bool>,
+    /// Explicit `[monitor].skip_keep_awake_in_mux` value when present and valid in the file.
     pub explicit_skip_keep_awake_in_mux: Option<bool>,
 }
 
 /// Non-secret summary of `~/.config/owo/harness.toml` used by `owo-harness-mcp`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct HarnessTomlSummary {
+    /// Display path to the inspected `harness.toml`.
     pub path: String,
+    /// Whether `harness.toml` existed on disk (or failed stat/permission checks).
     pub exists: bool,
+    /// Whether the file passed all security (`0600`/TOCTOU) and schema checks (missing is valid).
     pub valid: bool,
+    /// Effective `[workspace].auto_execute_in_zone_b` flag (`false` when invalid).
     pub auto_execute_in_zone_b: bool,
     /// Retained as `false` for JSON wire compatibility with `owo_harness_info` consumers.
     pub zone_b_policy_violation: bool,
+    /// Validated `[workspace].default_merge_level`, if configured.
     pub default_merge_level: Option<String>,
+    /// Validated `[workspace].pull_only_harness`, if configured.
     pub pull_only_harness: Option<bool>,
+    /// Validated `[workspace].owo_home` path string, omitted from serialized info payloads.
     #[serde(skip)]
     pub owo_home: Option<String>,
+    /// Validated `[monitor].usage_tsv_path` string, omitted from serialized info payloads.
     #[serde(skip)]
     pub usage_tsv_path: Option<String>,
+    /// Explicit `[monitor].keep_awake` setting, omitted from serialized info payloads.
     #[serde(skip)]
     pub keep_awake: Option<bool>,
+    /// Explicit `[monitor].skip_keep_awake_in_mux` setting, omitted from serialized info payloads.
     #[serde(skip)]
     pub skip_keep_awake_in_mux: Option<bool>,
+    /// Failure reason when `valid` is `false`.
     pub error: Option<String>,
 }
 
 /// Non-secret summary of `~/.config/owo/owo.toml` used by both `owo-monitor` and `owo-harness-mcp`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OwoTomlSummary {
+    /// Display path to the inspected `owo.toml`.
     pub path: String,
+    /// Whether `owo.toml` existed on disk (or failed stat/permission checks).
     pub exists: bool,
+    /// Whether the file passed all security (`0600`/TOCTOU) and schema checks (missing is valid).
     pub valid: bool,
+    /// Validated `[theme].preset`, if configured.
     pub theme_preset: Option<ThemePreset>,
+    /// Validated `[theme].follow_system`, if configured.
     pub follow_system: Option<bool>,
+    /// Validated `[theme].accent_hex` (`#RRGGBB`), if configured.
     pub accent_hex: Option<String>,
+    /// Validated global `[logging].level`, if configured.
     pub logging_level: Option<LogLevel>,
+    /// Validated per-service `[logging.services].harness` override, if configured.
     pub logging_harness_level: Option<LogLevel>,
+    /// Validated clamped `[logging].max_file_mb`, if configured.
     pub logging_max_file_mb: Option<u64>,
+    /// Validated clamped `[logging].max_rotated_files`, if configured.
     pub logging_max_rotated_files: Option<usize>,
+    /// Failure reason when `valid` is `false`.
     pub error: Option<String>,
 }
 
@@ -636,10 +663,15 @@ pub fn resolve_fallback_theme(config_dir: &Path) -> ThemePreset {
 /// Ordered from least strict (`Allow`) to most strict (`Off`) for `Ord::max` merging.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum McpPolicyTier {
+    /// Permit tool execution without a Pillar 5 approval prompt.
     Allow,
+    /// Require an explicit single-use Pillar 5 approval token before executing mutating actions.
     PromptUser,
+    /// Permit read-only inspection tools while blocking mutating actions.
     ReadOnly,
+    /// Deny matching actions with a policy-denied error.
     Deny,
+    /// Disable the `harness` MCP surface completely (also the fail-closed default on tampering).
     Off,
 }
 
@@ -682,10 +714,15 @@ impl McpPolicyTier {
 /// Parsed `~/.config/owo/mcp-policy.toml` policy for the `harness` service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessMcpPolicy {
+    /// Effective baseline capability tier for `services.harness`.
     pub service_tier: McpPolicyTier,
+    /// Whether mutating actions may execute without prompting when the tier is `Allow`.
     pub allow_execution: bool,
+    /// Per-action capability overrides keyed by normalized bare action name (stricter wins).
     pub action_rules: BTreeMap<String, McpPolicyTier>,
+    /// Tool names unconditionally denied for `harness`.
     pub tool_denylist: Vec<String>,
+    /// Tool names elevated to at least `PromptUser`.
     pub tool_prompt_list: Vec<String>,
 }
 

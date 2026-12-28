@@ -409,6 +409,7 @@ struct SessionPayload<'a> {
 }
 
 /// Formats a telemetry snapshot as a compact, valid JSON object using `serde_json`.
+// Why: takes independent borrowed slices/metrics directly from `collect_snapshot_json` without allocating an intermediate wrapper struct.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn format_snapshot_json(
     timestamp_epoch: u64,

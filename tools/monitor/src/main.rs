@@ -994,6 +994,7 @@ UNQUOTED_VALUE=ignored
     }
 
     #[test]
+    // Why: poisoning a `std::sync::Mutex` in a test requires panicking while holding the guard.
     #[allow(clippy::panic)]
     fn recovers_poisoned_mutex_lock_without_panicking() {
         let mutex = Arc::new(Mutex::new(42_u64));
@@ -1025,18 +1026,20 @@ UNQUOTED_VALUE=ignored
     }
 
     #[test]
-    #[allow(clippy::panic)]
     fn decides_when_to_skip_keep_awake_in_owo_mux() {
         let mut probed = false;
         assert!(should_skip_keep_awake(Some("OwO-Mux"), true, false, || { probed = true; true }));
         assert!(probed);
         assert!(!should_skip_keep_awake(Some("OwO-Mux"), true, false, || false));
         // Legacy unhyphenated value, other terminals, SSH, or disabled config must never probe.
-        assert!(!should_skip_keep_awake(Some("OwOMux"), true, false, || panic!("retired OwOMux")));
-        assert!(!should_skip_keep_awake(Some("Apple_Terminal"), true, false, || panic!("outside Mux")));
-        assert!(!should_skip_keep_awake(None, true, false, || panic!("unset TERM_PROGRAM")));
-        assert!(!should_skip_keep_awake(Some("OwO-Mux"), false, false, || panic!("disabled")));
-        assert!(!should_skip_keep_awake(Some("OwO-Mux"), true, true, || panic!("over SSH")));
+        for (term, skip, ssh) in [
+            (Some("OwOMux"), true, false), (Some("Apple_Terminal"), true, false),
+            (None, true, false), (Some("OwO-Mux"), false, false), (Some("OwO-Mux"), true, true),
+        ] {
+            let mut unexpected = false;
+            assert!(!should_skip_keep_awake(term, skip, ssh, || { unexpected = true; true }));
+            assert!(!unexpected);
+        }
     }
 
     #[test]
@@ -1058,8 +1061,6 @@ UNQUOTED_VALUE=ignored
         assert!(parse_mux_keep_alive_enabled(r#"{"headline":"☕ awake — active","enabled":true}"#));
         assert!(!parse_mux_keep_alive_enabled("not json"));
     }
-
-
     #[test]
     fn formats_awake_footer_for_each_state() {
         assert_eq!(
@@ -1072,6 +1073,4 @@ UNQUOTED_VALUE=ignored
         );
         assert_eq!(format_awake_footer(KeepAwakeState::Inactive, 90), "");
     }
-
-
 }

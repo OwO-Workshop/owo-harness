@@ -21,12 +21,19 @@ pub const MAX_RESET_LABEL_CHARS: usize = 32;
 /// Canonical plan-usage summary parsed from `$OWO_HOME/cache/usage.txt` (or configured `usage_tsv_path`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageSummary {
+    /// Unix timestamp (seconds) recorded in column 0 of the usage TSV row.
     pub epoch: Option<i64>,
+    /// Five-hour quota utilization percentage (`0.0..=100.0`), when present and finite.
     pub five_hour_pct: Option<f32>,
+    /// Sanitized five-hour reset countdown string (capped to [`MAX_RESET_LABEL_CHARS`]).
     pub five_hour_reset: Option<String>,
+    /// Seven-day quota utilization percentage (`0.0..=100.0`), when present and finite.
     pub seven_day_pct: Option<f32>,
+    /// Sanitized seven-day reset countdown string (capped to [`MAX_RESET_LABEL_CHARS`]).
     pub seven_day_reset: Option<String>,
+    /// Signed usage pace delta from column 5, when present and valid `i32`.
     pub pace: Option<i32>,
+    /// Whether `epoch` is missing or older than [`USAGE_STALE_SECS`] relative to `now_epoch`.
     pub stale: bool,
 }
 

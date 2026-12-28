@@ -42,7 +42,7 @@ impl LiveLoggingReloader {
         }
     }
 
-    /// Re-reads `owo.toml` when `(mtime, ino)` changed and updates `logger` live via `set_level`.
+    /// Re-reads `owo.toml` when `(mtime, ino, mode)` changed and updates `logger` live via `set_level`.
     pub(crate) fn check_reload(&mut self, logger: Option<&OwoLogger>) {
         self.inner.check_reload(logger);
     }
