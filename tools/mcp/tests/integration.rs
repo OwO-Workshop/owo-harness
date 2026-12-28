@@ -954,21 +954,21 @@ fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_pan
         owo_harness_mcp::state::parse_usage_summary("1700000000\t25\t2h\n", 1_700_000_600),
         None
     );
-    let toggle_dir = tmp.path().join("toggle_cfg");
-    fs::create_dir_all(&toggle_dir)?;
-    fs::set_permissions(&toggle_dir, fs::Permissions::from_mode(0o700))?;
-    let toggle_toml = toggle_dir.join("harness.toml");
-    fs::write(&toggle_toml, "schema_version = 1\n[monitor]\nkeep_awake = true\n")?;
-    fs::set_permissions(&toggle_toml, fs::Permissions::from_mode(0o600))?;
-    let toggle_ctx = Arc::new(HarnessContext::new(
+    let disable_dir = tmp.path().join("disable_cfg");
+    fs::create_dir_all(&disable_dir)?;
+    fs::set_permissions(&disable_dir, fs::Permissions::from_mode(0o700))?;
+    let disable_toml = disable_dir.join("harness.toml");
+    fs::write(&disable_toml, "schema_version = 1\n[monitor]\nkeep_awake = true\n")?;
+    fs::set_permissions(&disable_toml, fs::Permissions::from_mode(0o600))?;
+    let disable_ctx = Arc::new(HarnessContext::new(
         tmp.path().join("owo_home"),
-        toggle_dir.clone(),
+        disable_dir.clone(),
         None,
     ));
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let mut handles = Vec::new();
     for _ in 0..2 {
-        let c = Arc::clone(&toggle_ctx);
+        let c = Arc::clone(&disable_ctx);
         let b = Arc::clone(&barrier);
         handles.push(thread::spawn(move || {
             b.wait();
@@ -982,7 +982,7 @@ fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_pan
             Some(false)
         );
     }
-    assert_eq!(inspect_harness_toml(&toggle_dir).keep_awake, Some(false));
+    assert_eq!(inspect_harness_toml(&disable_dir).keep_awake, Some(false));
 
     Ok(())
 }
