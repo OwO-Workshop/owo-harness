@@ -88,7 +88,8 @@ check "stdout XSS payload is html-escaped" file_contains "$out_html" "&lt;script
 check "raw script tag is absent from HTML" file_lacks "$out_html" "<script>alert(1)</script>"
 check "--expect-fail nonzero exit recorded as PASS" file_contains "$out_html" "fail-closed"
 check "image attachment inlined as base64 data URI" file_contains "$out_html" "data:image/png;base64,"
-check "SVG attachment inlined directly" file_contains "$out_html" "<circle cx=\"10\" cy=\"10\" r=\"8\" fill=\"#4f46e5\"/>"
+check "SVG attachment sandboxed as image data URI" file_contains "$out_html" "data:image/svg+xml;base64,"
+check "SVG attachment is not inlined as raw markup" file_lacks "$out_html" "<circle cx=\"10\" cy=\"10\" r=\"8\" fill=\"#4f46e5\"/>"
 check "plain text attachment escaped in pre" file_contains "$out_html" "plain log line with &lt;b&gt;html&lt;/b&gt;"
 check "JSON attachment redacts secret keys" file_lacks "$out_html" "super-secret-1"
 check "JSON attachment redacts token keys" file_lacks "$out_html" "tok-2"
@@ -253,6 +254,189 @@ expect_bad_args "malformed --attach missing =" --title "Bad" --attach "no-equals
 expect_bad_args "missing --attach file" --title "Bad" --attach "missing=$scratch/does-not-exist.txt" --no-open
 expect_bad_args "malformed .json attachment fails closed" --title "Bad" --attach "broken=$scratch/bad.json" --no-open
 expect_bad_args "SVG attachment with <script> fails closed" --title "Bad" --attach "xss=$scratch/bad.svg" --no-open
+expect_bad_args "malformed --expect-match missing =" --title "Bad" --run "ok=echo ok" --expect-match "no-equals" --no-open
+expect_bad_args "--expect-match unknown label" --title "Bad" --run "ok=echo ok" --expect-match "missing=ok" --no-open
+expect_bad_args "--allow-zero-tests unknown label" --title "Bad" --run "ok=echo ok" --allow-zero-tests "missing" --no-open
+expect_bad_args "malformed --condition missing =" --title "Bad" --run "ok=echo ok" --condition "no-equals" --no-open
+expect_bad_args "malformed --substitution missing =" --title "Bad" --run "ok=echo ok" --substitution "no-equals" --no-open
+
+# 6b. Zero-test filter trap fails closed unless --allow-zero-tests names the label
+zero_html="$scratch/zero-tests.html"
+set +e
+run_proof \
+    --title "zero-tests" \
+    --run "misspelled=printf 'running 0 tests\n\ntest result: ok. 0 passed; 0 failed\n'" \
+    --out "$zero_html" \
+    --no-open >/dev/null
+zero_rc=$?
+set -e
+check "zero-test cargo-style output exits non-zero" [ "$zero_rc" -ne 0 ]
+check "zero-test cargo-style output never renders PASS badge" file_lacks "$zero_html" "badge-pass\">PASS"
+check "zero-test cargo-style output records FAIL" file_contains "$zero_html" "FAIL"
+
+pytest_html="$scratch/pytest-zero.html"
+set +e
+run_proof \
+    --title "pytest-zero" \
+    --run "misspelled=printf 'collected 0 items\n'" \
+    --out "$pytest_html" \
+    --no-open >/dev/null
+pytest_rc=$?
+set -e
+check "pytest collected 0 items exits non-zero" [ "$pytest_rc" -ne 0 ]
+
+swift_html="$scratch/swift-zero.html"
+set +e
+run_proof \
+    --title "swift-zero" \
+    --run "misspelled=printf 'Executed 0 tests\n'" \
+    --out "$swift_html" \
+    --no-open >/dev/null
+swift_rc=$?
+set -e
+check "Swift Executed 0 tests exits non-zero" [ "$swift_rc" -ne 0 ]
+
+go_html="$scratch/go-zero.html"
+set +e
+run_proof \
+    --title "go-zero" \
+    --run "misspelled=printf '[no tests to run]\n'" \
+    --out "$go_html" \
+    --no-open >/dev/null
+go_rc=$?
+set -e
+check "Go [no tests to run] exits non-zero" [ "$go_rc" -ne 0 ]
+
+allow_html="$scratch/allow-zero.html"
+set +e
+run_proof \
+    --title "allow-zero" \
+    --run "empty-ok=printf 'running 0 tests\n'" \
+    --allow-zero-tests "empty-ok" \
+    --out "$allow_html" \
+    --no-open >/dev/null
+allow_rc=$?
+set -e
+check "--allow-zero-tests matching label exits 0" [ "$allow_rc" -eq 0 ]
+check "--allow-zero-tests matching label renders PASS" file_contains "$allow_html" "PASS"
+
+# 6c. --expect-match requires the named check output to match
+match_ok_html="$scratch/match-ok.html"
+set +e
+run_proof \
+    --title "match-ok" \
+    --run "suite=printf 'running 3 tests\n'" \
+    --expect-match "suite=running [1-9][0-9]* tests" \
+    --out "$match_ok_html" \
+    --no-open >/dev/null
+match_ok_rc=$?
+set -e
+check "--expect-match hit exits 0" [ "$match_ok_rc" -eq 0 ]
+
+match_bad_html="$scratch/match-bad.html"
+set +e
+run_proof \
+    --title "match-bad" \
+    --run "suite=printf 'running 3 tests\n'" \
+    --expect-match "suite=executed_target_symbol" \
+    --out "$match_bad_html" \
+    --no-open >/dev/null
+match_bad_rc=$?
+set -e
+check "--expect-match miss exits non-zero" [ "$match_bad_rc" -ne 0 ]
+check "--expect-match miss never renders PASS badge" file_lacks "$match_bad_html" "badge-pass\">PASS"
+
+# 6d. Plain-text secret scrubbing (split literals so CI privacy grep stays green)
+secret_html="$scratch/plain-secret.html"
+token_prefix="gh"
+token_prefix="${token_prefix}p_"
+pem_begin="-----BEGIN "
+pem_begin="${pem_begin}RSA PRIVATE KEY-----"
+pem_end="-----END "
+pem_end="${pem_end}RSA PRIVATE KEY-----"
+printf '%s%s\n%s\nleak-body\n%s\nAuthorization: Bearer plain-bearer-secret\n' \
+    "$token_prefix" "LEAKTESTTOKEN1234567890" "$pem_begin" "$pem_end" > "$scratch/plain-secret.txt"
+set +e
+run_proof \
+    --title "plain-secret" \
+    --run "leak=cat \"$scratch/plain-secret.txt\"" \
+    --attach "notes=$scratch/plain-secret.txt" \
+    --out "$secret_html" \
+    --no-open >/dev/null
+secret_rc=$?
+set -e
+check "plain-text secret run still exits 0" [ "$secret_rc" -eq 0 ]
+check "plain-text token prefix is scrubbed from HTML" file_lacks "$secret_html" "${token_prefix}LEAKTESTTOKEN1234567890"
+check "plain-text PEM body is scrubbed from HTML" file_lacks "$secret_html" "leak-body"
+check "plain-text Bearer value is scrubbed from HTML" file_lacks "$secret_html" "plain-bearer-secret"
+check "plain-text scrub inserts REDACTED marker" file_contains "$secret_html" "[REDACTED]"
+
+# 6e. Provenance header and dossier cards
+prov_html="$scratch/provenance.html"
+set +e
+run_proof \
+    --title "provenance" \
+    --claim "zero-test filters fail closed" \
+    --disproof "a misspelled filter still renders PASS" \
+    --condition "cwd=worktree" \
+    --substitution "fixture=live-suite" \
+    --unverified "Windows runner not executed" \
+    --run "ok=printf 'running 2 tests\n'" \
+    --out "$prov_html" \
+    --no-open >/dev/null
+prov_rc=$?
+set -e
+check "provenance run exits 0" [ "$prov_rc" -eq 0 ]
+full_sha="$(git rev-parse HEAD 2>/dev/null || true)"
+if [ -n "$full_sha" ]; then
+    check "header records full 40-char git SHA" file_contains "$prov_html" "$full_sha"
+fi
+check "claim card is rendered" file_contains "$prov_html" "zero-test filters fail closed"
+check "disproof card is rendered" file_contains "$prov_html" "a misspelled filter still renders PASS"
+check "condition card is rendered" file_contains "$prov_html" "cwd=worktree"
+check "substitution card is rendered" file_contains "$prov_html" "fixture=live-suite"
+check "unverified card is rendered" file_contains "$prov_html" "Windows runner not executed"
+check "provenance HTML has zero script tags" file_lacks "$prov_html" "<script"
+
+# Dirty-worktree badge uses a throwaway repo so the ticket worktree state cannot flake the check
+dirty_repo="$scratch/dirty-repo"
+mkdir -p "$dirty_repo"
+git -C "$dirty_repo" init -q
+git -C "$dirty_repo" config user.email "proof@example.test"
+git -C "$dirty_repo" config user.name "proof"
+printf 'clean\n' > "$dirty_repo/tracked.txt"
+git -C "$dirty_repo" add tracked.txt
+git -C "$dirty_repo" commit -q -m "init"
+clean_html="$scratch/clean-tree.html"
+set +e
+( cd "$dirty_repo" && run_proof --title "clean-tree" --run "ok=echo ok" --out "$clean_html" --no-open >/dev/null )
+clean_rc=$?
+set -e
+check "clean throwaway repo proof exits 0" [ "$clean_rc" -eq 0 ]
+check "clean throwaway repo omits DIRTY WORKTREE badge" file_lacks "$clean_html" "DIRTY WORKTREE"
+printf 'dirty\n' >> "$dirty_repo/tracked.txt"
+dirty_html="$scratch/dirty-tree.html"
+set +e
+( cd "$dirty_repo" && run_proof --title "dirty-tree" --run "ok=echo ok" --out "$dirty_html" --no-open >/dev/null )
+dirty_rc=$?
+set -e
+check "dirty throwaway repo proof exits 0" [ "$dirty_rc" -eq 0 ]
+check "dirty throwaway repo renders DIRTY WORKTREE badge" file_contains "$dirty_html" "DIRTY WORKTREE"
+
+# 6f. SVG sandbox still rejects script and cannot inject a script tag
+svg_html="$scratch/svg-sandbox.html"
+set +e
+run_proof \
+    --title "svg-sandbox" \
+    --run "ok=echo ok" \
+    --attach "fig=$scratch/diagram.svg" \
+    --out "$svg_html" \
+    --no-open >/dev/null
+svg_rc=$?
+set -e
+check "sandboxed SVG proof exits 0" [ "$svg_rc" -eq 0 ]
+check "sandboxed SVG uses img data URI" file_contains "$svg_html" "data:image/svg+xml;base64,"
+check "sandboxed SVG HTML has zero script tags" file_lacks "$svg_html" "<script"
 
 # 7. macOS /usr/bin/python3 (3.9+) compatibility check when present
 if [ -x /usr/bin/python3 ]; then
