@@ -79,6 +79,14 @@ case "$*" in
     cat "$FIXTURE/pulls.json"
     exit 0
     ;;
+  *"pulls?state=closed"*)
+    if [ -f "$FIXTURE/closed_pulls.json" ]; then
+      cat "$FIXTURE/closed_pulls.json"
+    else
+      printf '[[]]\n'
+    fi
+    exit 0
+    ;;
   *"issues?state=open"*)
     if [ -n "${EMPTY_RESPONSE:-}" ]; then
       printf '[]\n'
@@ -133,6 +141,7 @@ reset_fixture() {
   printf 'runbook:02-workspace\nready-for-agent\nenhancement\n' > "$FIXTURE/labels.txt"
   printf '424242\n' > "$FIXTURE/blocker_id.txt"
   printf '[[]]\n' > "$FIXTURE/pulls.json"
+  printf '[[]]\n' > "$FIXTURE/closed_pulls.json"
   cat > "$FIXTURE/open_issues.json" <<'JSON'
 [
   [
@@ -660,6 +669,69 @@ err_rc=$?
 set -e
 assert_eq "--json conflict exits 3" "$err_rc" "3"
 assert_eq "--json conflict emits empty stdout" "$err_stdout" ""
+
+# 17. Merged-PR claim conflict, takeover forensics, durable handoff, file contract/idempotency
+reset_fixture
+printf '[[{"number":88,"title":"Landed","body":"Refs #78","merged_at":"2026-12-01T00:00:00Z","merge_commit_sha":"abc123def456","head":{"ref":"ck/78-landed"}}]]\n' > "$FIXTURE/closed_pulls.json"
+expect "claim refuses merged PR (exit 3)" 3 "merged PR" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
+expect "merged-PR conflict names PR number" 3 "#88" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
+expect "merged-PR conflict names merge SHA" 3 "abc123def456" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
+assert_eq "merged PR created no ref" "$(get_claim_oid 78)" ""
+expect "claim --adopt-existing succeeds despite merged PR" 0 "claimed #78" -- claim 78 --adopt-existing --actor "bot-a@host/00000001" --repo o/r
+expect "adopt-existing prints takeover forensics" 0 "takeover-forensics:" -- claim 78 --adopt-existing --actor "bot-a@host/00000001" --repo o/r
+
+reset_fixture
+seed_claim_ref 78 '{"v":1,"issue":78,"actor":"stale@host/old00001","actor_type":"agent","driver":null,"lease_epoch":1,"branch":"ck/78-old","claimed_at":"2020-01-01T00:00:00Z","expires_at":"2020-01-01T01:00:00Z","gh_user":"me"}' >/dev/null
+printf '[[{"number":88,"title":"Landed","body":"Refs #78","merged_at":"2026-12-01T00:00:00Z","merge_commit_sha":"abc123def456","head":{"ref":"ck/78-landed"}}]]\n' > "$FIXTURE/closed_pulls.json"
+OWO_ACTOR="fresh@host/new00002" expect "expired reclaim refuses merged PR (exit 3)" 3 "abc123def456" -- claim 78 --repo o/r
+printf '[[]]\n' > "$FIXTURE/closed_pulls.json"
+OWO_ACTOR="fresh@host/new00002" expect "expired reclaim without merged PR prints forensics" 0 "takeover-forensics:" -- claim 78 --repo o/r
+
+reset_fixture
+OWO_ACTOR="bot-b@host/00000002" expect "force takeover prints forensics" 0 "takeover-forensics:" -- claim 78 --force --reason "worker hung" --actor "bot-b@host/00000002" --repo o/r
+
+reset_fixture
+OWO_ACTOR="wrk-a@host/00000001" expect "worker claims for durable handoff" 0 "claimed #78" -- claim 78 --driver "drv@host/00000001" --repo o/r
+: > "$FAKE_LOG"
+expect "handoff persists reason without GH comment" 0 "handed off #78" -- handoff 78 --driver "drv@host/00000001" --to "drv@host/00000001" --reason "merge train" --check "bash tools/ticket/test.sh" --decision "stop at PR-ready" --repo o/r
+assert_log_lacks "durable handoff posts no GH comment" "issue comment"
+python3 - "$(get_claim_json 78)" <<'PY' || { echo "FAIL handoff payload fields"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["handoff_reason"] == "merge train", d
+assert d["handoff_check"] == "bash tools/ticket/test.sh", d
+assert d["handoff_decision"] == "stop at PR-ready", d
+PY
+expect "who surfaces handoff reason" 0 "handoff_reason=merge train" -- who 78 --repo o/r
+
+reset_fixture
+expect "file --check-contract rejects missing sections" 2 "Outcome" -- file --title "one" --body "details" --check-contract --repo o/r
+expect "file without contract still succeeds" 0 "https://github.com/o/r/issues/78" -- file --title "one" --body "details" --repo o/r
+contract_body=$(printf '## Outcome\nDone.\n\n## Scope\nTicket tools.\n\n## Acceptance\nClaim fails.\n\n## Evidence\nbash tools/ticket/test.sh\n')
+expect "file --check-contract accepts complete body" 0 "https://github.com/o/r/issues/78" -- file --title "one" --body "$contract_body" --check-contract --repo o/r
+
+reset_fixture
+python3 - "$FIXTURE/open_issues.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+pages = json.load(open(path, encoding="utf-8"))
+pages[0][0]["title"] = "Idempotent ticket"
+pages[0][0]["body"] = "hello\n<!-- owo-idem:wave3-212 -->\n"
+json.dump(pages, open(path, "w", encoding="utf-8"))
+PY
+expect "file --idempotency-key returns existing URL on matching title" 0 "https://github.com/o/r/issues/78" -- file --title "Idempotent ticket" --body "hello" --idempotency-key "wave3-212" --repo o/r
+assert_log_lacks "idempotent file skips create" "issue create"
+expect "file --idempotency-key exits 3 on title mismatch" 3 "title" -- file --title "Different title" --body "hello" --idempotency-key "wave3-212" --repo o/r
+
+reset_fixture
+OWO_ACTOR="bot-a@host/00000001" expect "claim for needs-human extras" 0 "claimed #78" -- claim 78 --repo o/r
+: > "$FAKE_LOG"
+OWO_ACTOR="bot-a@host/00000001" expect "needs-human accepts owner and missing-obs" 0 "flagged #78 needs-human" -- needs-human 78 "approve prod deploy" --owner "christian" --missing-obs "deploy window" --summary "wait for human" --verify-cmd "gh issue view 78" --repo o/r
+assert_log_contains "needs-human comment includes owner" "owner: christian"
+assert_log_contains "needs-human comment includes missing-obs" "missing-obs: deploy window"
+
+reset_fixture
+expect "claim rejects undocumented --include-others" 2 "unrecognized" -- claim 78 --include-others --actor "bot-a@host/00000001" --repo o/r
 
 if [ "$failures" = 0 ]; then
   echo "all checks passed"

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Shared ## Rollout parser for ticket.sh tick and ticket-close.sh.
+"""Shared ## Rollout parser for ticket.sh tick and ticket.sh close.
 
 Owns comment-page flattening, fence-aware checklist parsing, tick mutation,
-close validation, and ratchet harvest. Stdlib only.
+close validation, ratchet harvest, and live-verify harvest. Stdlib only.
 """
 
 from __future__ import annotations
@@ -197,6 +197,29 @@ def inspect_close(comments: list[dict], issue: str) -> tuple[list[str], list[str
     return problems, ratchet_entries
 
 
+def harvest_live_verify(comments: list[dict], issue: str) -> list[str]:
+    """Returns unique live-verify: open lines outside fences."""
+    entries: list[str] = []
+    seen: set[str] = set()
+    for comment in comments:
+        lines = split_lines(comment_body(comment, issue, "ticket-close"))
+        in_fence = False
+        for raw_line in lines:
+            line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+            if FENCE_RE.match(line):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            harvest = BULLET_PREFIX_RE.sub("", line).rstrip()
+            if harvest.startswith("live-verify: open"):
+                entry = f"- #{issue} | {harvest}"
+                if entry not in seen:
+                    seen.add(entry)
+                    entries.append(entry)
+    return entries
+
+
 def cmd_tick(issue: str, step: str, na_reason: str) -> int:
     """Reads comments JSON on stdin and writes the patched Rollout comment."""
     comments = load_comments(sys.stdin.read(), issue, "ticket")
@@ -217,6 +240,15 @@ def cmd_inspect_close(issue: str) -> int:
     return 0
 
 
+def cmd_harvest_live(issue: str) -> int:
+    """Reads comments JSON on stdin; prints harvested live-verify lines."""
+    comments = load_comments(sys.stdin.read(), issue, "ticket-close")
+    entries = harvest_live_verify(comments, issue)
+    if entries:
+        sys.stdout.write("\n".join(entries) + "\n")
+    return 0
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     """Parses rollout.py subcommands."""
     parser = argparse.ArgumentParser(description="Shared ticket Rollout parser")
@@ -227,6 +259,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     tick.add_argument("na_reason", nargs="?", default="")
     inspect = sub.add_parser("inspect-close")
     inspect.add_argument("issue")
+    harvest_live = sub.add_parser("harvest-live")
+    harvest_live.add_argument("issue")
     return parser.parse_args(argv)
 
 
@@ -236,6 +270,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "tick":
             return cmd_tick(args.issue, args.step, args.na_reason)
+        if args.cmd == "harvest-live":
+            return cmd_harvest_live(args.issue)
         return cmd_inspect_close(args.issue)
     except RolloutError as err:
         sys.stderr.write(err.message + "\n")

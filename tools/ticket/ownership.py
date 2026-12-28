@@ -613,6 +613,65 @@ def find_conflicting_open_prs(root, issue):
     return matches
 
 
+def find_merged_prs(root, issue):
+    raw = gh_api(f"{root}/pulls?state=closed&per_page=100", "--paginate", "--slurp")
+    prs = flatten_pages(raw, "closed pull requests")
+    branch_re = re.compile(rf"^[^/]+/0*{issue}(?:-|$)")
+    ref_re = re.compile(rf"(?i)\b(?:refs?|closes?|fixes?|resolves?)\s+#{issue}\b")
+    matches = []
+    for pr in prs:
+        if not pr.get("merged_at"):
+            continue
+        head_ref = (pr.get("head") or {}).get("ref") or ""
+        title = pr.get("title") or ""
+        body = pr.get("body") or ""
+        if branch_re.match(head_ref) or ref_re.search(title) or ref_re.search(body):
+            matches.append(
+                {
+                    "number": pr.get("number"),
+                    "head_ref": head_ref,
+                    "merge_commit_sha": pr.get("merge_commit_sha") or "",
+                }
+            )
+    return matches
+
+
+def format_merged_pr_conflict(issue, merged):
+    parts = []
+    for row in merged:
+        sha = row.get("merge_commit_sha") or "unknown"
+        parts.append(f"#{row.get('number')} ({sha})")
+    return f"#{issue} has merged PR(s) {', '.join(parts)}; pass --adopt-existing or --force --reason to claim"
+
+
+def emit_takeover_forensics(issue, existing, open_prs, merged_prs, branches):
+    prev_actor = (existing or {}).get("actor") or "-"
+    prev_branch = (existing or {}).get("branch") or "-"
+    prev_expires = (existing or {}).get("expires_at") or "-"
+    open_desc = ",".join(f"#{n}" for n, _ref in open_prs) or "-"
+    merged_desc = ",".join(
+        f"#{row.get('number')}@{row.get('merge_commit_sha') or 'unknown'}" for row in merged_prs
+    ) or "-"
+    branch_desc = ",".join(branches) or "-"
+    summary = {
+        "issue": issue,
+        "previous_actor": prev_actor,
+        "previous_branch": prev_branch,
+        "previous_expires_at": prev_expires,
+        "open_prs": [{"number": n, "head_ref": ref} for n, ref in open_prs],
+        "merged_prs": merged_prs,
+        "remote_branches": branches,
+    }
+    print(
+        "takeover-forensics: "
+        f"issue=#{issue} previous_actor={prev_actor} previous_branch={prev_branch} "
+        f"previous_expires_at={prev_expires} open_prs={open_desc} "
+        f"merged_prs={merged_desc} remote_branches={branch_desc}",
+        file=sys.stderr,
+    )
+    return summary
+
+
 def get_gh_user():
     data = gh_api("user")
     login = data.get("login") if isinstance(data, dict) else None
@@ -647,11 +706,18 @@ def format_claim_line(issue_num, payload, *, expired, state="open"):
     exp = payload.get("expires_at") or "indefinite"
     branch = payload.get("branch") or "-"
     driver = payload.get("driver") or "-"
-    return (
+    line = (
         f"#{issue_num} status={status} actor={payload.get('actor')} "
         f"type={payload.get('actor_type')} epoch={payload.get('lease_epoch')} "
         f"expires={exp} gh_user={payload.get('gh_user')} branch={branch} driver={driver}"
     )
+    if payload.get("handoff_reason"):
+        line += f" handoff_reason={payload.get('handoff_reason')}"
+    if payload.get("handoff_check"):
+        line += f" handoff_check={payload.get('handoff_check')}"
+    if payload.get("handoff_decision"):
+        line += f" handoff_decision={payload.get('handoff_decision')}"
+    return line
 
 
 def cmd_survey(args, explicit_repo, root):
@@ -713,10 +779,70 @@ def cmd_survey(args, explicit_repo, root):
     print(json.dumps(result))
 
 
+def section_nonempty(body, heading):
+    lines = body.replace("\r\n", "\n").split("\n")
+    collecting = False
+    collected = []
+    for line in lines:
+        if line.startswith("## "):
+            if collecting:
+                break
+            collecting = line.strip() == heading
+            continue
+        if collecting:
+            collected.append(line)
+    return any(part.strip() for part in collected)
+
+
 def cmd_file(args, explicit_repo, flags, root):
     check_local_markdown_tracker(explicit_repo)
+    body = args.body
+    if args.check_contract:
+        missing = [
+            heading
+            for heading in ("## Outcome", "## Scope", "## Acceptance", "## Evidence")
+            if not section_nonempty(body, heading)
+        ]
+        if missing:
+            raise TicketError(
+                EXIT_INVALID,
+                "file --check-contract requires non-empty " + ", ".join(missing),
+            )
+    elif "## Acceptance" not in body or "## Verification" not in body:
+        print(
+            "ticket: hint: body is missing ## Acceptance or ## Verification; pass --check-contract to enforce the ticket contract",
+            file=sys.stderr,
+        )
+
     login = get_gh_user()
-    url = gh_run("issue", "create", *flags, "--title", args.title, "--body", args.body, "--assignee", login)
+    if args.idempotency_key:
+        key = validate_single_line(args.idempotency_key, "--idempotency-key")
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", key):
+            raise TicketError(EXIT_INVALID, "--idempotency-key must match [A-Za-z0-9._:-]{1,80}")
+        marker = f"<!-- owo-idem:{key} -->"
+        raw = gh_api(f"{root}/issues?state=open&per_page=100", "--paginate", "--slurp")
+        rows = flatten_pages(raw, "open issues")
+        for row in rows:
+            if "pull_request" in row:
+                continue
+            author = (row.get("user") or {}).get("login", "")
+            if author != login:
+                continue
+            existing_body = row.get("body") or ""
+            if marker not in existing_body:
+                continue
+            url = row.get("html_url") or ""
+            if (row.get("title") or "") == args.title:
+                print(url, flush=True)
+                return
+            raise TicketError(
+                EXIT_CONFLICT,
+                f"idempotency key {key} already used by #{row.get('number')} with a different title",
+            )
+        if marker not in body:
+            body = body.rstrip() + "\n\n" + marker + "\n"
+
+    url = gh_run("issue", "create", *flags, "--title", args.title, "--body", body, "--assignee", login)
     print(url, flush=True)
     number = url.rsplit("/", 1)[-1]
     if not ISSUE_RE.fullmatch(number):
@@ -755,19 +881,23 @@ def cmd_claim(args, explicit_repo, flags, root):
     if foreign_assignees and not args.force:
         raise TicketError(EXIT_CONFLICT, f"#{issue} is assigned to another GitHub user: {', '.join(foreign_assignees)}")
 
+    open_prs = find_conflicting_open_prs(root, issue)
+    merged_prs = find_merged_prs(root, issue)
     if not args.adopt_existing and not args.force:
-        prs = find_conflicting_open_prs(root, issue)
-        if prs:
-            pr_desc = ", ".join(f"#{n} ({ref})" if ref else f"#{n}" for n, ref in prs)
+        if open_prs:
+            pr_desc = ", ".join(f"#{n} ({ref})" if ref else f"#{n}" for n, ref in open_prs)
             raise TicketError(
                 EXIT_CONFLICT,
                 f"#{issue} has open PR(s) {pr_desc}; pass --adopt-existing to claim",
             )
+        if merged_prs:
+            raise TicketError(EXIT_CONFLICT, format_merged_pr_conflict(issue, merged_prs))
 
     now = utc_now()
+    forensics = None
     with GitClaimStore(explicit_repo) as store:
+        branches = store.find_unmerged_remote_branches(issue)
         if not args.adopt_existing and not args.force:
-            branches = store.find_unmerged_remote_branches(issue)
             if branches:
                 raise TicketError(
                     EXIT_CONFLICT,
@@ -776,12 +906,14 @@ def cmd_claim(args, explicit_repo, flags, root):
 
         observed_oid, existing = store.fetch_claim(issue)
         prev_actor = None
+        expired_takeover = False
         if existing is None:
             lease_epoch = 1
         elif existing.get("actor") == my_actor:
             prev_actor = my_actor
             base_epoch = int(existing.get("lease_epoch", 1))
-            lease_epoch = base_epoch + 1 if (args.force or is_claim_expired(existing, now)) else base_epoch
+            expired_takeover = is_claim_expired(existing, now)
+            lease_epoch = base_epoch + 1 if (args.force or expired_takeover) else base_epoch
         else:
             prev_actor = existing.get("actor")
             expired = is_claim_expired(existing, now)
@@ -792,7 +924,11 @@ def cmd_claim(args, explicit_repo, flags, root):
                     f"#{issue} is actively claimed by {prev_actor} "
                     f"({existing.get('actor_type')}, epoch {existing.get('lease_epoch')}, expires {exp_label})",
                 )
+            expired_takeover = expired
             lease_epoch = int(existing.get("lease_epoch", 1)) + 1
+
+        if args.adopt_existing or args.force or expired_takeover:
+            forensics = emit_takeover_forensics(issue, existing, open_prs, merged_prs, branches)
 
         claimed_at_iso = format_iso(now)
         expires_at_iso = format_iso(now + timedelta(minutes=ttl)) if ttl is not None else None
@@ -846,7 +982,10 @@ def cmd_claim(args, explicit_repo, flags, root):
             ) from proj_err
 
     if args.json:
-        print(json.dumps({**payload, "action": "claim", "status": "claimed", "issue": issue}))
+        out = {**payload, "action": "claim", "status": "claimed", "issue": issue}
+        if forensics is not None:
+            out["takeover_forensics"] = forensics
+        print(json.dumps(out))
         return
     exp_label = expires_at_iso or "indefinite"
     print(f"claimed #{issue} actor={my_actor} type={actor_type} epoch={lease_epoch} expires={exp_label}")
@@ -857,7 +996,17 @@ def cmd_handoff(args, explicit_repo):
     check_local_markdown_tracker(explicit_repo)
     driver = validate_actor(args.driver, "--driver")
     to_actor = validate_actor(args.to, "--to")
-    _reason = validate_single_line(args.reason, "--reason")
+    reason = validate_single_line(args.reason, "--reason")
+    check = None
+    if args.check is not None or args.verify_cmd is not None:
+        if args.check is not None and args.verify_cmd is not None and args.check != args.verify_cmd:
+            raise TicketError(EXIT_INVALID, "--check and --verify-cmd must match when both are set")
+        check = validate_single_line(args.check or args.verify_cmd, "--check")
+    decision = None
+    if args.decision is not None or args.summary is not None:
+        if args.decision is not None and args.summary is not None and args.decision != args.summary:
+            raise TicketError(EXIT_INVALID, "--decision and --summary must match when both are set")
+        decision = validate_single_line(args.decision or args.summary, "--decision")
     ttl = resolve_ttl(args.ttl, "agent")
     caller_actor = resolve_actor(args.actor) if args.actor is not None else None
 
@@ -889,7 +1038,12 @@ def cmd_handoff(args, explicit_repo):
             "claimed_at": claimed_at_iso,
             "expires_at": expires_at_iso,
             "gh_user": existing.get("gh_user"),
+            "handoff_reason": reason,
         }
+        if check:
+            payload["handoff_check"] = check
+        if decision:
+            payload["handoff_decision"] = decision
         new_oid = store.create_claim_commit(payload, parent_oid=observed_oid)
         store.cas_push(issue, new_oid, observed_oid, conflict_code=EXIT_LOST)
 
@@ -1183,6 +1337,8 @@ def build_parser():
     p_file = sub.add_parser("file")
     p_file.add_argument("--title", required=True)
     p_file.add_argument("--body", required=True)
+    p_file.add_argument("--check-contract", action="store_true")
+    p_file.add_argument("--idempotency-key", default=None)
     p_file.add_argument("--repo", default=None)
 
     p_claim = sub.add_parser("claim")
@@ -1194,7 +1350,6 @@ def build_parser():
     p_claim.add_argument("--force", action="store_true")
     p_claim.add_argument("--reason", default=None)
     p_claim.add_argument("--adopt-existing", action="store_true")
-    p_claim.add_argument("--include-others", action="store_true")
     p_claim.add_argument("--json", action="store_true")
     p_claim.add_argument("--repo", default=None)
 
@@ -1203,6 +1358,10 @@ def build_parser():
     p_handoff.add_argument("--driver", required=True)
     p_handoff.add_argument("--to", required=True)
     p_handoff.add_argument("--reason", required=True)
+    p_handoff.add_argument("--check", default=None)
+    p_handoff.add_argument("--decision", default=None)
+    p_handoff.add_argument("--summary", default=None)
+    p_handoff.add_argument("--verify-cmd", default=None)
     p_handoff.add_argument("--ttl", default=None)
     p_handoff.add_argument("--actor", default=None)
     p_handoff.add_argument("--json", action="store_true")

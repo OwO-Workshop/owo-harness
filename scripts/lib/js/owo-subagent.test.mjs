@@ -133,6 +133,7 @@ describe('subagent-tracker --json contract & fail-closed parsing (Acceptance Cri
 case "$*" in
   "api user") printf '{"login":"me"}\\n'; exit 0 ;;
   *"pulls?state=open"*) printf '[[]]\\n'; exit 0 ;;
+  *"pulls?state=closed"*) printf '[[]]\\n'; exit 0 ;;
   *"issue edit"*) exit 0 ;;
   "api repos/"*"/issues/"*)
     printf '{"number":195,"state":"open","title":"T","html_url":"https://github.com/o/r/issues/195","user":{"login":"me"},"assignees":[{"login":"me"}],"labels":[{"name":"runbook:01-plan"}]}\\n'

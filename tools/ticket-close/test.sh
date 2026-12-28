@@ -42,6 +42,10 @@ case "$*" in
     printf '[[]]\n'
     exit 0
     ;;
+  *"pulls?state=closed"*)
+    printf '[[]]\n'
+    exit 0
+    ;;
   "api user")
     printf '{"login":"me"}\n'
     exit 0
@@ -356,5 +360,18 @@ fixture "extra=ratchet-candidate: traversal -> reject"
 expect "unsafe repo traversal rejected" 2 "invalid" -- 7 --repo ../evil/repo
 expect "leading slash repo rejected" 2 "invalid" -- 7 --repo /repo
 expect "leading dash repo rejected" 2 "invalid" -- 7 --repo -owner/repo
+
+# 12. live-verify: open lines harvest into ## Open live verifications
+rm -rf "$OWO_HOME"
+fixture "extra=live-verify: open trigger denominator was 0"
+expect "harvests live-verify open lines" 0 "closed #7" -- 7 --repo o/r
+assert_file_contains "has Open live verifications header" "$OWO_HOME/audits/o-r.md" "## Open live verifications"
+assert_file_contains "harvested live-verify line" "$OWO_HOME/audits/o-r.md" "- #7 | live-verify: open trigger denominator was 0"
+
+# 13. ticket.sh close matches the shim
+fixture
+(cd "$tmp/work" && bash "$ticket_sh" close 7 --repo o/r --dry-run >/dev/null) || {
+  echo "FAIL ticket.sh close --dry-run"; failures=$((failures + 1));
+}
 
 [ "$failures" = 0 ] && echo "all checks passed" || { echo "$failures failed"; exit 1; }
