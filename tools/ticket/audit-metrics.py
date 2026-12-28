@@ -8,6 +8,7 @@ explicit unknown/null values, never a silent zero.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -200,12 +201,18 @@ def gh_merged_pr_count(repo_dir: Path, days: int) -> int | None:
         return None
     pages = raw if isinstance(raw, list) else []
     count = 0
-    # Window filtering uses merged_at date prefix vs git --since is coarser; count merged PRs.
-    del days
+    cutoff = datetime.now(timezone.utc).timestamp() - (days * 86400)
     for page in pages:
         rows = page if isinstance(page, list) else [page]
         for row in rows:
-            if isinstance(row, dict) and row.get("merged_at"):
+            if not isinstance(row, dict) or not row.get("merged_at"):
+                continue
+            merged_at = str(row.get("merged_at"))
+            try:
+                stamp = datetime.fromisoformat(merged_at.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return None
+            if stamp >= cutoff:
                 count += 1
     return count
 
