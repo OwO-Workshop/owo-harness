@@ -90,6 +90,13 @@ fn setup_harness_fixture(
     let fake_sync = owo_home.join("harness/libexec/owo-sync");
     fs::write(&fake_sync, "#!/bin/sh\necho \"fake-sync $*\"\nexit 0\n")?;
     fs::set_permissions(&fake_sync, fs::Permissions::from_mode(0o700))?;
+    let fake_monitor = owo_home.join("harness/tools/monitor/target/release/owo-monitor");
+    fs::create_dir_all(fake_monitor.parent().ok_or("missing monitor parent")?)?;
+    fs::write(
+        &fake_monitor,
+        "#!/bin/sh\necho '{\"source\":\"owo-monitor\",\"cpu\":{\"global_pct\":1.0},\"active_sessions\":[]}'\n",
+    )?;
+    fs::set_permissions(&fake_monitor, fs::Permissions::from_mode(0o700))?;
     fs::write(owo_home.join("credentials/README.md"), "SECRET\n")?;
 
     let toml_path = config_dir.join("harness.toml");
@@ -2220,17 +2227,13 @@ fn default_open_policy_unit_and_effective_tier_matrix() -> Result<(), Box<dyn Er
 
 #[test]
 fn sim_policy_toggles_across_owod_and_legacy_rpc_fixture() -> Result<(), Box<dyn Error>> {
-    use std::io::BufReader;
-    use owo_harness_mcp::ipc::{
-        RpcRequest, RpcResponse, bind_secure_unix_socket, connect_verified, read_frame,
-        serve_rpc_connection, write_frame,
-    };
+    use owo_harness_mcp::error::HarnessError;
 
     let tmp = TempDir::new("sim-policy")?;
     let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
     let policy_path = config_dir.join("mcp-policy.toml");
     let sock_dir = tmp.path().join("sock");
-    let sock_path = sock_dir.join("control.sock");
+    let _sock_path = sock_dir.join("control.sock");
 
     let ctx = Arc::new(HarnessContext::new(owo_home, config_dir.clone(), None));
     let peer = mock_peer(CallerOrigin::AgentMcp);
@@ -2256,41 +2259,14 @@ fn sim_policy_toggles_across_owod_and_legacy_rpc_fixture() -> Result<(), Box<dyn
         .ok_or_else(|| "missing ctl reply".into())
     };
 
-    // The test-only legacy listener exercises the local policy handler in isolation.
-    let invoke_direct = |name: &str, args: Value| -> Result<RpcResponse, Box<dyn Error>> {
-        let _ = fs::remove_file(&sock_path);
-        let listener = bind_secure_unix_socket(&sock_path)?;
-        let srv_ctx = Arc::clone(&ctx);
-        let handle = thread::spawn(move || -> Result<(), String> {
-            let (stream, _) = listener.accept_verified().map_err(|e| e.to_string())?;
-            serve_rpc_connection(stream, srv_ctx.as_ref())
-        });
-        let (stream, _) = connect_verified(&sock_path, Duration::from_secs(2))?;
-        let mut writer = stream.try_clone()?;
-        let mut reader = BufReader::new(stream);
-        write_frame(
-            &mut writer,
-            &RpcRequest {
-                jsonrpc: "2.0".to_string(),
-                id: json!(1),
-                method: "tools/call".to_string(),
-                params: json!({ "name": name, "arguments": args }),
-            },
-        )?;
-        let resp: RpcResponse = read_frame(&mut reader)?.ok_or("missing direct response")?;
-        drop(writer);
-        drop(reader);
-        handle.join().map_err(|_| "server panicked")??;
-        Ok(resp)
-    };
+    let invoke_direct = |name: &str, args: Value| ctx.execute_tool(name, &args);
 
     // 1. Absent mcp-policy.toml -> Allow on both Control and the isolated fixture.
     assert!(matches!(
         invoke_ctl(1, "harness.request_script_action", json!({ "action": "sync" }), None)?,
         Envelope::ResOk { .. }
     ));
-    let direct_allow = invoke_direct("owo_harness_request_script_action", json!({ "action": "sync" }))?;
-    assert!(direct_allow.result.is_some());
+    assert!(invoke_direct("owo_harness_request_script_action", json!({ "action": "sync" })).is_ok());
 
     // 2. Opt-in prompt-user -> owod.sock demands approval_token, then succeeds with single-use token.
     fs::write(&policy_path, "schema_version = 1\n[services.harness]\nmode = \"prompt-user\"\n")?;
@@ -2324,10 +2300,11 @@ fn sim_policy_toggles_across_owod_and_legacy_rpc_fixture() -> Result<(), Box<dyn
         Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
         other => return Err(format!("expected PolicyDenied under read-only, got {other:?}").into()),
     }
-    let direct_ro_ok = invoke_direct("info", json!({}))?;
-    assert!(direct_ro_ok.result.is_some());
-    let direct_ro_deny = invoke_direct("owo_harness_request_script_action", json!({ "action": "sync" }))?;
-    assert!(direct_ro_deny.error.as_ref().is_some_and(|e| e.message.contains("POLICY_DENIED")));
+    assert!(invoke_direct("info", json!({})).is_ok());
+    assert!(matches!(
+        invoke_direct("owo_harness_request_script_action", json!({ "action": "sync" })),
+        Err(HarnessError::PolicyDenied { .. })
+    ));
 
     // 4. Opt-in deny -> all actions PolicyDenied on both sockets.
     fs::write(&policy_path, "schema_version = 1\n[services.harness]\nmode = \"deny\"\n")?;
@@ -2335,8 +2312,10 @@ fn sim_policy_toggles_across_owod_and_legacy_rpc_fixture() -> Result<(), Box<dyn
         Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
         other => return Err(format!("expected PolicyDenied under deny, got {other:?}").into()),
     }
-    let direct_deny = invoke_direct("info", json!({}))?;
-    assert!(direct_deny.error.as_ref().is_some_and(|e| e.message.contains("POLICY_DENIED")));
+    assert!(matches!(
+        invoke_direct("info", json!({})),
+        Err(HarnessError::PolicyDenied { .. })
+    ));
 
     // 5. Tampered 0644 mcp-policy.toml -> fail-closed PolicyDenied on both sockets.
     fs::write(&policy_path, "schema_version = 1\n[services.harness]\nmode = \"allow\"\n")?;
@@ -2345,8 +2324,10 @@ fn sim_policy_toggles_across_owod_and_legacy_rpc_fixture() -> Result<(), Box<dyn
         Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
         other => return Err(format!("expected PolicyDenied on 0644 policy, got {other:?}").into()),
     }
-    let direct_tampered = invoke_direct("info", json!({}))?;
-    assert!(direct_tampered.error.as_ref().is_some_and(|e| e.message.contains("POLICY_DENIED")));
+    assert!(matches!(
+        invoke_direct("info", json!({})),
+        Err(HarnessError::PolicyDenied { .. })
+    ));
 
     Ok(())
 }
@@ -2901,5 +2882,208 @@ fn real_extracted_owo_sync_help_contract_in_isolated_owo_home() -> Result<(), Bo
         stdout.contains("--doctor"),
         "expected doctor flag in help, got {stdout}"
     );
+    Ok(())
+}
+
+#[test]
+fn unified_ctl_gate_matches_direct_dispatch_under_policy_modes() -> Result<(), Box<dyn Error>> {
+    use owo_harness_mcp::error::HarnessError;
+
+    let tmp = TempDir::new("ctl-gate")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let ticket = owo_home.join("harness/tools/ticket/ticket.sh");
+    fs::create_dir_all(ticket.parent().ok_or("missing ticket parent")?)?;
+    fs::write(&ticket, "#!/bin/sh\necho \"ticket:$*\"\nexit 0\n")?;
+    fs::set_permissions(&ticket, fs::Permissions::from_mode(0o700))?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir.clone(), None));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+
+    let invoke = |cmd: &str, args: Value| -> Result<Envelope, Box<dyn Error>> {
+        let mut st = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir.clone()));
+        st.handle_envelope(
+            Envelope::Req {
+                id: 1,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({ "command": cmd, "arguments": args })),
+            },
+            &peer,
+        )
+        .ok_or_else(|| "missing ctl reply".into())
+    };
+
+    let policy_path = config_dir.join("mcp-policy.toml");
+    fs::write(&policy_path, "schema_version = 1\n[services.harness]\nmode = \"read-only\"\n")?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
+    match invoke("harness.ticket", json!({ "subcommand": "survey" }))? {
+        Envelope::ResOk { .. } => {}
+        other => return Err(format!("expected survey ResOk, got {other:?}").into()),
+    }
+    match invoke("harness.ticket", json!({ "subcommand": "claim", "issue": 1 }))? {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
+        other => return Err(format!("expected PolicyDenied, got {other:?}").into()),
+    }
+    assert!(ctx.execute_tool("ticket", &json!({ "subcommand": "survey" })).is_ok());
+    assert!(matches!(
+        ctx.execute_tool("ticket", &json!({ "subcommand": "claim", "issue": 1 })),
+        Err(HarnessError::PolicyDenied { .. })
+    ));
+
+    fs::write(&policy_path, "schema_version = 1\n[services.harness]\nmode = \"prompt-user\"\n")?;
+    match invoke(
+        "harness.propose_config_edit",
+        json!({ "key": "monitor.refresh_interval_ms", "value": 500 }),
+    )? {
+        Envelope::ResErr { error, .. } => {
+            assert_eq!(error.code, ErrorCode::ApprovalRequired);
+            let apr = error.approval_id.ok_or("missing apr id")?;
+            assert!(apr.starts_with("apr_"));
+        }
+        other => return Err(format!("expected ApprovalRequired, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+#[test]
+fn hub_loop_stays_responsive_while_snapshot_worker_runs_and_reports_monitor_failure()
+-> Result<(), Box<dyn Error>> {
+    use owo_harness_mcp::runner::{CommandOutput, FakeCommandRunner};
+    use owo_harness_mcp::state::STATE_KEY_SUMMARY;
+    use std::time::Instant;
+
+    let tmp = TempDir::new("stall")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(tmp.path(), None)?;
+    let runner = Arc::new(FakeCommandRunner::new());
+    runner.push(|req| {
+        if req.args.iter().any(|a| a == "--snapshot") {
+            thread::sleep(Duration::from_millis(2500));
+            return Ok(CommandOutput {
+                ok: true,
+                exit_code: Some(0),
+                stdout: "{\"source\":\"owo-monitor\",\"active_sessions\":[]}".to_string(),
+                stderr: String::new(),
+            });
+        }
+        Err(owo_harness_mcp::error::HarnessError::method_not_found("skip"))
+    });
+    let ctx = Arc::new(
+        HarnessContext::new(owo_home.clone(), config_dir.clone(), None).with_command_runner(runner),
+    );
+
+    let sock_dir = tmp.path().join("hub");
+    fs::create_dir_all(&sock_dir)?;
+    fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))?;
+    let owod_sock = sock_dir.join("owod.sock");
+    let listener = bind_mock_owod_hub(&owod_sock)?;
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let hub_shutdown = Arc::clone(&shutdown);
+    let hub_ctx = Arc::clone(&ctx);
+    let hub_sock = owod_sock.clone();
+    let hub_handle = thread::spawn(move || {
+        run_hub_client_loop(
+            hub_ctx,
+            HubClientConfig {
+                socket_path: Some(hub_sock),
+                approvals_dir: Some(approvals_dir),
+                state_publish_interval: Duration::from_millis(200),
+                io_timeout: Duration::from_millis(250),
+                ..HubClientConfig::default()
+            },
+            hub_shutdown,
+        )
+    });
+
+    let (stream, peer) = listener.accept_verified()?;
+    let mut session = CtlServerSession::new(stream, peer);
+    let _ = session.accept_hello(
+        &ServerConfig::default(),
+        "ses_0123456789abcd03".to_string(),
+        HelloSnapshot {
+            theme_preset: Some(ThemePreset::OwoBrass),
+            config_rev: 1,
+        },
+    )?;
+    let reg_env = session.recv_envelope()?;
+    let (reg_id, _) = match reg_env {
+        Envelope::Req { id, method, .. } if method == "service.register" => (id, ()),
+        other => return Err(format!("expected register, got {other:?}").into()),
+    };
+    session.send_response_ok(
+        reg_id,
+        json_map(json!({ "registered": true, "service_id": "harness", "registry_rev": 1 })),
+    )?;
+    let _ = session.recv_envelope()?; // health.report
+    let _ = session.recv_envelope()?; // initial state.publish
+
+    let max_bytes = session.max_frame_bytes();
+    let mut raw = session.into_inner();
+    thread::sleep(Duration::from_millis(250));
+    let started = Instant::now();
+    write_frame(
+        &mut raw,
+        &Envelope::Req {
+            id: 21,
+            method: "health.get".to_string(),
+            params: json_map(json!({ "service_id": "harness" })),
+        },
+        max_bytes,
+    )?;
+    loop {
+        match read_frame(&mut raw, max_bytes)? {
+            Envelope::ResOk { id: 21, .. } => break,
+            Envelope::Notify { .. } => continue,
+            other => return Err(format!("unexpected health.get reply: {other:?}").into()),
+        }
+    }
+    write_frame(
+        &mut raw,
+        &Envelope::Req {
+            id: 22,
+            method: "command.invoke".to_string(),
+            params: json_map(json!({ "command": "harness.info", "arguments": {} })),
+        },
+        max_bytes,
+    )?;
+    loop {
+        match read_frame(&mut raw, max_bytes)? {
+            Envelope::ResOk { id: 22, .. } => break,
+            Envelope::Notify { .. } => continue,
+            other => return Err(format!("unexpected info reply: {other:?}").into()),
+        }
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(250),
+        "hub loop stalled for {:?}",
+        started.elapsed()
+    );
+
+    shutdown.store(true, Ordering::Relaxed);
+    drop(raw);
+    let _ = hub_handle.join();
+
+    // Failing monitor must not publish Happy.
+    let fail_runner = Arc::new(FakeCommandRunner::new());
+    fail_runner.push(|req| {
+        if req.args.iter().any(|a| a == "--snapshot") {
+            return Ok(CommandOutput {
+                ok: false,
+                exit_code: Some(1),
+                stdout: String::new(),
+                stderr: "IOReport failure".to_string(),
+            });
+        }
+        Err(owo_harness_mcp::error::HarnessError::method_not_found("skip"))
+    });
+    let fail_ctx = HarnessContext::new(owo_home, config_dir, None).with_command_runner(fail_runner);
+    let record = fail_ctx.refresh_snapshot_cache();
+    assert!(!record.source_ok);
+    assert_eq!(record.last_error.as_deref(), Some("IOReport failure"));
+    let state = HarnessCtlState::new(Arc::new(fail_ctx), None);
+    let report = state.build_health_report();
+    assert_eq!(report.status, ServiceHealthStatus::Degraded);
+    assert!(report.last_error.is_some());
+    let published = state.build_state_publish()?;
+    assert_eq!(published.key, STATE_KEY_SUMMARY);
+    assert_eq!(published.summary_state, Some(SummaryState::Alert));
     Ok(())
 }

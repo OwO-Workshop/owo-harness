@@ -2,26 +2,18 @@
 //! - Tool schema & argument validation
 //! - Read-only harness & `owo-monitor` telemetry queries
 //! - Pillar 5 `prompt-user` Micro-Approval Card gating (`workspace.auto_execute_in_zone_b: false`)
-//! - `0600` `AF_UNIX` socket permissions, `0700` parent dir, peer auth, and Service RPC v1 round-trip
+//! - `0600` `AF_UNIX` socket permissions, `0700` parent dir, and peer auth
 //! - CLI retirement of standalone `--stdio` mode
 //! - `RULE-036` secret-path, symlink, and traversal refusal
 
 use std::error::Error;
 use std::fs;
-use std::io::BufReader;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
-
-use owo_harness_mcp::ipc::{
-    HealthResult, HealthStatus, PingResult, RpcRequest, RpcResponse, SERVICE_RPC_SEMVER,
-    SERVICE_RPC_VERSION, ServiceDescribeResult, ToolCallResult, bind_secure_unix_socket,
-    connect_verified, read_frame, serve_rpc_connection, verify_socket_file, write_frame,
-};
+use owo_harness_mcp::ctl::build_ability_manifest;
+use owo_harness_mcp::error::HarnessError;
 use owo_harness_mcp::security::{
     MAX_DOC_BYTES, inspect_harness_toml, is_secret_path, list_non_secret_machine_env_keys,
     read_safe_doc,
@@ -161,8 +153,7 @@ fn read_only_tools_inspect_harness_and_monitor_snapshot() -> Result<(), Box<dyn 
 
     // owo_harness_info
     let info_res = ctx.execute_tool("owo_harness_info", &json!({}))?;
-    assert!(!info_res.is_error);
-    let info_json: Value = serde_json::from_str(&info_res.content[0].text)?;
+    let info_json = Value::Object(info_res);
     assert_eq!(info_json.get("exists"), Some(&Value::Bool(true)));
     assert_eq!(
         info_json.get("auto_execute_in_zone_b"),
@@ -179,7 +170,7 @@ fn read_only_tools_inspect_harness_and_monitor_snapshot() -> Result<(), Box<dyn 
 
     // owo_harness_list_skills
     let skills_res = ctx.execute_tool("owo_harness_list_skills", &json!({}))?;
-    let skills_json: Value = serde_json::from_str(&skills_res.content[0].text)?;
+    let skills_json = Value::Object(skills_res);
     let skills = skills_json
         .get("skills")
         .and_then(Value::as_array)
@@ -189,7 +180,7 @@ fn read_only_tools_inspect_harness_and_monitor_snapshot() -> Result<(), Box<dyn 
 
     // owo_harness_list_docs & owo_harness_read_doc
     let docs_res = ctx.execute_tool("owo_harness_list_docs", &json!({}))?;
-    let docs_json: Value = serde_json::from_str(&docs_res.content[0].text)?;
+    let docs_json = Value::Object(docs_res);
     let rules = docs_json
         .get("rules")
         .and_then(Value::as_array)
@@ -203,11 +194,11 @@ fn read_only_tools_inspect_harness_and_monitor_snapshot() -> Result<(), Box<dyn 
         "owo_harness_read_doc",
         &json!({ "path": "harness/rules/AGENTS.md" }),
     )?;
-    assert!(read_res.content[0].text.contains("RULE-025"));
+    assert!(read_res.get("content").and_then(Value::as_str).unwrap_or("").contains("RULE-025"));
 
     // owo_harness_list_audits & owo_harness_list_artifacts
     let audits_res = ctx.execute_tool("owo_harness_list_audits", &json!({}))?;
-    let audits_json: Value = serde_json::from_str(&audits_res.content[0].text)?;
+    let audits_json = Value::Object(audits_res);
     assert_eq!(
         audits_json
             .get("audits")
@@ -217,7 +208,7 @@ fn read_only_tools_inspect_harness_and_monitor_snapshot() -> Result<(), Box<dyn 
     );
 
     let artifacts_res = ctx.execute_tool("owo_harness_list_artifacts", &json!({ "limit": 10 }))?;
-    let artifacts_json: Value = serde_json::from_str(&artifacts_res.content[0].text)?;
+    let artifacts_json = Value::Object(artifacts_res);
     assert_eq!(
         artifacts_json.get("latest_html_exists"),
         Some(&Value::Bool(true))
@@ -232,7 +223,7 @@ fn read_only_tools_inspect_harness_and_monitor_snapshot() -> Result<(), Box<dyn 
 
     // owo_harness_monitor_snapshot with fallback usage.txt (no monitor binary configured)
     let snap_res = ctx.execute_tool("owo_harness_monitor_snapshot", &json!({}))?;
-    let snap_json: Value = serde_json::from_str(&snap_res.content[0].text)?;
+    let snap_json = Value::Object(snap_res);
     assert!(snap_json.get("agent_usage").is_some());
 
     // owo_harness_monitor_snapshot with explicit mock monitor binary
@@ -244,7 +235,7 @@ fn read_only_tools_inspect_harness_and_monitor_snapshot() -> Result<(), Box<dyn 
     fs::set_permissions(&mock_bin, fs::Permissions::from_mode(0o700))?;
     let ctx_with_mon = HarnessContext::new(owo_home, tmp.path().join("config"), Some(mock_bin));
     let mon_res = ctx_with_mon.execute_tool("owo_harness_monitor_snapshot", &json!({}))?;
-    let mon_json: Value = serde_json::from_str(&mon_res.content[0].text)?;
+    let mon_json = Value::Object(mon_res);
     assert_eq!(
         mon_json.get("source"),
         Some(&Value::String("owo-monitor".to_string()))
@@ -357,21 +348,13 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
             "value": 500,
             "reason": "Faster refresh"
         }),
-    )?;
-    assert!(!edit_res.is_error);
-    let edit_json: Value = serde_json::from_str(&edit_res.content[0].text)?;
-    assert_eq!(
-        edit_json.get("status"),
-        Some(&Value::String("prompt_user_required".to_string()))
     );
-    assert_eq!(
-        edit_json.get("ui_surface"),
-        Some(&Value::String("approve".to_string()))
-    );
-    assert_eq!(
-        edit_json.get("auto_execute_in_zone_b"),
-        Some(&Value::Bool(false))
-    );
+    match edit_res {
+        Err(HarnessError::ApprovalRequired { approval_id, .. }) => {
+            assert!(approval_id.starts_with("apr_"), "expected apr_* id, got {approval_id}");
+        }
+        other => return Err(format!("expected ApprovalRequired, got {other:?}").into()),
+    }
     assert_eq!(fs::read_to_string(&toml_path)?, before);
 
     // Proposing workspace.auto_execute_in_zone_b = true is accepted (boolean); non-boolean is rejected.
@@ -381,8 +364,8 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
             "key": "workspace.auto_execute_in_zone_b",
             "value": true
         }),
-    )?;
-    assert!(!zone_b_ok.is_error);
+    );
+    assert!(matches!(zone_b_ok, Err(HarnessError::ApprovalRequired { .. })));
     let zone_b_bad = ctx.execute_tool(
         "owo_harness_propose_config_edit",
         &json!({
@@ -400,16 +383,8 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
             "args": ["--check"],
             "reason": "Check harness sync"
         }),
-    )?;
-    let act_json: Value = serde_json::from_str(&act_res.content[0].text)?;
-    assert_eq!(
-        act_json.get("status"),
-        Some(&Value::String("prompt_user_required".to_string()))
     );
-    assert_eq!(
-        act_json.get("auto_execute_in_zone_b"),
-        Some(&Value::Bool(false))
-    );
+    assert!(matches!(act_res, Err(HarnessError::ApprovalRequired { .. })));
 
     // Non-scalar values and oversized/non-string reasons are rejected.
     assert!(
@@ -446,125 +421,6 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
         )
         .is_err()
     );
-    Ok(())
-}
-
-#[test]
-fn service_rpc_v1_over_0600_unix_socket_enforces_perms_and_peer_auth() -> Result<(), Box<dyn Error>>
-{
-    let tmp = TempDir::new("rpc")?;
-    let (owo_home, config_dir) = setup_fixture(tmp.path())?;
-    let sock_dir = tmp.path().join("r");
-    let sock_path = sock_dir.join("h.sock");
-
-    let listener = bind_secure_unix_socket(&sock_path)?;
-
-    // Verify 0700 parent dir and 0600 socket permissions.
-    let dir_mode = fs::symlink_metadata(&sock_dir)?.permissions().mode() & 0o777;
-    assert_eq!(dir_mode, 0o700);
-    let sock_mode = fs::symlink_metadata(&sock_path)?.permissions().mode() & 0o777;
-    assert_eq!(sock_mode, 0o600);
-    verify_socket_file(&sock_path)?;
-
-    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
-    let server_ctx = Arc::clone(&ctx);
-    let listener = Arc::new(listener);
-    let server_listener = Arc::clone(&listener);
-    let handle = thread::spawn(move || -> Result<(), String> {
-        let (stream, _peer) = server_listener
-            .accept_verified()
-            .map_err(|e| e.to_string())?;
-        serve_rpc_connection(stream, server_ctx.as_ref())
-    });
-
-    let (stream, peer) = connect_verified(&sock_path, Duration::from_secs(2))?;
-    assert!(peer.pid > 0);
-    let mut writer = stream.try_clone()?;
-    let mut reader = BufReader::new(stream);
-
-    // 1. ping
-    let ping_req = RpcRequest {
-        jsonrpc: "2.0".to_string(),
-        id: json!(1),
-        method: "ping".to_string(),
-        params: json!({}),
-    };
-    write_frame(&mut writer, &ping_req)?;
-    let ping_resp: RpcResponse = read_frame(&mut reader)?.ok_or("missing ping response")?;
-    let ping: PingResult = serde_json::from_value(ping_resp.result.ok_or("missing ping result")?)?;
-    assert!(ping.ok);
-    assert_eq!(ping.service, "harness");
-
-    // 2. health
-    let health_req = RpcRequest {
-        jsonrpc: "2.0".to_string(),
-        id: json!(2),
-        method: "health".to_string(),
-        params: json!({}),
-    };
-    write_frame(&mut writer, &health_req)?;
-    let health_resp: RpcResponse = read_frame(&mut reader)?.ok_or("missing health response")?;
-    let health: HealthResult =
-        serde_json::from_value(health_resp.result.ok_or("missing health result")?)?;
-    assert_eq!(health.status, HealthStatus::Ok);
-
-    // 3. service/describe
-    let desc_req = RpcRequest {
-        jsonrpc: "2.0".to_string(),
-        id: json!(3),
-        method: "service/describe".to_string(),
-        params: json!({}),
-    };
-    write_frame(&mut writer, &desc_req)?;
-    let desc_resp: RpcResponse = read_frame(&mut reader)?.ok_or("missing describe response")?;
-    let desc: ServiceDescribeResult =
-        serde_json::from_value(desc_resp.result.ok_or("missing describe result")?)?;
-    assert_eq!(desc.protocol_version, SERVICE_RPC_VERSION);
-    assert_eq!(desc.protocol_semver.as_deref(), Some(SERVICE_RPC_SEMVER));
-    assert_eq!(desc.protocol_semver.as_deref(), Some("2.0.0"));
-    assert_eq!(desc.service, "harness");
-    assert!(desc.tools.iter().any(|t| t.name == "owo_harness_monitor_snapshot"));
-
-    // 4. tools/call (short name forwarding compatible with owo mcp)
-    let call_req = RpcRequest {
-        jsonrpc: "2.0".to_string(),
-        id: json!(4),
-        method: "tools/call".to_string(),
-        params: json!({ "name": "info", "arguments": {} }),
-    };
-    write_frame(&mut writer, &call_req)?;
-    let call_resp: RpcResponse = read_frame(&mut reader)?.ok_or("missing call response")?;
-    let call_res: ToolCallResult =
-        serde_json::from_value(call_resp.result.ok_or("missing call result")?)?;
-    assert!(!call_res.is_error);
-    assert!(call_res.content[0].text.contains("\"auto_execute_in_zone_b\": false"));
-    assert!(call_res.content[0].text.contains("\"protocol_semver\": \"2.0.0\""));
-
-    // 5. tools/call RULE-036 refusal over control.sock returns JSON-RPC error
-    let deny_req = RpcRequest {
-        jsonrpc: "2.0".to_string(),
-        id: json!(5),
-        method: "tools/call".to_string(),
-        params: json!({
-            "name": "owo_harness_read_doc",
-            "arguments": { "path": "credentials/README.md" }
-        }),
-    };
-    write_frame(&mut writer, &deny_req)?;
-    let deny_resp: RpcResponse = read_frame(&mut reader)?.ok_or("missing deny response")?;
-    assert!(deny_resp.result.is_none());
-    let deny_err = deny_resp.error.ok_or("missing deny error")?;
-    assert_eq!(deny_err.code, -32000);
-    assert!(deny_err.message.contains("RULE-036"));
-
-    drop(writer);
-    drop(reader);
-    let server_res = handle.join().map_err(|_| "server thread panicked")?;
-    server_res?;
-
-    // Verify insecure socket permissions are rejected by verify_socket_file.
-    fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o660))?;
-    assert!(verify_socket_file(&sock_path).is_err());
     Ok(())
 }
 
@@ -614,35 +470,6 @@ fn cli_rejects_retired_stdio_flag_and_supports_metadata_flags() -> Result<(), Bo
 }
 
 #[test]
-fn service_describe_result_protocol_semver_round_trip_and_legacy_compat()
--> Result<(), Box<dyn Error>> {
-    let modern = ServiceDescribeResult {
-        service: "harness".to_string(),
-        version: "0.3.0".to_string(),
-        protocol_version: SERVICE_RPC_VERSION,
-        protocol_semver: Some(SERVICE_RPC_SEMVER.to_string()),
-        tools: Vec::new(),
-    };
-    let encoded = serde_json::to_value(&modern)?;
-    assert_eq!(encoded["protocol_semver"], json!("2.0.0"));
-    let decoded: ServiceDescribeResult = serde_json::from_value(encoded)?;
-    assert_eq!(decoded, modern);
-
-    // Legacy payloads without `protocol_semver` deserialize cleanly as None and omit it on re-encode.
-    let legacy_json = json!({
-        "service": "harness",
-        "version": "0.3.0",
-        "protocol_version": 1,
-        "tools": []
-    });
-    let legacy: ServiceDescribeResult = serde_json::from_value(legacy_json)?;
-    assert_eq!(legacy.protocol_semver, None);
-    let legacy_reencoded = serde_json::to_value(&legacy)?;
-    assert!(legacy_reencoded.get("protocol_semver").is_none());
-    Ok(())
-}
-
-#[test]
 fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_keep_awake()
 -> Result<(), Box<dyn Error>> {
     let tmp = TempDir::new("parity")?;
@@ -683,7 +510,7 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
             "reason": "Track Rust crates"
         }),
     )?;
-    let cfg_json: Value = serde_json::from_str(&cfg_res.content[0].text)?;
+    let cfg_json = Value::Object(cfg_res);
     assert_eq!(cfg_json["status"], json!("applied"));
     assert_eq!(cfg_json["applied"], json!(true));
     let toml_path = config_dir.join("harness.toml");
@@ -695,17 +522,17 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
 
     // 2. Real keep_awake query + disable + toggle.
     let ka_status = ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "status" }))?;
-    let ka_json: Value = serde_json::from_str(&ka_status.content[0].text)?;
+    let ka_json = Value::Object(ka_status);
     assert_eq!(ka_json["configured_enabled"], json!(true));
 
     let ka_off = ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "disable" }))?;
-    let ka_off_json: Value = serde_json::from_str(&ka_off.content[0].text)?;
+    let ka_off_json = Value::Object(ka_off);
     assert_eq!(ka_off_json["applied"], json!(true));
     assert_eq!(ka_off_json["keep_awake"], json!("Inactive"));
     assert_eq!(ka_off_json["configured_enabled"], json!(false));
 
     let ka_tog = ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "toggle" }))?;
-    let ka_tog_json: Value = serde_json::from_str(&ka_tog.content[0].text)?;
+    let ka_tog_json = Value::Object(ka_tog);
     assert_eq!(ka_tog_json["configured_enabled"], json!(true));
 
     // 3. Real request_script_action across all 5 allowlisted actions.
@@ -720,7 +547,7 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
             "owo_harness_request_script_action",
             &json!({ "action": act, "args": args }),
         )?;
-        let out: Value = serde_json::from_str(&res.content[0].text)?;
+        let out = Value::Object(res);
         assert_eq!(out["status"], json!("executed"), "action {act}");
         assert_eq!(out["executed"], json!(true), "action {act}");
         assert_eq!(out["ok"], json!(true), "action {act}");
@@ -738,7 +565,7 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
         ("uninstall", json!({ "uninstall": true, "dry_run": true }), "--uninstall"),
     ] {
         let res = ctx.execute_tool("owo_harness_sync", &payload)?;
-        let out: Value = serde_json::from_str(&res.content[0].text)?;
+        let out = Value::Object(res);
         assert_eq!(out["executed"], json!(true), "sync mode {label}");
         assert_eq!(out["ok"], json!(true), "sync mode {label}");
         assert!(
@@ -765,7 +592,7 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
         ("ensure-labels", json!({ "subcommand": "ensure-labels" })),
     ] {
         let res = ctx.execute_tool("owo_harness_ticket", &payload)?;
-        let out: Value = serde_json::from_str(&res.content[0].text)?;
+        let out = Value::Object(res);
         assert_eq!(out["executed"], json!(true), "ticket {sub}");
         assert_eq!(out["ok"], json!(true), "ticket {sub}");
         assert!(out["stdout"].as_str().is_some_and(|s| s.contains(sub)));
@@ -784,7 +611,7 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
             "no_open": true
         }),
     )?;
-    let proof_out: Value = serde_json::from_str(&proof_res.content[0].text)?;
+    let proof_out = Value::Object(proof_res);
     assert_eq!(proof_out["executed"], json!(true));
     assert_eq!(proof_out["ok"], json!(true));
     assert!(
@@ -802,7 +629,7 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
         ("pull", json!({ "subcommand": "pull", "host": "mini" })),
     ] {
         let res = ctx.execute_tool("owo_harness_artifact", &payload)?;
-        let out: Value = serde_json::from_str(&res.content[0].text)?;
+        let out = Value::Object(res);
         assert_eq!(out["executed"], json!(true), "artifact {sub}");
         assert_eq!(out["ok"], json!(true), "artifact {sub}");
     }
@@ -812,7 +639,7 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
         "owo_harness_new_ticket",
         &json!({ "request": "Parity check", "name": "Parity-Check", "repos": ["owo-harness"], "no_launch": true }),
     )?;
-    let nt_out: Value = serde_json::from_str(&nt_res.content[0].text)?;
+    let nt_out = Value::Object(nt_res);
     assert_eq!(nt_out["executed"], json!(true));
     assert_eq!(nt_out["ok"], json!(true));
 
@@ -820,7 +647,7 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
         "owo_harness_new_chat",
         &json!({ "description": "Parity chat", "name": "Parity-Chat", "no_launch": true }),
     )?;
-    let nc_out: Value = serde_json::from_str(&nc_res.content[0].text)?;
+    let nc_out = Value::Object(nc_res);
     assert_eq!(nc_out["executed"], json!(true));
     assert_eq!(nc_out["ok"], json!(true));
 
@@ -939,11 +766,13 @@ fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_pan
         json!([123]),
     ] {
         assert!(
-            ctx.execute_tool(
-                "owo_harness_propose_config_edit",
-                &json!({ "key": "monitor.project_markers", "value": bad_markers }),
-            )
-            .is_err(),
+            matches!(
+                ctx.execute_tool(
+                    "owo_harness_propose_config_edit",
+                    &json!({ "key": "monitor.project_markers", "value": bad_markers }),
+                ),
+                Err(HarnessError::InvalidParams { .. } | HarnessError::SecretRejected { .. })
+            ),
             "expected rejection for bad monitor.project_markers: {bad_markers}"
         );
     }
@@ -1087,5 +916,152 @@ fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_pan
     assert!(!updated_ml.contains("\"docs\""));
     assert!(updated_ml.contains("keep_awake = true"));
 
+    Ok(())
+}
+
+fn write_policy(config_dir: &Path, mode: &str) -> Result<(), Box<dyn Error>> {
+    let policy_path = config_dir.join("mcp-policy.toml");
+    fs::write(
+        &policy_path,
+        format!("schema_version = 1\n[services.harness]\nmode = \"{mode}\"\n"),
+    )?;
+    fs::set_permissions(&policy_path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+fn install_fake_ticket(owo_home: &Path) -> Result<(), Box<dyn Error>> {
+    let ticket = owo_home.join("harness/tools/ticket/ticket.sh");
+    fs::create_dir_all(ticket.parent().ok_or("missing ticket parent")?)?;
+    fs::write(&ticket, "#!/bin/sh\necho \"ticket:$*\"\nexit 0\n")?;
+    fs::set_permissions(&ticket, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[test]
+fn unified_gate_read_only_deny_and_prompt_user_match_across_entry_points()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("gate")?;
+    let (owo_home, config_dir) = setup_fixture(tmp.path())?;
+    install_fake_ticket(&owo_home)?;
+    let toml_path = config_dir.join("harness.toml");
+    let before = fs::read(&toml_path)?;
+
+    write_policy(&config_dir, "read-only")?;
+    let ctx = HarnessContext::new(owo_home.clone(), config_dir.clone(), None);
+    assert!(
+        ctx.execute_tool("owo_harness_ticket", &json!({ "subcommand": "survey" }))
+            .is_ok()
+    );
+    assert!(matches!(
+        ctx.execute_tool(
+            "owo_harness_ticket",
+            &json!({ "subcommand": "claim", "issue": 1 })
+        ),
+        Err(HarnessError::PolicyDenied { .. })
+    ));
+    assert!(matches!(
+        ctx.execute_tool(
+            "owo_harness_propose_config_edit",
+            &json!({ "key": "monitor.refresh_interval_ms", "value": 500 })
+        ),
+        Err(HarnessError::PolicyDenied { .. })
+    ));
+
+    write_policy(&config_dir, "deny")?;
+    let ctx = HarnessContext::new(owo_home.clone(), config_dir.clone(), None);
+    assert!(matches!(
+        ctx.execute_tool("owo_harness_ticket", &json!({ "subcommand": "survey" })),
+        Err(HarnessError::PolicyDenied { .. })
+    ));
+    assert!(matches!(
+        ctx.execute_tool(
+            "owo_harness_propose_config_edit",
+            &json!({ "key": "monitor.refresh_interval_ms", "value": 500 })
+        ),
+        Err(HarnessError::PolicyDenied { .. })
+    ));
+
+    write_policy(&config_dir, "prompt-user")?;
+    let ctx = HarnessContext::new(owo_home, config_dir, None);
+    match ctx.execute_tool(
+        "owo_harness_propose_config_edit",
+        &json!({ "key": "monitor.refresh_interval_ms", "value": 500 }),
+    ) {
+        Err(HarnessError::ApprovalRequired { approval_id, .. }) => {
+            assert!(approval_id.starts_with("apr_"));
+        }
+        other => return Err(format!("expected ApprovalRequired, got {other:?}").into()),
+    }
+    assert_eq!(fs::read(&toml_path)?, before);
+    Ok(())
+}
+
+#[test]
+fn typed_errors_do_not_classify_from_caller_keywords() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("typed-err")?;
+    let (owo_home, config_dir) = setup_fixture(tmp.path())?;
+    let toml_path = config_dir.join("harness.toml");
+    let before = fs::read(&toml_path)?;
+    let ctx = HarnessContext::new(owo_home, config_dir, None);
+
+    assert!(matches!(
+        ctx.execute_tool(
+            "owo_harness_propose_config_edit",
+            &json!({ "key": "monitor.secret_note", "value": 1 })
+        ),
+        Err(HarnessError::InvalidParams { .. })
+    ));
+    assert!(matches!(
+        ctx.execute_tool(
+            "owo_harness_keep_awake",
+            &json!({ "action": "not found" })
+        ),
+        Err(HarnessError::InvalidParams { .. })
+    ));
+    assert!(matches!(
+        ctx.execute_tool(
+            "owo_harness_read_doc",
+            &json!({ "path": "credentials/README.md" })
+        ),
+        Err(HarnessError::SecretRejected { .. })
+    ));
+    assert_eq!(fs::read(&toml_path)?, before);
+    Ok(())
+}
+
+#[test]
+fn print_tools_and_ability_manifest_share_sixteen_action_registry() -> Result<(), Box<dyn Error>> {
+    let defs = HarnessContext::tool_definitions();
+    assert_eq!(defs.len(), 16);
+    let specs = owo_harness_mcp::tools::action_specs();
+    assert_eq!(specs.len(), 16);
+    let manifest = build_ability_manifest();
+    assert_eq!(manifest.commands.len(), 16);
+    for spec in specs {
+        let def = defs
+            .iter()
+            .find(|d| d.name == format!("owo_harness_{}", spec.action))
+            .ok_or("missing tool def")?;
+        let mut schema_keys: Vec<String> = def
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .map(|props| props.keys().cloned().collect())
+            .unwrap_or_default();
+        schema_keys.sort();
+        let mut allowed: Vec<String> = spec.allowed_keys.iter().map(|k| (*k).to_string()).collect();
+        allowed.sort();
+        assert_eq!(
+            schema_keys, allowed,
+            "schema properties and allowed keys drifted for {}",
+            spec.action
+        );
+        assert!(
+            manifest
+                .commands
+                .iter()
+                .any(|c| c.name == format!("harness.{}", spec.action))
+        );
+    }
     Ok(())
 }

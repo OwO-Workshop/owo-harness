@@ -6,7 +6,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use owo_ctl::logging::{LogLevel, OwoLogger};
@@ -15,13 +15,13 @@ use owo_ctl::{
     CommandInvokeResult, CommandSpec, ConfigChangedParams, CtlClient, CtlError,
     DirWatcher, Envelope, ErrorCode, ErrorObject, EventEmitParams, EventSpec, EventSubscribeParams,
     FleetHealthEntry, FleetHealthStatus, HANDSHAKE_TIMEOUT_MS, HealthGetParams, HealthGetResult,
-    HealthReportParams, HelloParams, HelloResult, HubDrainingParams, MAX_FRAME_BYTES,
+    HealthReportParams, HelloParams, HelloResult, HubDrainingParams, LastError, MAX_FRAME_BYTES,
     MIN_PROTOCOL_VERSION_STR, PING_INTERVAL_MS, PROTOCOL_NAME,
     PROTOCOL_VERSION, PROTOCOL_VERSION_STR, PeerAuthPolicy, PeerRole, PollInterest,
     ProtocolVersion, ReconnectMachine, RegisterParams, RegisterResult, RiskTier,
     ServiceHealthStatus, StatePublishParams, SubsystemHealth, SurfaceSpec, ThemePreset,
     ThemeSetParams, ThemeSetResult, UnsupportedVersionData, UpdateDrainParams, UpdateDrainResult,
-    UpdatePrepareParams, UpdatePrepareResult, VerifiedPeer, is_valid_approval_id,
+    UpdatePrepareParams, UpdatePrepareResult, VerifiedPeer,
     resolve_socket_path, wait_ready,
 };
 use serde::de::DeserializeOwned;
@@ -29,15 +29,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::logging::emit_log;
+use crate::runner::MonitorSnapshotRecord;
 use crate::security::{
-    HarnessTomlSummary, McpPolicyTier, OwoTomlSummary, contains_secret_payload,
-    inspect_harness_toml, inspect_owo_toml, load_harness_mcp_policy,
-    verify_standalone_approval_token,
+    HarnessTomlSummary, OwoTomlSummary, contains_secret_payload, inspect_harness_toml,
+    inspect_owo_toml,
 };
 use crate::state::{
     build_state_publish_params, count_pending_approvals, snapshot_from_monitor_json,
 };
-use crate::tools::{HarnessContext, SERVICE_NAME, is_privileged_action};
+use crate::tools::{HarnessContext, SERVICE_NAME};
 
 /// Capabilities advertised by `owo-harness` in `hello` and `register`.
 const HARNESS_CAPABILITIES: &[&str] = &[
@@ -135,8 +135,6 @@ const DEFAULT_HEALTH_REPORT_INTERVAL: Duration = Duration::from_millis(PING_INTE
 
 /// Default interval between periodic `state.publish` notifications to `owod` `StateTable`.
 const DEFAULT_STATE_PUBLISH_INTERVAL: Duration = Duration::from_secs(15);
-
-static NEXT_CTL_APPROVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Terminal lifecycle status returned by [`run_hub_client_loop`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -401,6 +399,7 @@ pub struct HarnessCtlState {
     draining: bool,
     quit_requested: bool,
     hub_reconnect_after_ms: Option<u64>,
+    publish_from_cache_only: bool,
 }
 
 impl std::fmt::Debug for HarnessCtlState {
@@ -435,7 +434,13 @@ impl HarnessCtlState {
             draining: false,
             quit_requested: false,
             hub_reconnect_after_ms: None,
+            publish_from_cache_only: false,
         }
+    }
+
+    /// Hub-loop publishes must not collect snapshots on the socket thread.
+    pub fn set_publish_from_cache_only(&mut self, enabled: bool) {
+        self.publish_from_cache_only = enabled;
     }
 
     /// Attaches an explicit [`OwoLogger`] (e.g. for isolated tests) and applies the current
@@ -560,12 +565,33 @@ impl HarnessCtlState {
             ServiceHealthStatus::Degraded
         };
 
+        let record = self.snapshot_record_for_publish();
+        let now_epoch = self.ctx.now_epoch_secs();
+        let monitor_failed = record.source_failed_or_stale(now_epoch);
+        let monitor_status = if monitor_failed {
+            ServiceHealthStatus::Degraded
+        } else {
+            ServiceHealthStatus::Healthy
+        };
+        let heartbeat_age_ms = Some(
+            now_epoch
+                .saturating_sub(record.collected_at_epoch)
+                .saturating_mul(1000),
+        );
+        let overall = if self.draining {
+            ServiceHealthStatus::Stopping
+        } else if status == ServiceHealthStatus::Healthy && !monitor_failed {
+            ServiceHealthStatus::Healthy
+        } else {
+            ServiceHealthStatus::Degraded
+        };
+
         HealthReportParams {
             service_id: SERVICE_NAME.to_string(),
-            status,
+            status: overall,
             version: env!("CARGO_PKG_VERSION").to_string(),
             uptime_secs: self.ctx.started_at.elapsed().as_secs(),
-            heartbeat_age_ms: Some(0),
+            heartbeat_age_ms,
             ui_hang_count: None,
             subsystems: vec![
                 SubsystemHealth {
@@ -578,26 +604,54 @@ impl HarnessCtlState {
                     status: toml_status,
                     detail: toml_summary.error,
                 },
+                SubsystemHealth {
+                    name: "monitor_snapshot".to_string(),
+                    status: monitor_status,
+                    detail: record.last_error.clone(),
+                },
             ],
-            last_error: None,
+            last_error: record.last_error.as_ref().map(|message| LastError {
+                code: "MONITOR_SNAPSHOT".to_string(),
+                message: message.clone(),
+                at_unix_ms: record.collected_at_epoch.saturating_mul(1000),
+            }),
         }
+    }
+
+    fn snapshot_record_for_publish(&self) -> MonitorSnapshotRecord {
+        if let Some(record) = self.ctx.cached_snapshot_record() {
+            return record;
+        }
+        if self.publish_from_cache_only {
+            return MonitorSnapshotRecord {
+                snapshot: serde_json::json!({
+                    "source": "owo-harness-mcp-fallback",
+                    "monitor_binary_found": false,
+                }),
+                source_ok: false,
+                collected_at_epoch: 0,
+                last_error: Some("monitor snapshot pending".to_string()),
+                fallback_reason: Some("cache-empty".to_string()),
+            };
+        }
+        // Direct unit-test callers may publish before the background worker starts.
+        self.ctx.refresh_snapshot_cache()
     }
 
     /// Builds a validated, `RULE-036`-scanned `state.publish` payload for `owod`'s `StateTable`.
     pub fn build_state_publish(&self) -> Result<StatePublishParams, CtlError> {
-        let now_epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let now_epoch = self.ctx.now_epoch_secs();
         let toml_summary = inspect_harness_toml(&self.ctx.config_dir);
-        let degraded = !self.ctx.owo_home.is_dir() || !toml_summary.valid;
+        let record = self.snapshot_record_for_publish();
+        let degraded = !self.ctx.owo_home.is_dir()
+            || !toml_summary.valid
+            || record.source_failed_or_stale(now_epoch);
         let pending_approvals = self
             .approvals_dir
             .as_deref()
             .map_or(0, |dir| count_pending_approvals(dir, now_epoch));
-        let raw_snapshot = self.ctx.collect_monitor_snapshot();
         let snapshot =
-            snapshot_from_monitor_json(&raw_snapshot, degraded, pending_approvals, now_epoch);
+            snapshot_from_monitor_json(&record.snapshot, degraded, pending_approvals, now_epoch);
         build_state_publish_params(&snapshot)
     }
 
@@ -769,133 +823,15 @@ impl HarnessCtlState {
             };
         };
 
-        // 3. RULE-036 secret path & payload scan before policy/execution.
         let args_val = Value::Object(req.arguments.clone());
-        if contains_secret_payload(&args_val) {
-            return Envelope::ResErr {
-                id,
-                error: ErrorObject::new(
-                    ErrorCode::SecretRejected,
-                    "refused secret path or credential payload under RULE-036",
-                ),
-            };
-        }
-
-        // 4. Locate command metadata and enforce fail-closed `mcp-policy.toml`.
-        let is_privileged = match is_privileged_action(action, &req.arguments) {
-            Ok(flag) => flag,
-            Err(msg) => {
-                return Envelope::ResErr {
-                    id,
-                    error: ErrorObject::new(ErrorCode::InvalidParams, msg),
-                };
-            }
-        };
-        let policy = load_harness_mcp_policy(&self.ctx.config_dir);
-        let effective = policy.effective_tier(action, is_privileged);
-        match effective {
-            McpPolicyTier::Off | McpPolicyTier::Deny => {
-                return Envelope::ResErr {
-                    id,
-                    error: ErrorObject::new(
-                        ErrorCode::PolicyDenied,
-                        format!("command '{}' denied by mcp-policy.toml", req.command),
-                    ),
-                };
-            }
-            McpPolicyTier::ReadOnly if is_privileged => {
-                return Envelope::ResErr {
-                    id,
-                    error: ErrorObject::new(
-                        ErrorCode::PolicyDenied,
-                        format!(
-                            "command '{}' denied by read-only mcp-policy.toml",
-                            req.command
-                        ),
-                    ),
-                };
-            }
-            McpPolicyTier::ReadOnly | McpPolicyTier::PromptUser | McpPolicyTier::Allow => {}
-        }
-
-        // 5. Opt-in Pillar 5 `prompt-user` approval_token gate (privileged or explicit per-action).
-        if effective == McpPolicyTier::PromptUser {
-            match req.approval_token.as_deref() {
-                None => {
-                    let apr_id = mint_approval_id();
-                    let auto_exec = inspect_harness_toml(&self.ctx.config_dir).auto_execute_in_zone_b;
-                    let mut data = Map::new();
-                    data.insert("ui_surface".to_string(), Value::String("approve".to_string()));
-                    data.insert(
-                        "ui_command".to_string(),
-                        Value::String("owo ui approve".to_string()),
-                    );
-                    data.insert("command".to_string(), Value::String(req.command));
-                    data.insert("auto_execute_in_zone_b".to_string(), Value::Bool(auto_exec));
-                    return Envelope::ResErr {
-                        id,
-                        error: ErrorObject::new(
-                            ErrorCode::ApprovalRequired,
-                            "Pillar 5 Micro-Approval Card required before privileged harness action",
-                        )
-                        .with_approval_id(apr_id)
-                        .with_data(data),
-                    };
-                }
-                Some(token) => {
-                    if !is_valid_approval_id(token) {
-                        return Envelope::ResErr {
-                            id,
-                            error: ErrorObject::new(
-                                ErrorCode::InvalidParams,
-                                format!("invalid approval_token '{token}'"),
-                            ),
-                        };
-                    }
-                    let Some(ref approvals_dir) = self.approvals_dir else {
-                        return Envelope::ResErr {
-                            id,
-                            error: ErrorObject::new(
-                                ErrorCode::ApprovalRequired,
-                                "approval verification unavailable (approvals directory not configured)",
-                            ),
-                        };
-                    };
-                    if let Err(reason) =
-                        verify_standalone_approval_token(approvals_dir, token, &req.command)
-                    {
-                        return Envelope::ResErr {
-                            id,
-                            error: ErrorObject::new(ErrorCode::ApprovalRequired, reason),
-                        };
-                    }
-                }
-            }
-        }
-
-        // 7. Execute tool via `HarnessContext` with authorization already verified above.
         let started = Instant::now();
-        match self.ctx.execute_tool_with_auth(action, &args_val, true) {
-            Ok(tool_res) => {
-                let text = tool_res
-                    .content
-                    .first()
-                    .map(|c| c.text.as_str())
-                    .unwrap_or("");
-                let output = if action == "read_doc" {
-                    let mut map = Map::new();
-                    map.insert("content".to_string(), Value::String(text.to_string()));
-                    map
-                } else {
-                    match serde_json::from_str::<Value>(text) {
-                        Ok(Value::Object(map)) => map,
-                        _ => {
-                            let mut map = Map::new();
-                            map.insert("content".to_string(), Value::String(text.to_string()));
-                            map
-                        }
-                    }
-                };
+        match self.ctx.authorize_and_dispatch(
+            action,
+            &args_val,
+            req.approval_token.as_deref(),
+            self.approvals_dir.as_deref(),
+        ) {
+            Ok(output) => {
                 if method == "service.call" {
                     return Envelope::ResOk { id, result: output };
                 }
@@ -907,13 +843,10 @@ impl HarnessCtlState {
                 };
                 serialize_res_ok(id, &result)
             }
-            Err(err_msg) => {
-                let code = classify_tool_error(&err_msg);
-                Envelope::ResErr {
-                    id,
-                    error: ErrorObject::new(code, err_msg),
-                }
-            }
+            Err(err) => Envelope::ResErr {
+                id,
+                error: err.to_error_object(),
+            },
         }
     }
 
@@ -1214,9 +1147,31 @@ pub fn run_hub_client_loop(
 
     let mut reconnect = ReconnectMachine::new(config.backoff, config.backoff_seed);
     let mut watcher = sock_path.parent().and_then(|dir| DirWatcher::new(dir).ok());
+    let worker_shutdown = Arc::clone(&shutdown);
+    let worker_ctx = Arc::clone(&ctx);
+    let worker_interval = config.state_publish_interval;
+    let _worker = std::thread::spawn(move || {
+        while !worker_shutdown.load(Ordering::Acquire) {
+            let _ = worker_ctx.refresh_snapshot_cache();
+            let slice = Duration::from_millis(50);
+            let mut waited = Duration::ZERO;
+            while waited < worker_interval && !worker_shutdown.load(Ordering::Acquire) {
+                std::thread::sleep(slice);
+                waited += slice;
+            }
+        }
+    });
     let mut state = HarnessCtlState::new(ctx, config.approvals_dir.clone());
+    state.set_publish_from_cache_only(true);
     let instance_id = format!("harness-{}", std::process::id());
     let poll_timeout = config.io_timeout.min(Duration::from_millis(250));
+    let wait_started = Instant::now();
+    while state.ctx.cached_snapshot_record().is_none()
+        && wait_started.elapsed() < Duration::from_secs(6)
+        && !shutdown.load(Ordering::Acquire)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     while !shutdown.load(Ordering::Acquire) {
         state.negotiated_protocol_semver = None;
@@ -1402,29 +1357,6 @@ fn parse_params<T: DeserializeOwned>(
         error: err.to_error_object(),
     })?;
     Ok(parsed)
-}
-
-fn classify_tool_error(msg: &str) -> ErrorCode {
-    if msg.contains("RULE-036") || msg.contains("secret") || msg.contains("traversal") {
-        ErrorCode::SecretRejected
-    } else if msg.contains("POLICY_DENIED") || msg.contains("forbidden:") {
-        ErrorCode::PolicyDenied
-    } else if msg.contains("unknown owo_harness tool") {
-        ErrorCode::MethodNotFound
-    } else if msg.contains("not found") || msg.contains("failed to execute") {
-        ErrorCode::Unavailable
-    } else {
-        ErrorCode::InvalidParams
-    }
-}
-
-fn mint_approval_id() -> String {
-    let seq = NEXT_CTL_APPROVAL_SEQ.fetch_add(1, Ordering::Relaxed);
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format!("apr_{ts:012x}{seq:08x}")
 }
 
 fn serialize_res_ok<T: Serialize>(id: u64, payload: &T) -> Envelope {
