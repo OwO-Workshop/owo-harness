@@ -57,7 +57,7 @@ fn load_owo_logging_settings(config_dir: &Path) -> OwoLoggingSettings {
     let Some(raw) = read_private_config(&path) else {
         return OwoLoggingSettings::default();
     };
-    extract_logging_settings(&raw)
+    logging_settings_from_toml(&raw)
 }
 
 fn read_private_config(path: &Path) -> Option<String> {
@@ -88,89 +88,42 @@ fn read_private_config(path: &Path) -> Option<String> {
     Some(buf)
 }
 
-fn strip_inline_comment(line: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '\'' if !in_double => in_single = !in_single,
-            '"' if !in_single => in_double = !in_double,
-            '#' if !in_single && !in_double => return line[..idx].trim(),
-            _ => {}
-        }
-    }
-    line.trim()
-}
-
-fn unquote_value(raw: &str) -> &str {
-    raw.strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-        .unwrap_or(raw)
-}
-
-fn extract_logging_settings(raw: &str) -> OwoLoggingSettings {
-    let mut section = String::new();
-    let mut schema_ok = false;
-    let mut global_level: Option<LogLevel> = None;
-    let mut harness_level: Option<LogLevel> = None;
-    let mut max_file_mb = DEFAULT_MAX_FILE_MB;
-    let mut max_rotated_files = DEFAULT_MAX_ROTATED_FILES;
-
-    for line in raw.lines() {
-        let stripped = strip_inline_comment(line);
-        if stripped.is_empty() {
-            continue;
-        }
-        if let Some(header) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-            section = header.trim().to_string();
-            continue;
-        }
-        let Some((k, v)) = stripped.split_once('=') else {
-            continue;
-        };
-        let key = k.trim();
-        let val = v.trim();
-        match (section.as_str(), key) {
-            ("", "schema_version") if val == "1" => schema_ok = true,
-            ("logging", "level") => {
-                if let Ok(parsed) = unquote_value(val).parse::<LogLevel>() {
-                    global_level = Some(parsed);
-                }
-            }
-            ("logging", "max_file_mb") => {
-                if let Ok(mb) = val.parse::<u64>() {
-                    max_file_mb = mb.clamp(MIN_MAX_FILE_MB, MAX_MAX_FILE_MB);
-                }
-            }
-            ("logging", "max_rotated_files") => {
-                if let Ok(count) = val.parse::<usize>() {
-                    max_rotated_files = count.clamp(MIN_MAX_ROTATED_FILES, MAX_MAX_ROTATED_FILES);
-                }
-            }
-            ("logging.services", "harness") => {
-                if let Ok(parsed) = unquote_value(val).parse::<LogLevel>() {
-                    harness_level = Some(parsed);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if !schema_ok {
+fn logging_settings_from_toml(raw: &str) -> OwoLoggingSettings {
+    let Ok(root) = raw.parse::<toml::Table>() else {
+        return OwoLoggingSettings::default();
+    };
+    if root.get("schema_version").and_then(toml::Value::as_integer) != Some(1) {
         return OwoLoggingSettings::default();
     }
-    OwoLoggingSettings {
-        level: harness_level.or(global_level).unwrap_or(LogLevel::Info),
-        max_file_mb,
-        max_rotated_files,
+
+    let mut settings = OwoLoggingSettings::default();
+    let Some(logging) = root.get("logging").and_then(toml::Value::as_table) else {
+        return settings;
+    };
+    let global_level = logging
+        .get("level")
+        .and_then(toml::Value::as_str)
+        .and_then(|raw_level| raw_level.parse::<LogLevel>().ok());
+    if let Some(mb) = logging.get("max_file_mb").and_then(toml::Value::as_integer)
+        && let Ok(mb) = u64::try_from(mb)
+    {
+        settings.max_file_mb = mb.clamp(MIN_MAX_FILE_MB, MAX_MAX_FILE_MB);
     }
+    if let Some(count) = logging
+        .get("max_rotated_files")
+        .and_then(toml::Value::as_integer)
+        && let Ok(count) = usize::try_from(count)
+    {
+        settings.max_rotated_files = count.clamp(MIN_MAX_ROTATED_FILES, MAX_MAX_ROTATED_FILES);
+    }
+    let harness_level = logging
+        .get("services")
+        .and_then(toml::Value::as_table)
+        .and_then(|services| services.get("harness"))
+        .and_then(toml::Value::as_str)
+        .and_then(|raw_level| raw_level.parse::<LogLevel>().ok());
+    settings.level = harness_level.or(global_level).unwrap_or(LogLevel::Info);
+    settings
 }
 
 /// Live `[logging]` reloader checking `owo.toml` `(mtime, ino)` without following symlinks.
@@ -305,7 +258,10 @@ mod tests {
         assert_eq!(parsed.max_file_mb, 20);
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
-        assert_eq!(load_owo_logging_settings(&dir), OwoLoggingSettings::default());
+        assert_eq!(
+            load_owo_logging_settings(&dir),
+            OwoLoggingSettings::default()
+        );
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
@@ -350,7 +306,10 @@ mod tests {
 
         let raw = fs::read_to_string(logger.log_path())?;
         assert!(!raw.contains("secret-123"));
-        let last_line = raw.lines().last().ok_or_else(|| io::Error::other("empty log"))?;
+        let last_line = raw
+            .lines()
+            .last()
+            .ok_or_else(|| io::Error::other("empty log"))?;
         let rec: Value = serde_json::from_str(last_line)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         assert_eq!(rec["service"], "harness");
@@ -382,7 +341,12 @@ mod tests {
         })?;
         assert!(
             logger
-                .log(LogLevel::Info, "harness::monitor", "test.symlink", Map::new())
+                .log(
+                    LogLevel::Info,
+                    "harness::monitor",
+                    "test.symlink",
+                    Map::new()
+                )
                 .is_err()
         );
         assert_eq!(fs::read_to_string(&victim)?, "safe");

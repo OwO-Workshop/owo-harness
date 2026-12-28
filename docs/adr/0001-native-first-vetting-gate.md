@@ -20,8 +20,8 @@ Every Ticket and PR that introduces a local UI wrapper, CSS token alias, inline 
 `python3 scripts/check-override-ratchet.py` (backed by `scripts/override-ceiling.json`) enforces three non-increasing ceilings in CI. Whenever a change reduces a count, the ceiling must be ratcheted down in the same PR:
 
 - **`tools/monitor/src/main.rs` LOC:** Non-increasing total line ceiling (baseline: `3128`; target: `<= 1300` via module decomposition into `config.rs`, `snapshot.rs`, `ui.rs`).
-- **Inline Python in hook guard shell scripts (`scripts/secret-guard.sh`, `scripts/git-guard.sh`):** Non-increasing total inline Python LOC ceiling (baseline: `2060`; **target: `0`** by extracting tracked `scripts/lib/*.py` modules covered by `scripts/ci.sh --check-python`).
-- **Closed hand-rolled TOML parser allowlist:** Only explicitly allowlisted files (`tools/artifact/artifact.sh`, `tools/mcp/src/security.rs`, `tools/monitor/src/main.rs`) may contain hand-rolled TOML parsers. Adding any new file requires an accepted ADR; retiring one removes it from the allowlist.
+- **Inline Python in production executable scripts:** Non-increasing total inline Python LOC ceiling across every production executable script, including extensionless `libexec/*` files such as `libexec/owo-sync`. Test scripts (`test*.sh`, `test.sh`) stay out of the scan. Remaining counted debt is pinned in `scripts/override-ceiling.json` (currently `tools/artifact/artifact.sh` and `tools/lib/owo-mux.sh`). Extracted modules live under `libexec/lib/`, `scripts/lib/`, and `templates/repo/` and are covered by `scripts/ci.sh --check-python`. Target remains `0`.
+- **Closed hand-rolled TOML parser allowlist:** `hand_rolled_toml_parser_allowlist` is empty. Detection covers `strip_toml_comment`, `strip_inline_comment`, `parse_toml_*`, `parse_harness_toml`, `extract_*toml*`, and `extract_*settings*` in Rust, plus hand-rolled shell parsers that do not import `tomllib`. Native wrappers around the `toml` crate or `tomllib` are the required replacement. Adding any new hand-rolled parser file requires an accepted ADR.
 
 ## Considered Options
 
@@ -31,5 +31,6 @@ Every Ticket and PR that introduces a local UI wrapper, CSS token alias, inline 
 ## Consequences
 
 - CI fails closed on any ceiling or allowlist breach and emits ratchet-down hints whenever counts drop so technical debt only moves downward.
-- Inline Python in hook guards cannot grow and is driven to zero so `scripts/ci.sh --check-python` covers 100% of guard code.
+- Inline Python in production executable scripts cannot grow and is driven to zero so `scripts/ci.sh --check-python` covers 100% of extracted modules.
 - New hand-rolled TOML parsers or duplicated UI-kit controllers cannot land silently.
+- `tools/proof/proof.py` fails closed on a vacuous `0/0` run and on `--expect-fail` setup failures (`126`, `127`, signal crashes).

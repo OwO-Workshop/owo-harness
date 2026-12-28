@@ -18,6 +18,8 @@ import sys
 import time
 
 DEFAULT_TIMEOUT_SECS = 60
+# Shell setup failures: 126 = found but not executable, 127 = command not found.
+SETUP_FAILURE_EXIT_CODES = frozenset((126, 127))
 
 # shortcut: redacts JSON key values matching secret keywords only, upgrade to line-level regex scrubber if non-JSON transcripts carry secrets
 _SECRET_KEY_RE = re.compile(r"(?:key|token|password|authorization|secret)", re.IGNORECASE)
@@ -131,7 +133,16 @@ def get_git_sha():
     return sha if sha else "unknown"
 
 
-def run_command(label, cmd, expect_fail):
+def is_setup_or_crash(exit_code):
+    """True when the shell never ran a real check: missing binary, not executable, or signal crash."""
+    if exit_code is None:
+        return True
+    if exit_code < 0:
+        return True
+    return exit_code in SETUP_FAILURE_EXIT_CODES
+
+
+def run_command(label, cmd, expect_fail, expected_status=None):
     """Execute one shell command in its own process group with bounded timeout and return a result dict."""
     start = time.monotonic()
     timed_out = False
@@ -164,7 +175,14 @@ def run_command(label, cmd, expect_fail):
     duration_ms = int(round((time.monotonic() - start) * 1000))
 
     if expect_fail:
-        passed = (not timed_out) and (exit_code is not None) and (exit_code != 0)
+        passed = (
+            (not timed_out)
+            and (exit_code is not None)
+            and (exit_code != 0)
+            and (not is_setup_or_crash(exit_code))
+        )
+        if expected_status is not None:
+            passed = passed and (exit_code == expected_status)
     else:
         passed = (not timed_out) and (exit_code == 0)
 
@@ -172,6 +190,7 @@ def run_command(label, cmd, expect_fail):
         "label": label,
         "cmd": cmd,
         "expect_fail": expect_fail,
+        "expected_status": expected_status,
         "exit_code": exit_code,
         "timed_out": timed_out,
         "duration_ms": duration_ms,
@@ -275,7 +294,7 @@ def render_html(title, summary_text, git_sha, generated_at, results, attachments
     """Build a self-contained, strict-CSP-safe FigJam-styled HTML Proof Artifact."""
     total = len(results)
     passed_count = sum(1 for r in results if r["passed"])
-    all_passed = passed_count == total
+    all_passed = total > 0 and passed_count == total
     overall_cls = "pass" if all_passed else "fail"
     overall_text = "PASS" if all_passed else "FAIL"
     escaped_title = html.escape(title, quote=True)
@@ -481,7 +500,14 @@ def build_parser():
         action="append",
         default=[],
         metavar="LABEL=CMD",
-        help="Command expected to exit non-zero (fail-closed check)",
+        help="Command expected to exit non-zero (fail-closed check). Exit 126, 127, and signal crashes fail.",
+    )
+    parser.add_argument(
+        "--expect-fail-status",
+        action="append",
+        default=[],
+        metavar="LABEL=CODE",
+        help="Require --expect-fail LABEL to exit with CODE (repeatable)",
     )
     parser.add_argument("--attach", action="append", default=[], metavar="LABEL=PATH", help="File to embed")
     parser.add_argument("--out", default=None, help="Output HTML path (default: $OWO_HOME/artifacts/<slug>.html)")
@@ -527,10 +553,27 @@ def main(argv=None):
     try:
         run_specs = [parse_pair(item, "--run") for item in args.run]
         fail_specs = [parse_pair(item, "--expect-fail") for item in args.expect_fail]
+        status_specs = [parse_pair(item, "--expect-fail-status") for item in args.expect_fail_status]
         attach_specs = [parse_pair(item, "--attach") for item in args.attach]
     except ValueError as exc:
         sys.stderr.write("proof: {}\n".format(exc))
         return 2
+
+    expected_status_by_label = {}
+    fail_labels = {label for label, _ in fail_specs}
+    for label, raw_code in status_specs:
+        if label not in fail_labels:
+            sys.stderr.write("proof: --expect-fail-status label {!r} has no matching --expect-fail\n".format(label))
+            return 2
+        try:
+            code = int(raw_code, 10)
+        except ValueError:
+            sys.stderr.write("proof: --expect-fail-status code must be an integer, got {!r}\n".format(raw_code))
+            return 2
+        if code <= 0:
+            sys.stderr.write("proof: --expect-fail-status code must be a positive exit status, got {}\n".format(code))
+            return 2
+        expected_status_by_label[label] = code
 
     for _, path in attach_specs:
         if not os.path.isfile(path):
@@ -559,7 +602,14 @@ def main(argv=None):
     for label, cmd in run_specs:
         results.append(run_command(label, cmd, expect_fail=False))
     for label, cmd in fail_specs:
-        results.append(run_command(label, cmd, expect_fail=True))
+        results.append(
+            run_command(
+                label,
+                cmd,
+                expect_fail=True,
+                expected_status=expected_status_by_label.get(label),
+            )
+        )
 
     attachments = []
     try:
@@ -581,7 +631,9 @@ def main(argv=None):
         sys.stderr.write("proof: failed to write {}: {}\n".format(out_path, exc))
         return 1
 
-    all_passed = all(r["passed"] for r in results)
+    all_passed = bool(results) and all(r["passed"] for r in results)
+    if not results:
+        sys.stderr.write("proof: at least one --run or --expect-fail check is required\n")
 
     if args.no_open:
         sys.stdout.write("{}\n".format(out_path))

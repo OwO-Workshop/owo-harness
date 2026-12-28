@@ -127,6 +127,29 @@ fn json_map(v: Value) -> Map<String, Value> {
     }
 }
 
+/// Boundary adapter: bind a disposable mock `owod` hub under the test temp directory.
+/// Never binds the user's live session socket.
+fn bind_mock_owod_hub(sock_path: &Path) -> Result<CtlUnixListener, Box<dyn Error>> {
+    let tmp = std::env::temp_dir();
+    let owo_test_tmp = std::env::var_os("OWO_TEST_TMP").map(PathBuf::from);
+    let under_test_tmp = sock_path.starts_with(&tmp)
+        || owo_test_tmp
+            .as_ref()
+            .is_some_and(|base| sock_path.starts_with(base));
+    if !under_test_tmp {
+        return Err(format!(
+            "mock hub socket must live under the test temp dir, got {}",
+            sock_path.display()
+        )
+        .into());
+    }
+    if let Some(parent) = sock_path.parent() {
+        fs::create_dir_all(parent)?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+    }
+    CtlUnixListener::bind(sock_path).map_err(|err| err.into())
+}
+
 #[test]
 fn hello_and_register_conform_to_hello_schema_and_ability_manifest() -> Result<(), Box<dyn Error>> {
     // Verify the synced schema file exists in .owo-spec/
@@ -613,7 +636,7 @@ fn outbound_owod_sock_handshake_register_and_inbound_handlers_round_trip()
         Some("schema_version = 1\n[services]\nharness = \"prompt-user\"\n"),
     )?;
     let sock_path = tmp.path().join("r").join("owod.sock");
-    let listener = CtlUnixListener::bind(&sock_path)?;
+    let listener = bind_mock_owod_hub(&sock_path)?;
 
     // Spawn mock `owod` hub server verifying hello, register, health.report, and driving inbound RPCs.
     let server_handle = thread::spawn(move || -> Result<(), String> {
@@ -1378,7 +1401,7 @@ fn hub_client_publishes_live_state_to_mock_owod_and_sanitizes_secrets() -> Resul
     fs::create_dir_all(&sock_dir)?;
     fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))?;
     let owod_sock = sock_dir.join("owod.sock");
-    let listener = CtlUnixListener::bind(&owod_sock)?;
+    let listener = bind_mock_owod_hub(&owod_sock)?;
 
     let shutdown = Arc::new(AtomicBool::new(false));
     let hub_shutdown = Arc::clone(&shutdown);
@@ -1523,7 +1546,7 @@ fn hub_client_halts_on_remote_security_error_and_fallback_honors_usage_tsv_path(
     fs::create_dir_all(&sock_dir)?;
     fs::set_permissions(&sock_dir, fs::Permissions::from_mode(0o700))?;
     let owod_sock = sock_dir.join("owod.sock");
-    let listener = CtlUnixListener::bind(&owod_sock)?;
+    let listener = bind_mock_owod_hub(&owod_sock)?;
 
     let shutdown = Arc::new(AtomicBool::new(false));
     let hub_sock = owod_sock.clone();
@@ -1843,7 +1866,7 @@ fn hub_client_halts_non_spinning_on_unsupported_version()
     let hub_dir = tmp.path().join("hub");
     // Mock owod.sock that rejects hello with ErrorCode::UnsupportedVersion and counts connections.
     let hub_sock = hub_dir.join("owod.sock");
-    let hub_listener = CtlUnixListener::bind(&hub_sock)?;
+    let hub_listener = bind_mock_owod_hub(&hub_sock)?;
     let attempts = Arc::new(AtomicU64::new(0));
     let attempts_srv = Arc::clone(&attempts);
     let hub_srv = thread::spawn(move || -> Result<(), String> {
@@ -1905,7 +1928,7 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
 
     // Peer A: compatible 2.0.0 <-> 2.0.0 hub succeeds and records negotiated_protocol_semver.
     let sock_ok = tmp.path().join("peer-a").join("owod-ok.sock");
-    let listener_ok = CtlUnixListener::bind(&sock_ok)?;
+    let listener_ok = bind_mock_owod_hub(&sock_ok)?;
     let srv_ok = thread::spawn(move || -> Result<(), String> {
         let (stream, peer) = listener_ok.accept_verified().map_err(|e| e.to_string())?;
         let mut server = CtlServerSession::new(stream, peer);
@@ -1962,7 +1985,7 @@ fn multi_peer_handshake_sim_version_mismatch_and_manifest_validation() -> Result
     // Peer B: rogue hub returning out-of-range negotiated_protocol_version "3.0.0" is rejected
     // before register is ever sent.
     let sock_bad = tmp.path().join("peer-b").join("owod-bad.sock");
-    let listener_bad = CtlUnixListener::bind(&sock_bad)?;
+    let listener_bad = bind_mock_owod_hub(&sock_bad)?;
     let srv_bad = thread::spawn(move || -> Result<(), String> {
         let (mut stream, _) = listener_bad.accept_verified().map_err(|e| e.to_string())?;
         let env = read_frame(&mut stream, 262_144).map_err(|e| e.to_string())?;
@@ -2629,7 +2652,7 @@ fn broker_only_daemon_reconnects_and_quits_after_ack() -> Result<(), Box<dyn Err
     let tmp = TempDir::new("broker")?;
     let (owo_home, _, _) = setup_harness_fixture(tmp.path(), None)?;
     let owod_sock = tmp.path().join("r").join("owod.sock");
-    let listener = CtlUnixListener::bind(&owod_sock)?;
+    let listener = bind_mock_owod_hub(&owod_sock)?;
     let private = tmp.path().join("c").join("control.sock");
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_owo-harness-mcp"))
         .envs([
@@ -2843,5 +2866,40 @@ fn forwarded_requests_reject_invalid_routes_expired_deadlines_and_denied_mutatio
         }
         assert_eq!(fs::read(&config_path)?, before);
     }
+    Ok(())
+}
+
+#[test]
+fn real_extracted_owo_sync_help_contract_in_isolated_owo_home() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("sync-contract")?;
+    let owo_home = tmp.path().join("owo_home");
+    fs::create_dir_all(&owo_home)?;
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let sync_bin = repo_root.join("libexec/owo-sync");
+    let lib_dir = repo_root.join("libexec/lib");
+    assert!(sync_bin.is_file(), "missing real extracted owo-sync entrypoint");
+    assert!(lib_dir.is_dir(), "missing extracted libexec/lib modules");
+    assert!(
+        lib_dir.join("parse_external_plugins.py").is_file(),
+        "extracted owo-sync modules must ship beside the entrypoint"
+    );
+
+    let output = std::process::Command::new(&sync_bin)
+        .arg("--help")
+        .env("HOME", tmp.path())
+        .env("OWO_HOME", &owo_home)
+        .env_remove("OWO_CTL_SOCK")
+        .output()?;
+    assert!(
+        output.status.success(),
+        "real owo-sync --help failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("--help"), "expected help text, got {stdout}");
+    assert!(
+        stdout.contains("--doctor"),
+        "expected doctor flag in help, got {stdout}"
+    );
     Ok(())
 }

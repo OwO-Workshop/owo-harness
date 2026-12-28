@@ -29,7 +29,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind};
 use ratatui::style::{Color, Modifier, Style};
 use sysinfo::{Disks, Pid, ProcessesToUpdate, System};
 
-use sessions::{JsonValue, Sessions, obj_get, parse_json, scan_sessions};
+use sessions::{Sessions, obj_get, parse_json, scan_sessions};
 
 use config::*;
 use snapshot::collect_snapshot_json;
@@ -367,13 +367,13 @@ pub(crate) fn probe_mux_keep_alive_active() -> bool {
 /// Returns `true` iff `json` reports active Mux keep-alive (`caffeine.active == true` in v2
 /// `owo mux status`, or top-level `enabled == true` when `caffeine` is absent).
 fn parse_mux_keep_alive_enabled(json: &str) -> bool {
-    let Some(JsonValue::Object(ref fields)) = parse_json(json) else {
+    let Some(serde_json::Value::Object(ref fields)) = parse_json(json) else {
         return false;
     };
     if let Some(caffeine) = obj_get(fields, "caffeine") {
-        return matches!(caffeine, JsonValue::Object(cf) if matches!(obj_get(cf, "active"), Some(JsonValue::Bool(true))));
+        return matches!(caffeine, serde_json::Value::Object(cf) if matches!(obj_get(cf, "active"), Some(serde_json::Value::Bool(true))));
     }
-    matches!(obj_get(fields, "enabled"), Some(JsonValue::Bool(true)))
+    matches!(obj_get(fields, "enabled"), Some(serde_json::Value::Bool(true)))
 }
 
 /// Formats the keep-awake footer segment for `state`.

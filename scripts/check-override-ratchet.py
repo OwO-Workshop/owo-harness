@@ -3,7 +3,7 @@
 
 Enforces the three structural ceilings pinned in `scripts/override-ceiling.json`:
 1. `tools/monitor/src/main.rs` total LOC.
-2. Inline Python LOC embedded in hook guard shell scripts (`secret-guard.sh`, `git-guard.sh`).
+2. Inline Python LOC embedded in production executable scripts, including `libexec/*`.
 3. Closed file allowlist for hand-rolled TOML parsers.
 """
 
@@ -16,7 +16,12 @@ import re
 import sys
 
 RUST_HAND_ROLLED_TOML_RE = re.compile(
-    r"^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+(?:strip_toml_comment|parse_toml_string|parse_harness_toml)\s*\(",
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+(?:"
+    r"strip_(?:toml|inline)_comment[A-Za-z0-9_]*"
+    r"|parse_(?:toml_[A-Za-z0-9_]*|harness_toml)"
+    r"|extract_[A-Za-z0-9_]*(?:toml|settings)[A-Za-z0-9_]*"
+    r"|unquote_toml_[A-Za-z0-9_]*"
+    r")\s*\(",
     re.MULTILINE,
 )
 SHELL_TOML_PARSER_FN_RE = re.compile(
@@ -28,6 +33,7 @@ INLINE_PY_C_START_RE = re.compile(r"\bpython3\b[^\n]*\s-c\s+'")
 INLINE_PY_HEREDOC_START_RE = re.compile(r"\bpython3\b[^\n]*<<-?\s*['\"]?([A-Za-z0-9_]+)['\"]?")
 
 SKIP_DIRS = {".git", ".owo-spec", "target", "node_modules"}
+SHELL_SHEBANG_RE = re.compile(rb"^#!.*\b(?:ba)?sh\b")
 
 
 def count_inline_python_loc(source: str) -> int:
@@ -71,6 +77,41 @@ def count_inline_python_loc(source: str) -> int:
 
         idx += 1
     return total
+
+
+def is_test_script(path: pathlib.Path) -> bool:
+    """True for test harness scripts that may embed fixture Python."""
+    name = path.name
+    return name.startswith("test") or name.endswith("-test.sh") or name == "test.sh"
+
+
+def is_production_executable_script(path: pathlib.Path, repo_root: pathlib.Path) -> bool:
+    """True for production shell scripts, including extensionless `libexec/*` files."""
+    if not path.is_file() or is_test_script(path):
+        return False
+    rel_parts = path.relative_to(repo_root).parts
+    if any(part in SKIP_DIRS for part in rel_parts):
+        return False
+    if path.suffix == ".sh":
+        return True
+    if path.suffix:
+        return False
+    try:
+        header = path.read_bytes()[:96]
+    except OSError:
+        return False
+    if SHELL_SHEBANG_RE.search(header.splitlines()[0] if header else b""):
+        return True
+    return len(rel_parts) >= 2 and rel_parts[0] == "libexec"
+
+
+def find_production_executable_scripts(repo_root: pathlib.Path) -> list[pathlib.Path]:
+    """Returns sorted production executable scripts under `repo_root`."""
+    found: list[pathlib.Path] = []
+    for path in sorted(repo_root.rglob("*")):
+        if is_production_executable_script(path, repo_root):
+            found.append(path)
+    return found
 
 
 def find_hand_rolled_toml_parsers(repo_root: pathlib.Path) -> list[str]:
@@ -218,11 +259,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     inline_py_total = 0
+    scanned_scripts = find_production_executable_scripts(repo_root)
+    scanned_rel = {path.relative_to(repo_root).as_posix() for path in scanned_scripts}
     for rel_path in guard_paths:
-        full_path = repo_root / rel_path
-        if not full_path.is_file():
+        if rel_path not in scanned_rel and not (repo_root / rel_path).is_file():
             print(f"error: guard file missing: {rel_path}", file=sys.stderr)
             return 2
+    for full_path in scanned_scripts:
+        rel_path = full_path.relative_to(repo_root).as_posix()
         try:
             source = full_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as err:
