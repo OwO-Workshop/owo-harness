@@ -3,9 +3,12 @@
 
 Usage:
     python3 check-unit-graph.py --lang rust-workspace|python --units <dir> --core <unit>[,<unit>]
+        [--confine <dep>=<owner>[,<owner>]] [--json]
 
 Exits 0 when every unit depends only on --core units and the unit graph is acyclic.
 Exits nonzero and prints a PROG-037 remediation hint for violations.
+--confine fails when a tracked unit outside the owner list depends on a third-party package.
+--json emits one object on stdout for pass, violation, and CLI/parse errors.
 """
 
 import argparse
@@ -19,8 +22,14 @@ import sys
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 REMEDIATION_HINT = "route cross-unit calls through a seam or shared core (PROG-037)"
+CONFINE_HINT = (
+    "confine third-party dependency `{dep}` to `{owners}` and expose domain types "
+    "across the seam (PROG-029, PROG-102)"
+)
+RULE_NAME = "check-unit-graph"
 
 Edge = Tuple[str, str, str, int]
+Violation = Dict[str, object]
 
 
 def normalize_name(name: str) -> str:
@@ -80,8 +89,28 @@ def find_cycles(edges: Sequence[Edge]) -> List[Tuple[List[str], str, int]]:
     return found
 
 
-def collect_violations(edges: Sequence[Edge], core_units: Set[str]) -> List[str]:
-    violations: List[str] = []
+def make_violation(
+    code: str,
+    file_name: str,
+    line_no: int,
+    summary: str,
+    cause: str,
+    remediation_hint: str,
+    text: str,
+) -> Violation:
+    return {
+        "code": code,
+        "file": file_name,
+        "line": line_no,
+        "summary": summary,
+        "cause": cause,
+        "remediation_hint": remediation_hint,
+        "text": text,
+    }
+
+
+def collect_violations(edges: Sequence[Edge], core_units: Set[str]) -> List[Violation]:
+    violations: List[Violation] = []
     seen_edge_lines: Set[Tuple[str, int, str, str]] = set()
 
     for source, target, display_file, line_no in edges:
@@ -91,14 +120,32 @@ def collect_violations(edges: Sequence[Edge], core_units: Set[str]) -> List[str]
             key = (display_file, line_no, source, target)
             if key not in seen_edge_lines:
                 seen_edge_lines.add(key)
+                text = f"{display_file}:{line_no} {source}->{target} -> {REMEDIATION_HINT}"
                 violations.append(
-                    f"{display_file}:{line_no} {source}->{target} -> {REMEDIATION_HINT}"
+                    make_violation(
+                        "sibling_import",
+                        display_file,
+                        line_no,
+                        f"{source} depends on sibling unit {target}",
+                        text,
+                        REMEDIATION_HINT,
+                        text,
+                    )
                 )
 
     for cycle_path, display_file, line_no in find_cycles(edges):
         cycle_label = "->".join(cycle_path)
+        text = f"{display_file}:{line_no} cycle {cycle_label} -> {REMEDIATION_HINT}"
         violations.append(
-            f"{display_file}:{line_no} cycle {cycle_label} -> {REMEDIATION_HINT}"
+            make_violation(
+                "cycle",
+                display_file,
+                line_no,
+                f"unit cycle {cycle_label}",
+                text,
+                REMEDIATION_HINT,
+                text,
+            )
         )
 
     return violations
@@ -161,7 +208,140 @@ def find_nearest_cargo_toml(start_dir: Path) -> Path:
     return start_dir / "Cargo.toml"
 
 
-def check_rust_workspace(units_dir: Path, core_norms: Set[str]) -> Tuple[List[str], Optional[str]]:
+def parse_confine_flags(raw_flags: Sequence[str]) -> Tuple[Dict[str, Set[str]], Optional[str]]:
+    confined: Dict[str, Set[str]] = {}
+    for raw in raw_flags:
+        if "=" not in raw:
+            return {}, "invalid --confine %r; expected <dep>=<owner>[,<owner>]" % raw
+        dep, owners_raw = raw.split("=", 1)
+        dep_norm = normalize_name(dep)
+        owners = {normalize_name(part) for part in owners_raw.split(",") if part.strip()}
+        if not dep_norm or not owners:
+            return {}, "invalid --confine %r; expected <dep>=<owner>[,<owner>]" % raw
+        confined.setdefault(dep_norm, set()).update(owners)
+    return confined, None
+
+
+def confine_hint(dep: str, owners: Set[str]) -> str:
+    owner_label = ",".join(sorted(owners))
+    return CONFINE_HINT.format(dep=dep, owners=owner_label)
+
+
+def rust_confine_violations(
+    metadata: Dict[str, object],
+    units_dir: Path,
+    confined: Dict[str, Set[str]],
+) -> List[Violation]:
+    if not confined:
+        return []
+    violations: List[Violation] = []
+    workspace_member_ids = set(metadata.get("workspace_members", []))  # type: ignore[arg-type]
+    for pkg in metadata.get("packages", []):  # type: ignore[union-attr]
+        if pkg.get("id") not in workspace_member_ids:
+            continue
+        pkg_name = str(pkg["name"])
+        pkg_norm = normalize_name(pkg_name)
+        manifest_path = Path(pkg["manifest_path"]).resolve()
+        try:
+            rel = manifest_path.parent.relative_to(units_dir)
+        except ValueError:
+            continue
+        dir_norm = normalize_name(rel.parts[0]) if rel.parts else pkg_norm
+        display_manifest = format_display_path(manifest_path)
+        for dep in pkg.get("dependencies", []):
+            if dep.get("path"):
+                continue
+            dep_name = str(dep.get("name") or "")
+            dep_norm = normalize_name(dep_name)
+            owners = confined.get(dep_norm)
+            if owners is None:
+                continue
+            if pkg_norm in owners or dir_norm in owners:
+                continue
+            line_no = find_toml_dependency_line(manifest_path, [dep_name, dep_name.replace("_", "-")])
+            hint = confine_hint(dep_name, owners)
+            text = f"{display_manifest}:{line_no} {pkg_name} depends on {dep_name} -> {hint}"
+            violations.append(
+                make_violation(
+                    "unconfined_dependency",
+                    display_manifest,
+                    line_no,
+                    f"{pkg_name} imports unconfined dependency {dep_name}",
+                    text,
+                    hint,
+                    text,
+                )
+            )
+    return violations
+
+
+def python_root_imports(node: ast.AST) -> List[str]:
+    roots: List[str] = []
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            roots.append(alias.name.split(".")[0])
+    elif isinstance(node, ast.ImportFrom) and (node.level or 0) == 0 and node.module:
+        roots.append(node.module.split(".")[0])
+    return roots
+
+
+def python_confine_violations(units_dir: Path, confined: Dict[str, Set[str]]) -> Tuple[List[Violation], Optional[str]]:
+    if not confined:
+        return [], None
+    try:
+        entries = list(units_dir.iterdir())
+    except OSError as exc:
+        return [], f"failed to read --units directory {units_dir}: {exc}"
+    unit_dirs = sorted(
+        entry
+        for entry in entries
+        if entry.is_dir() and not entry.name.startswith(".") and entry.name != "__pycache__"
+    )
+    violations: List[Violation] = []
+    for unit_dir in unit_dirs:
+        unit_norm = normalize_name(unit_dir.name)
+        walk_errors: List[OSError] = []
+        py_files: List[Path] = []
+        for root, dirs, files in os.walk(unit_dir, onerror=walk_errors.append):
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__")
+            for filename in sorted(files):
+                if filename.endswith(".py"):
+                    py_files.append(Path(root) / filename)
+        if walk_errors:
+            return [], f"failed to traverse {format_display_path(unit_dir)}: {walk_errors[0]}"
+        for py_file in py_files:
+            try:
+                source = py_file.read_text(encoding="utf-8")
+                tree = ast.parse(source, filename=str(py_file))
+            except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+                return [], f"failed to parse {format_display_path(py_file)}: {exc}"
+            display_file = format_display_path(py_file)
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                line_no = getattr(node, "lineno", 1)
+                for root_name in python_root_imports(node):
+                    dep_norm = normalize_name(root_name)
+                    owners = confined.get(dep_norm)
+                    if owners is None or unit_norm in owners:
+                        continue
+                    hint = confine_hint(root_name, owners)
+                    text = f"{display_file}:{line_no} {unit_dir.name} imports {root_name} -> {hint}"
+                    violations.append(
+                        make_violation(
+                            "unconfined_dependency",
+                            display_file,
+                            line_no,
+                            f"{unit_dir.name} imports unconfined dependency {root_name}",
+                            text,
+                            hint,
+                            text,
+                        )
+                    )
+    return violations, None
+
+
+def check_rust_workspace(units_dir: Path, core_norms: Set[str]) -> Tuple[List[Violation], Optional[str]]:
     try:
         proc = subprocess.run(
             ["cargo", "metadata", "--no-deps", "--format-version", "1"],
@@ -184,7 +364,18 @@ def check_rust_workspace(units_dir: Path, core_norms: Set[str]) -> Tuple[List[st
                 lines[0],
             )
             manifest = format_display_path(find_nearest_cargo_toml(units_dir))
-            return [f"{manifest}:1 cycle ({cycle_line}) -> {REMEDIATION_HINT}"], None
+            text = f"{manifest}:1 cycle ({cycle_line}) -> {REMEDIATION_HINT}"
+            return [
+                make_violation(
+                    "cycle",
+                    manifest,
+                    1,
+                    "cargo reported a cyclic package dependency",
+                    cycle_line,
+                    REMEDIATION_HINT,
+                    text,
+                )
+            ], None
         return [], f"cargo metadata failed (exit {proc.returncode}): {stderr_text}"
 
     try:
@@ -320,7 +511,7 @@ def resolve_python_targets(
     return []
 
 
-def check_python_units(units_dir: Path, core_norms: Set[str]) -> Tuple[List[str], Optional[str]]:
+def check_python_units(units_dir: Path, core_norms: Set[str]) -> Tuple[List[Violation], Optional[str]]:
     try:
         entries = list(units_dir.iterdir())
     except OSError as exc:
@@ -400,20 +591,121 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         required=True,
         help="Comma-separated list of shared core unit names.",
     )
+    parser.add_argument(
+        "--confine",
+        action="append",
+        default=[],
+        help="Repeatable <dep>=<owner>[,<owner>] third-party confinement rule.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit one JSON object on stdout.",
+    )
     return parser.parse_args(argv)
 
 
+def emit_json(payload: Dict[str, object]) -> None:
+    json.dump(payload, sys.stdout, indent=2, sort_keys=True)
+    sys.stdout.write("\n")
+
+
+def json_error(code: str, summary: str, cause: str, hint: str) -> Dict[str, object]:
+    return {
+        "ok": False,
+        "rule": RULE_NAME,
+        "error": {
+            "code": code,
+            "summary": summary,
+            "cause": cause,
+            "remediation_hint": hint,
+        },
+    }
+
+
+def public_violation(item: Violation) -> Dict[str, object]:
+    return {
+        "code": item["code"],
+        "file": item["file"],
+        "line": item["line"],
+        "summary": item["summary"],
+        "cause": item["cause"],
+        "remediation_hint": item["remediation_hint"],
+    }
+
+
+def load_rust_metadata(units_dir: Path) -> Tuple[Optional[Dict[str, object]], Optional[str]]:
+    try:
+        proc = subprocess.run(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+            cwd=str(units_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return None, "cargo not found on PATH; required for --lang rust-workspace"
+    except OSError as exc:
+        return None, f"failed to run cargo metadata: {exc}"
+    if proc.returncode != 0:
+        return None, f"cargo metadata failed (exit {proc.returncode}): {proc.stderr.strip()}"
+    try:
+        return json.loads(proc.stdout), None
+    except json.JSONDecodeError as exc:
+        return None, f"failed to parse cargo metadata JSON: {exc}"
+
+
 def main(argv: Sequence[str]) -> int:
-    args = parse_args(argv)
+    wants_json = "--json" in argv
+    try:
+        args = parse_args(argv)
+    except SystemExit as exc:
+        if wants_json:
+            emit_json(
+                json_error(
+                    "cli_error",
+                    "invalid check-unit-graph arguments",
+                    "argparse rejected the command line",
+                    "pass --lang rust-workspace|python --units <dir> --core <unit>",
+                )
+            )
+            return 2
+        code = exc.code
+        return int(code) if isinstance(code, int) else 2
+
+    def fail_cli(code: str, summary: str, cause: str, hint: str) -> int:
+        if args.json:
+            emit_json(json_error(code, summary, cause, hint))
+        else:
+            print(f"error: {summary}", file=sys.stderr)
+        return 2
+
     units_dir = Path(args.units).resolve()
     if not units_dir.is_dir():
-        print(f"error: --units directory does not exist: {args.units}", file=sys.stderr)
-        return 2
+        return fail_cli(
+            "missing_units",
+            f"--units directory does not exist: {args.units}",
+            str(units_dir),
+            "pass an existing --units directory",
+        )
 
     core_norms = {normalize_name(part) for part in args.core.split(",") if part.strip()}
     if not core_norms:
-        print("error: --core must name at least one unit", file=sys.stderr)
-        return 2
+        return fail_cli(
+            "missing_core",
+            "--core must name at least one unit",
+            args.core,
+            "pass --core with one or more shared unit names",
+        )
+
+    confined, confine_error = parse_confine_flags(args.confine)
+    if confine_error is not None:
+        return fail_cli(
+            "invalid_confine",
+            confine_error,
+            confine_error,
+            "pass --confine <dep>=<owner>[,<owner>]",
+        )
 
     if args.lang == "rust-workspace":
         violations, error = check_rust_workspace(units_dir, core_norms)
@@ -421,12 +713,43 @@ def main(argv: Sequence[str]) -> int:
         violations, error = check_python_units(units_dir, core_norms)
 
     if error is not None:
-        print(f"error: {error}", file=sys.stderr)
-        return 2
+        return fail_cli("check_error", error, error, "fix the workspace or units tree and rerun")
+
+    if confined:
+        if args.lang == "rust-workspace":
+            metadata, meta_error = load_rust_metadata(units_dir)
+            if meta_error is not None or metadata is None:
+                return fail_cli(
+                    "check_error",
+                    meta_error or "cargo metadata missing",
+                    meta_error or "cargo metadata missing",
+                    "install cargo and rerun --lang rust-workspace",
+                )
+            violations.extend(rust_confine_violations(metadata, units_dir, confined))
+        else:
+            confine_violations, confine_scan_error = python_confine_violations(units_dir, confined)
+            if confine_scan_error is not None:
+                return fail_cli(
+                    "check_error",
+                    confine_scan_error,
+                    confine_scan_error,
+                    "fix the Python units tree and rerun",
+                )
+            violations.extend(confine_violations)
+
+    if args.json:
+        emit_json(
+            {
+                "ok": not violations,
+                "rule": RULE_NAME,
+                "violations": [public_violation(item) for item in violations],
+            }
+        )
+        return 0 if not violations else 1
 
     if violations:
-        for line in violations:
-            print(line)
+        for item in violations:
+            print(item["text"])
         return 1
 
     return 0

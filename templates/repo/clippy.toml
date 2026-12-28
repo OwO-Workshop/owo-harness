@@ -6,7 +6,12 @@ disallowed-methods = [
     { path = "std::time::Instant::now", reason = "Use the `Clock` wrapper (or pass monotonic time across a seam) so tests stay deterministic (PROG-038, PROG-039, PROG-102)." },
     { path = "std::env::var", reason = "Use the typed startup `Config` wrapper (PROG-075) instead of reading raw env vars at call sites (PROG-102)." },
     { path = "std::env::var_os", reason = "Use the typed startup `Config` wrapper (PROG-075) instead of reading raw env vars at call sites (PROG-102)." },
+    { path = "std::env::vars", reason = "Use the typed startup `Config` wrapper (PROG-075) instead of iterating raw env vars at call sites (PROG-102)." },
+    { path = "std::env::vars_os", reason = "Use the typed startup `Config` wrapper (PROG-075) instead of iterating raw env vars at call sites (PROG-102)." },
+    { path = "std::env::set_var", reason = "Use the typed startup `Config` wrapper (PROG-075) instead of mutating process env at call sites (PROG-102)." },
+    { path = "std::env::remove_var", reason = "Use the typed startup `Config` wrapper (PROG-075) instead of mutating process env at call sites (PROG-102)." },
     { path = "std::process::exit", reason = "Use the entry-point `AppResult` wrapper to return a typed error so destructors run and failure paths stay testable (RULE-025, PROG-102)." },
+    { path = "std::thread::sleep", reason = "Use the `Clock` wrapper or a sim delay seam instead of sleeping on the wall clock (PROG-038, PROG-007, PROG-102)." },
 ]
 
 disallowed-types = [

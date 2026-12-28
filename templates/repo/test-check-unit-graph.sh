@@ -201,6 +201,72 @@ EOF
     check "rust-workspace: dev-dependency cycle names cycle" contains "$out" "cycle"
 fi
 
+confine_hint="confine third-party dependency"
+py_confine_clean="$scratch_dir/py-confine-clean/units"
+mkdir -p "$py_confine_clean/core" "$py_confine_clean/owner" "$py_confine_clean/other"
+printf '' > "$py_confine_clean/core/__init__.py"
+printf '' > "$py_confine_clean/owner/__init__.py"
+printf '' > "$py_confine_clean/other/__init__.py"
+printf 'import requests\n' > "$py_confine_clean/owner/client.py"
+printf 'from core import types\n' > "$py_confine_clean/other/handler.py"
+printf 'VALUE = 1\n' > "$py_confine_clean/core/types.py"
+
+run_checker --lang python --units "$py_confine_clean" --core core --confine requests=owner
+check "python: confined owner import exits 0" [ "$rc" -eq 0 ]
+
+py_confine_bad="$scratch_dir/py-confine-bad/units"
+mkdir -p "$py_confine_bad/core" "$py_confine_bad/owner" "$py_confine_bad/other"
+printf '' > "$py_confine_bad/core/__init__.py"
+printf '' > "$py_confine_bad/owner/__init__.py"
+printf '' > "$py_confine_bad/other/__init__.py"
+printf 'import requests\n' > "$py_confine_bad/owner/client.py"
+printf 'import requests\n' > "$py_confine_bad/other/handler.py"
+
+run_checker --lang python --units "$py_confine_bad" --core core --confine requests=owner
+check "python: unconfined third-party import exits nonzero" [ "$rc" -ne 0 ]
+check "python: unconfined import includes confine remediation" contains "$out" "$confine_hint"
+check "python: unconfined import names requests" contains "$out" "requests"
+
+run_checker --json --lang python --units "$py_clean" --core core
+check "json: python clean exits 0" [ "$rc" -eq 0 ]
+check "json: python clean ok true" contains "$out" '"ok": true'
+check "json: python clean names rule" contains "$out" '"rule"'
+
+run_checker --json --lang python --units "$py_confine_bad" --core core --confine requests=owner
+check "json: python confine breach exits nonzero" [ "$rc" -ne 0 ]
+check "json: python confine breach has violations" contains "$out" '"violations"'
+check "json: python confine breach has remediation_hint" contains "$out" '"remediation_hint"'
+
+run_checker --json --lang python --units "$scratch_dir/does-not-exist" --core core
+check "json: missing units exits 2" [ "$rc" -eq 2 ]
+check "json: missing units ok false" contains "$out" '"ok": false'
+check "json: missing units has error object" contains "$out" '"error"'
+
+if command -v cargo >/dev/null 2>&1; then
+    rs_confine="$scratch_dir/rs-confine"
+    mkdir -p "$rs_confine/crates"
+    cat > "$rs_confine/Cargo.toml" <<'EOF'
+[workspace]
+members = ["crates/my-core", "crates/owner", "crates/other"]
+resolver = "2"
+EOF
+    write_crate "$rs_confine/crates/my-core" "my-core" ""
+    write_crate "$rs_confine/crates/owner" "owner" $'[dependencies]\nmy-core = { path = "../my-core" }\nserde = "1"'
+    write_crate "$rs_confine/crates/other" "other" $'[dependencies]\nmy-core = { path = "../my-core" }'
+
+    run_checker --lang rust-workspace --units "$rs_confine/crates" --core my-core --confine serde=owner
+    check "rust-workspace: confined serde owner exits 0" [ "$rc" -eq 0 ]
+
+    write_crate "$rs_confine/crates/other" "other" $'[dependencies]\nmy-core = { path = "../my-core" }\nserde = "1"'
+    run_checker --lang rust-workspace --units "$rs_confine/crates" --core my-core --confine serde=owner
+    check "rust-workspace: unconfined serde in other crate exits nonzero" [ "$rc" -ne 0 ]
+    check "rust-workspace: unconfined serde includes confine remediation" contains "$out" "$confine_hint"
+
+    run_checker --json --lang rust-workspace --units "$rs_clean/crates" --core my_core
+    check "json: rust clean exits 0" [ "$rc" -eq 0 ]
+    check "json: rust clean ok true" contains "$out" '"ok": true'
+fi
+
 echo ""
 if [ "$failure_count" -eq 0 ]; then
     echo "all checks passed ($python_bin)"
