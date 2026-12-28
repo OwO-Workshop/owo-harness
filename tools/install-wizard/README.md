@@ -27,9 +27,11 @@ In this order. A value already saved in `$OWO_HOME/machine.env` wins over a foun
 
 Nothing is saved until the human replies `wipe` or `install`.
 
-1. Resolve `$OWO_HOME` (`source /tmp/harness-install/tools/lib/owo-home.sh`, or from `$OWO_HOME/harness/tools/lib/owo-home.sh` after step 1), then create the file if it's missing, readable only by its owner: `mkdir -p "$OWO_HOME" && (umask 077 && touch "$OWO_HOME/machine.env")`. An existing file keeps its mode.
-2. Delete every line that starts with one of the keys above and `=`, and keep every other line.
-3. Append one `KEY='value'` line per key, in table order. A `'` inside a value is written `'\''`.
+1. Resolve `$OWO_HOME` (`source /tmp/harness-install/tools/lib/owo-home.sh`, or from `$OWO_HOME/harness/tools/lib/owo-home.sh` after step 1). Refuse a symlink `$OWO_HOME` or `$OWO_HOME/machine.env` fail-closed: exit non-zero and leave the target untouched.
+2. Create `$OWO_HOME` if needed, then write through a same-directory temp file: `(umask 077 && mktemp "$OWO_HOME/.machine.env.XXXXXX")`, `chmod 0600`, and atomic `mv` onto `$OWO_HOME/machine.env`.
+3. Delete every line that starts with one of the keys above and `=`, and keep every other line.
+4. Append one `KEY='value'` line per key, in table order. A `'` inside a value is written `'\''`.
+5. Read the file back: `bash -n`, all 10 keys present, and every surviving custom line still there.
 
 Done when the Check passes.
 
@@ -47,6 +49,6 @@ Nothing is written until the last screen, so Ctrl-C leaves `machine.env` as it w
 
 ## Check
 
-    source /tmp/harness-install/tools/lib/owo-home.sh && bash -n "$OWO_HOME/machine.env" && grep -cE '^(WIPE_OLD_CONTEXT|HARNESSES|MACROS_HARNESS|WORKSPACE_FOLDER|PROJECT_ROOT|BRANCH_HANDLE|VOICE_SAMPLES|REFERENCE_REPOS|DELETE_SECOND_RULES_FILES|REPLACE_STATUS_LINE)=' "$OWO_HOME/machine.env"
+    source /tmp/harness-install/tools/lib/owo-home.sh && bash -n "$OWO_HOME/machine.env" && grep -cE '^(WIPE_OLD_CONTEXT|HARNESSES|MACROS_HARNESS|WORKSPACE_FOLDER|PROJECT_ROOT|BRANCH_HANDLE|VOICE_SAMPLES|REFERENCE_REPOS|DELETE_SECOND_RULES_FILES|REPLACE_STATUS_LINE)=' "$OWO_HOME/machine.env" && python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$OWO_HOME/machine.env"
 
-Done when it prints `10`.
+Done when it prints `10`, then `600`. A custom line that was already in the file is still there.
