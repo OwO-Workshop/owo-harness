@@ -39,7 +39,24 @@ Whenever design is incorporated (UI mockups, layouts, design systems, FigJam or 
 
 ## Practical notes
 
-- **Self-contained HTML:** inline CSS and JS with no external CDN fetches, so the file opens cleanly offline and over `artifact pull <host>` (`PROG-025`).
+- **Self-contained HTML:** inline CSS and JS with no external CDN fetches, so the file opens cleanly offline and over `artifact pull <host>` (`PROG-025`). Strict-CSP offline self-containment: no remote scripts, styles, fonts, or images.
 - **Tabs for multi-run reports:** audit artifacts keep one file per project and append each run as a new tab (`RULE-046` in `guides/audits.md`).
 - **Local, OwO Mux, and remote sessions:** `tools/artifact/README.md` documents how `artifact.sh` stores files under `$OWO_HOME/artifacts/`, routes local HTML through OwO Mux when active, and prints `artifact pull <host>` over SSH.
-- **Ticket Proof Artifacts:** for ticket Proof Artifacts, run `tools/proof/proof.py` (see `tools/proof/README.md`).
+
+## Evidence-grade artifacts
+
+A claim goes only as far as the observation. Ticket Proof Artifacts run `tools/proof/proof.py` (see `tools/proof/README.md`).
+
+1. **Claim + disproof.** State the claim and the observation that would refute it.
+2. **Provenance + conditions.** Record revision, starting state, settings, caller permissions, input, and interrupt point.
+3. **Boundary / simulator substitution.** Tag `Caller` requested / `Service` accepted-applied / `Destination` arrived-persisted. Disclose `Substitutes X for Y -> establishes Z`: a request-recorder counts attempts, not destination effects; `PROG-007` simulated-clock timestamps establish event order only, not wall-clock or hardware latency; offline checks leave deferred reconnect transfers untested.
+4. **Zero-test guard.** Persist a single-condition negative control (`--expect-fail`). Record `N > 0` executed tests and the clean-revision SHA. A 0-test filter run supplies zero evidence.
+5. **Named open gaps.** Table `(Unverified item | Missing observation needed to prove it | Owner)`. Separate proposed (unrun) checks from observed checks. Restricted inputs need a sanitized replayable fixture and reset procedure, or a narrowed public claim.
+6. **Evidence-type scope.** Isolated component passes on separate revisions never prove an integrated end-to-end session.
+
+| Evidence | What it establishes | What still needs checking |
+|---|---|---|
+| Controlled replay | The decision for a particular state and event sequence. | Whether the same sequence occurs in use, and how often. |
+| Interface comparison | Whether equivalent callers produced the same effect under the tested conditions. | Whether each caller requested what the person intended. |
+| Measured session | What a person experienced on one version, device, and workload. | Whether that result holds for other people, devices, and workloads. |
+

@@ -53,7 +53,7 @@ The run's size comes from what started it:
 
 No run goes past deep, whatever is asked.
 
-Everything else is a **draw** from one **seed** the draw script makes. Read the last three agent-fuzzing entries in the project's log under `$OWO_HOME/audits/`: they set the weights and rule out the last layout. Then copy the draw script from `DIALS.md` beside this file into scratch, run it once for the seed, and draw every **dial** in `DIALS.md` with it, by its menu and rules there.
+Everything else is a **draw** from one **seed** the draw script makes. Read the last three agent-fuzzing entries in the project's log under `$OWO_HOME/audits/`: they set the weights and rule out the last layout. Then invoke `skills/agent-fuzzing/draw.sh` beside this file (plugin root or `$OWO_HOME/harness/`), run it once for the seed, and draw every **dial** in `DIALS.md` with it, by its menu and rules there.
 
 Write the draw to `<scratchpad>/agent-fuzzing/draw.json` as one JSON line: seed, commit, tier, rung, layout, and each hunter's dials and seed.
 
@@ -68,7 +68,7 @@ Dispatch the hunters together, or in turn where the layout says so. Give each it
 - its budget from the tier
 - the other agents, their worktrees and scratch folders (RULE-034 in `guides/workflow.md`)
 - the finding bar and the guardrails below
-- the report: one file per finding in its scratch folder, written once two reruns from its seed break again - what broke, the seed, the replay command, the output line, and the input
+- the report: one file per finding in its scratch folder, written once two reruns from its seed break again - what broke, the seed, the replay command, the output line, and the input. Verify committed effects at the owning store or destination: count outgoing attempts separately from destination effects, never screen-only. If a checker cannot read state, record explicit `unknown`.
 
 Where the repo has a fuzzer, a property-test crate or a sim seed loop, the hunter writes the target, model or fault plan and lets the tool make the inputs - the agent is the judge, the tool is the volume.
 
@@ -89,7 +89,9 @@ Done when every hunter has reported or spent its budget, and, above rung 4, ever
 Brief one researcher per finding, up to the tier's count, highest step 6 rank first, each in a fresh worktree at the same commit, with its budget, the step 3 guardrails, the other agents and the ticket shape below. It:
 
 - reproduces the finding from its seed and records the hit rate
-- shrinks it to the smallest input, sequence or fault plan that still breaks
+- shrinks it to the smallest input, sequence or fault plan that still fails for the same reason, never a different setup error, and pairs that shrunk sequence with its nearest valid passing neighbor
+- for a timing race, uses an advanceable clock and an explicit event order, and tags simulated vs real seams (`simulated clock != real latency`)
+- records a fixture reset step so another agent can replay from a clean start
 - checks the bug is in the system, not in the hunter's harness or a made-up oracle: the expectation traces to docs, types or stated invariants
 - finds the cause and its `file:line`
 - writes the suggested ticket, or drops the finding with its reason
@@ -112,7 +114,7 @@ A bug worth reporting isn't always worth fixing. A fix for something that hurts 
 
 Brief one reviewer per suggested ticket, up to the tier's count, with the ticket and its evidence. Its job is to argue against fixing it, and to answer one question: **do we care?** Yes only when the evidence shows the ticket breaks the system, is wrong, or doesn't match, by the finding bar, on a path that runs today. A harm that needs a contrived input to reach is a no. Unsure is a no.
 
-On a yes, the reviewer checks the suggested fix is a clean cut, stitched with its regression test, and rewrites it if it builds anything around the cause.
+On a yes (`care`), the reviewer checks the suggested fix is a clean cut, stitched with its regression test, and rewrites it if it builds anything around the cause. The reviewer also notes whether an existing check missed the bug (distrusted checker or missing oracle) so the ticket strengthens the checker too.
 
 Done when every suggested ticket has a verdict: care, with a clean-cut fix, or don't care, with one line why.
 

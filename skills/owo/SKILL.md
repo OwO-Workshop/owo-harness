@@ -9,9 +9,9 @@ Interactive helper for **The OwO Line v2** (`OwO-Workshop/owo-core`, single root
 
 ## 1. Bootstrap (Run First on Activation)
 
-Before acting on the user's request, build a live picture of the suite:
+Before acting on the user's request, build a live picture of the suite against the **live running manifest**, even when local repo code is newer:
 
-1. **MCP tools (preferred):** Call `owo_discover` (optional `service_id`) to list every registered service, its actions, argument/result schemas, and owner-declared state keys, and `owo_state` (`service_id`, optional `key`) to inspect live `StateTable` projections.
+1. **MCP tools (preferred):** 2-step progressive discovery — call `owo_discover` with no `service_id` for the catalog summary, then `owo_discover(service_id)` for that service's exact action, argument/result schemas, and owner-declared state keys. Call `owo_state` (`service_id`, optional `key`) to inspect live `StateTable` projections.
 2. **CLI routes:** When calling `owo` from shell, resolve the binary via `owo_bin()` (`tools/lib/owo-home.sh`: `$OWO_HOME/global/releases/current/bin/owo`, `$OWO_HOME/global/releases/current/owo`, `~/.local/bin/owo`, `PATH`) and run:
    - `owo --discover [service_id]` — live services, actions, and schemas
    - `owo --state <service_id> [key]` — published read-only state projections
@@ -46,18 +46,35 @@ Before acting on the user's request, build a live picture of the suite:
   - `owo plugin <list|enable|disable>` — explicit opt-in for third-party plugins in `owo mcp`
   - `owo backup` / `owo restore` / `owo update` / `owo rollback` / `owo replay` — atomic backup, upgrade, and deterministic wire replay
 
-## 3. Missing, Stopped, or Degraded Services
+## 2.5 Operational Discipline (Mutations, Timeouts, Config & Snapshots)
 
-When `owod` or a target service is stopped, missing, or degraded:
+Every mutation uses the Operate tuple `(authorized target, authorized action, current state via owo_state, independent post-action evidence)`.
 
-1. Run `owo daemon status` and `owo doctor` (or `owo doctor --fix`) to diagnose socket permissions, missing LaunchAgents, or stale component manifests (`schema_version: 2` under `~/.owo/global/components/` or `share/owo/components/`).
-2. Offer to start the daemon via `owo daemon start` (or `owo daemon restart`) and re-verify with `owo --discover`.
+- **Explicit target-state commands:** pass explicit target IDs and state (`session_id`, `enabled: true|false`). Treat already-in-state as a no-op. Do not send toggles or untargeted stops.
+- **Lost-reply / timeout quarantine:** never fall back to direct execution or blindly retry. Inspect `owo_state`, `owo log query`, and the pre-send operation ID. Retry only when the call is idempotent with the original key or prior non-execution is proven. Otherwise mark the operation `unresolved`, pause dependent steps, and return `(request/operation ID, target, last confirmed observation + timestamp)`.
+- **Saved vs applied config & rollback-forward:** a successful `owo config set` does not prove running services applied it. Verify running state via `owo_state` and mark unreachable instances `unknown`. Test both sides of a threshold change. Reverse a bad edit with a forward `owo config set` that preserves intervening edits.
+- **Snapshots vs history:** consult `owo log query` / `owo replay` for gaps between `owo_state` snapshots, report missing sequence ranges explicitly, and include `last_confirmed_at` when the current state is uncertain.
+
+## 3. Coordinator-Offline Safe Response & Resume Evidence
+
+When `owod` or a target service is stopped, missing, degraded, or a reply is lost, diagnose with `owo daemon status` and `owo doctor` (or `owo doctor --fix`) for socket permissions, missing LaunchAgents, or stale component manifests (`schema_version: 2` under `~/.owo/global/components/` or `share/owo/components/`). Offer `owo daemon start` (or `owo daemon restart`) only after that diagnosis, then re-verify with `owo --discover`.
+
+| Failure | Safe response | Evidence for resuming |
+|---|---|---|
+| `owod` unavailable | Pause operations that require coordination. Keep local stop controls available. Do not bypass `owod.sock`. | Refresh the catalog with `owo --discover` and reconcile outstanding operations. |
+| Target service unreachable | Treat the last `owo_state` report as stale. Avoid starting duplicate work. | Reconcile pending requests with actual effects at the owning service. |
+| Delivery / reply interrupted | Hold retries until the previous attempt is accounted for by operation ID. | Check the destination for evidence of delivery. |
+| Config/state store damaged (`owo.db`) | Pause preference changes. Restore a copy in isolation (`owo backup` / `owo restore`) and replay recoverable writes (`owo replay`). | Compare the restored revision and the behavior of the running service. |
+
+Rehearse `owo backup` / `owo restore` / `owo replay` only in isolation. Keep external delivery disabled during reconstruction. Classify each recovered operation as `safe_to_resume`, `already_finished`, or `needs_human`.
 
 ## 4. Security Boundaries, Functional State Ownership & Parity
 
 - **Pillar 2 (Fail-Closed Host Security, Zone B1 Zero-Network):** Core binaries carry zero HTTP/network crates. Local IPC uses `0600` `AF_UNIX` `owod.sock` inside a `0700` directory with `getpeereid` + `LOCAL_PEERPID` + `LOCAL_PEERTOKEN` verification. Always enforce `RULE-036` secret boundaries (never read or echo credentials, `.env*`, Keychain keys, or `machine.env` secret values).
 - **Functional State Ownership:** Published `StateTable` entries (`owo --state` / `owo_state`) are strictly read-only projections. Mutations happen only through actions declared in a service's `AbilityManifest` via `service.call` (`owo <service> <action>` or `owo_<service>_<action>`).
 - **Pillar 5 (100% Agent-User Action Parity):** UI (`OwO Mux`), CLI (`owo`), and agents (`owo mcp`) drive the exact same owning service through `owod.sock`.
+- **4-plane decision scoping:** keep status and lifecycle stops separate from user payloads (`.owoe` vaults, audio, transcripts) and from admin actions. Inspecting timing does not grant stop, payload, or admin rights.
+- **Bound approval previews:** show `(what changes, what remains cancellable, persisting effects)` bound to `(inputs, target, revision)`. If any of those drift, re-ask.
 
 ## 5. Shell Helpers & Session Integration
 
