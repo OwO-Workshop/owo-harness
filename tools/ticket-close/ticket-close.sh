@@ -150,104 +150,25 @@ append_ratchet_entries() {
   tmp_ratchet=""
 }
 
-sep='<<<end-of-comment>>>'
 comments_json=$(gh api --paginate --slurp "repos/${claim_repo}/issues/${issue}/comments") \
   || { echo "ticket-close: couldn't read the comments of #$issue" >&2; exit 4; }
-comments_py=$(cat <<'PY'
-import json
-import sys
-
-issue, sep = sys.argv[1], sys.argv[2]
-try:
-    raw = json.load(sys.stdin)
-except json.JSONDecodeError as err:
-    sys.stderr.write(f"ticket-close: invalid comments JSON for #{issue}: {err}\n")
-    sys.exit(4)
-
-if not isinstance(raw, list):
-    sys.stderr.write(f"ticket-close: expected JSON list of comments for #{issue}\n")
-    sys.exit(4)
-
-comments = []
-for item in raw:
-    if isinstance(item, list):
-        for entry in item:
-            if not isinstance(entry, dict):
-                sys.stderr.write(f"ticket-close: invalid comment entry for #{issue}\n")
-                sys.exit(4)
-            comments.append(entry)
-    elif isinstance(item, dict):
-        comments.append(item)
-    else:
-        sys.stderr.write(f"ticket-close: invalid comment entry for #{issue}\n")
-        sys.exit(4)
-
-out = []
-for entry in comments:
-    body = entry.get("body")
-    if body is None:
-        body = ""
-    if not isinstance(body, str):
-        sys.stderr.write(f"ticket-close: non-string comment body on #{issue}\n")
-        sys.exit(4)
-    out.append(f"{body}\n{sep}\n")
-sys.stdout.write("".join(out))
-PY
-)
-comments=$(printf '%s' "$comments_json" | python3 -c "$comments_py" "$issue" "$sep") || exit $?
+rollout_py="$script_dir/../ticket/rollout.py"
 
 labels=$(gh issue view "$issue" ${repo_args[@]+"${repo_args[@]}"} --json labels --jq '.labels[].name') \
   || { echo "ticket-close: couldn't read the labels of #$issue" >&2; exit 4; }
 
 # One line per reason the issue can't close yet; empty means it can.
-problems=$(printf '%s\n' "$comments" | awk -v sep="$sep" '
-  { sub(/\r$/, "") }
-  $0 == sep { in_rollout = 0; next }
-  /^## / { in_rollout = ($0 ~ /^## Rollout/); if (in_rollout) found = 1; next }
-  in_rollout && /^[ \t]*- \[[ xX-]\]/ {
-    line = $0; sub(/^[ \t]*- \[/, "", line)
-    mark = substr(line, 1, 1); rest = substr(line, 3)
-    if (match(rest, /[0-9]+/)) { n = substr(rest, RSTART, RLENGTH) + 0; if (!(n in tick)) tick[n] = mark }
-  }
-  /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] step [0-9]+:/ { split($3, a, ":"); logged[a[1] + 0] = 1 }
-  END {
-    if (!found) { print "no Rollout checklist found in any comment"; exit }
-    for (n = 1; n <= 12; n++) {
-      if (!(n in tick)) print "step " n ": not in the Rollout checklist"
-      else if (tick[n] == " ") print "step " n ": not ticked"
-      else if (tick[n] != "-" && !(n in logged)) print "step " n ": ticked but has no log comment"
-    }
-  }')
-
-if [ -n "$problems" ]; then
+inspect_rc=0
+inspect_out=$(printf '%s' "$comments_json" | python3 "$rollout_py" inspect-close "$issue") || inspect_rc=$?
+if [ "$inspect_rc" -eq 1 ]; then
   echo "ticket-close: #$issue stays open:" >&2
-  printf '%s\n' "$problems" | sed 's/^/  /' >&2
+  printf '%s\n' "$inspect_out" | sed 's/^/  /' >&2
   exit 1
 fi
-
-# Harvest ratchet-candidate and Step-6 bounce lines without date prefixes (so RULE-021 daily checks never false-match).
-ratchet_entries=$(printf '%s\n' "$comments" | awk -v sep="$sep" -v issue="$issue" '
-  { sub(/\r$/, "") }
-  $0 == sep { in_fence = 0; next }
-  /^[ \t]*```/ { in_fence = !in_fence; next }
-  in_fence { next }
-  {
-    line = $0
-    sub(/^[ \t]*([-*][ \t]+)?/, "", line)
-    sub(/[ \t]+$/, "", line)
-    if (line ~ /^ratchet-candidate:[ \t]*[^ \t]/) {
-      matched = 1
-    } else if (line ~ /^([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][ \t]+)?step 6: back to step 3/) {
-      sub(/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][ \t]+/, "", line)
-      matched = 1
-    } else {
-      matched = 0
-    }
-    if (matched) {
-      entry = "- #" issue " | " line
-      if (!(entry in seen)) { seen[entry] = 1; print entry }
-    }
-  }')
+if [ "$inspect_rc" -ne 0 ]; then
+  exit "$inspect_rc"
+fi
+ratchet_entries=$inspect_out
 
 step_labels=$(printf '%s\n' "$labels" | grep '^runbook:' || true)
 removed=$(printf '%s' "${step_labels:-none}" | tr '\n' ' ')

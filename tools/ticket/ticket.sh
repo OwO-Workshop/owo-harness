@@ -80,7 +80,9 @@ set_repo() {
   repo_api="$1"
 }
 
-ownership="$(cd "$(dirname "$0")" && pwd)/ownership.py"
+ticket_dir="$(cd "$(dirname "$0")" && pwd)"
+ownership="$ticket_dir/ownership.py"
+rollout_py="$ticket_dir/rollout.py"
 
 verify_claim() {
   local issue=$1; shift
@@ -176,103 +178,8 @@ cmd_tick() {
   comments_json=$(gh api --paginate --slurp "repos/${repo_api}/issues/${issue}/comments") \
     || { echo "ticket: couldn't read comments of #$issue" >&2; exit 4; }
 
-  local updated_out comment_id new_body py_script
-  py_script=$(cat <<'PY'
-import json
-import re
-import sys
-
-issue, step, na_reason = sys.argv[1], sys.argv[2], sys.argv[3]
-
-try:
-    raw = json.load(sys.stdin)
-except json.JSONDecodeError as err:
-    sys.stderr.write(f"ticket: invalid comments JSON for #{issue}: {err}\n")
-    sys.exit(4)
-
-if not isinstance(raw, list):
-    sys.stderr.write(f"ticket: expected JSON list of comments for #{issue}\n")
-    sys.exit(4)
-
-comments = []
-for item in raw:
-    if isinstance(item, list):
-        for entry in item:
-            if not isinstance(entry, dict):
-                sys.stderr.write(f"ticket: invalid comment entry for #{issue}\n")
-                sys.exit(4)
-            comments.append(entry)
-    elif isinstance(item, dict):
-        comments.append(item)
-    else:
-        sys.stderr.write(f"ticket: invalid comment entry for #{issue}\n")
-        sys.exit(4)
-
-step_re = re.compile(rf"^([ \t]*- \[)[ xX-](\][ \t]*{re.escape(step)}(?![0-9]).*)$")
-na_suffix_re = re.compile(r"[ \t]+\(n/a:.*\)$")
-rollout_comment = None
-
-for comment in comments:
-    body = comment.get("body")
-    if body is None:
-        body = ""
-    if not isinstance(body, str):
-        sys.stderr.write(f"ticket: non-string comment body on #{issue}\n")
-        sys.exit(4)
-    lines = body.replace("\r\n", "\n").split("\n")
-    in_fence = False
-    for line in lines:
-        if re.match(r"^[ \t]*```", line):
-            in_fence = not in_fence
-            continue
-        if not in_fence and re.match(r"^## Rollout", line):
-            rollout_comment = (comment.get("id"), lines)
-            break
-    if rollout_comment is not None:
-        break
-
-if rollout_comment is None:
-    sys.stderr.write(f"ticket: no ## Rollout checklist found on #{issue}\n")
-    sys.exit(1)
-
-cid, lines = rollout_comment
-if isinstance(cid, bool) or not isinstance(cid, int) or cid <= 0:
-    sys.stderr.write(f"ticket: invalid Rollout comment id on #{issue}: {cid!r}\n")
-    sys.exit(4)
-
-in_rollout = False
-in_fence = False
-matched = False
-mark = "-" if na_reason else "x"
-
-for idx, line in enumerate(lines):
-    if re.match(r"^[ \t]*```", line):
-        in_fence = not in_fence
-        continue
-    if in_fence:
-        continue
-    if re.match(r"^## ", line):
-        in_rollout = bool(re.match(r"^## Rollout", line))
-        continue
-    if in_rollout:
-        m = step_re.match(line)
-        if m:
-            suffix = na_suffix_re.sub("", m.group(2))
-            if na_reason:
-                suffix = f"{suffix} (n/a: {na_reason})"
-            lines[idx] = f"{m.group(1)}{mark}{suffix}"
-            matched = True
-            break
-
-if not matched:
-    sys.stderr.write(f"ticket: step {step} not found in ## Rollout on #{issue}\n")
-    sys.exit(1)
-
-# Trailing 'X' sentinel preserves trailing newlines across bash $() capture.
-sys.stdout.write(f"{cid}\n" + "\n".join(lines) + "X")
-PY
-  )
-  updated_out=$(printf '%s' "$comments_json" | python3 -c "$py_script" "$issue" "$step" "$na_reason") || exit $?
+  local updated_out comment_id new_body
+  updated_out=$(printf '%s' "$comments_json" | python3 "$rollout_py" tick "$issue" "$step" "$na_reason") || exit $?
 
   comment_id=${updated_out%%$'\n'*}
   new_body=${updated_out#*$'\n'}

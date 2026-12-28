@@ -317,6 +317,39 @@ fixture "extra=ratchet-candidate: remote slug -> Acme-Org-widget.md"
 (cd "$tmp/fake-repo" && bash "$here/ticket-close.sh" 7 >/dev/null)
 assert_file_contains "git remote derived audit file" "$OWO_HOME/audits/Acme-Org-widget.md" "- #7 | ratchet-candidate: remote slug -> Acme-Org-widget.md"
 
+# 11. Fenced Rollout examples, unanchored numbers, and delimiter lines cannot spoof close
+fixture
+python3 - "$tmp/comments.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+fenced = {
+    "id": 1,
+    "body": "```markdown\n## Rollout\n- [x] 1 example\n- [x] PR #2 unrelated\n- [-] 3 example\n```\n",
+}
+real = ["## Plan", "The fix.", "", "## Rollout", "- [ ] 1. Step", "- [ ] 2. Step", "- [x] PR #2 unrelated"]
+page1 = [fenced, {"id": 2, "body": "\n".join(real)}]
+page2 = [{"id": n + 10, "body": f"2026-12-01 step {n}: done"} for n in range(1, 13)]
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump([page1, page2], fh)
+PY
+expect "fenced example and PR #2 do not close" 1 "step 1: not ticked" -- 7 --repo o/r --dry-run
+expect "unanchored PR #2 leaves step 2 unticked" 1 "step 2: not ticked" -- 7 --repo o/r --dry-run
+
+fixture
+python3 - "$tmp/comments.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+lines = ["## Plan", "The fix.", "", "## Rollout"]
+for n in range(1, 14):
+    lines.append(f"- [x] {n}. Step")
+lines.insert(6, "<<<end-of-comment>>>")
+page1 = [{"id": 1, "body": "\n".join(lines)}]
+page2 = [{"id": n + 10, "body": f"2026-12-01 step {n}: done"} for n in range(1, 13)]
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump([page1, page2], fh)
+PY
+expect "delimiter line inside Rollout still closes" 0 "would close #7" -- 7 --repo o/r --dry-run
+
 # 10. Unsafe --repo slugs rejected
 rm -rf "$OWO_HOME"
 fixture "extra=ratchet-candidate: traversal -> reject"

@@ -31,13 +31,26 @@ SHELL_TOML_PARSER_FN_RE = re.compile(
 TOMLLIB_IMPORT_RE = re.compile(r"\bimport\s+tomllib\b|\bfrom\s+tomllib\s+import\b")
 INLINE_PY_C_START_RE = re.compile(r"\bpython3\b[^\n]*\s-c\s+'")
 INLINE_PY_HEREDOC_START_RE = re.compile(r"\bpython3\b[^\n]*<<-?\s*['\"]?([A-Za-z0-9_]+)['\"]?")
+INLINE_PY_TAG_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(PY|PYTHON)['\"]?")
+INLINE_PY_C_VAR_RE = re.compile(r"\bpython3\b[^\n]*\s-c\s+\"\$[A-Za-z_][A-Za-z0-9_]*\"")
 
 SKIP_DIRS = {".git", ".owo-spec", "target", "node_modules"}
 SHELL_SHEBANG_RE = re.compile(rb"^#!.*\b(?:ba)?sh\b")
 
 
+def _consume_heredoc(lines: list[str], idx: int, delim: str) -> tuple[int, int]:
+    """Counts body lines of a heredoc starting after `idx` and returns (loc, next_idx)."""
+    total = 0
+    idx += 1
+    n = len(lines)
+    while idx < n and lines[idx].strip() != delim:
+        total += 1
+        idx += 1
+    return total, idx + 1
+
+
 def count_inline_python_loc(source: str) -> int:
-    """Counts lines of Python embedded in a shell script via `python3 -c '...'` or heredocs."""
+    """Counts inline Python in shell scripts, including smuggled heredocs and `-c \"$var\"`."""
     lines = source.splitlines()
     total = 0
     idx = 0
@@ -49,13 +62,20 @@ def count_inline_python_loc(source: str) -> int:
             idx += 1
             continue
 
+        tag_match = INLINE_PY_TAG_HEREDOC_RE.search(line)
+        if tag_match:
+            loc, idx = _consume_heredoc(lines, idx, tag_match.group(1))
+            total += loc
+            continue
+
         heredoc_match = INLINE_PY_HEREDOC_START_RE.search(line)
         if heredoc_match:
-            delim = heredoc_match.group(1)
-            idx += 1
-            while idx < n and lines[idx].strip() != delim:
-                total += 1
-                idx += 1
+            loc, idx = _consume_heredoc(lines, idx, heredoc_match.group(1))
+            total += loc
+            continue
+
+        if INLINE_PY_C_VAR_RE.search(line):
+            total += 1
             idx += 1
             continue
 

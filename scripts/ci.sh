@@ -98,6 +98,12 @@ run_check() {
     section "Python AST bare-except gate"
     check_python_bare_except
 
+    section "Ticket Rollout unit tests"
+    python3 -m unittest discover -s tools/ticket -p 'test_*.py'
+
+    section "Artifact library unit tests"
+    python3 -m unittest discover -s tools/artifact -p 'test_*.py'
+
     section "Override governance ratchet (ADR-0001)"
     python3 scripts/check-override-ratchet.py
 

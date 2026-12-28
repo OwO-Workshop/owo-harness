@@ -106,4 +106,61 @@ live_logging_bak=""
 # 8. Restored live repo still passes
 python3 "$checker" --repo-root "$repo_root" >/dev/null
 
+# 9. Smuggled $(cat <<'PY') + python3 -c "$var" fails closed
+fx_cat="$tmp_dir/cat-smuggle"
+make_fixture "$fx_cat"
+mkdir -p "$fx_cat/tools/ticket"
+cat > "$fx_cat/tools/ticket/ticket.sh" <<'EOF'
+#!/bin/bash
+py=$(cat <<'PY'
+print("smuggled-cat-heredoc")
+print("second-line")
+PY
+)
+python3 -c "$py"
+EOF
+if python3 "$checker" --repo-root "$fx_cat" >/dev/null 2>&1; then
+    echo "FAIL: expected \$(cat <<'PY') smuggling to fail closed" >&2
+    exit 1
+fi
+
+# 10. Indirect "$py_bin" <<'PY' heredoc fails closed
+fx_pybin="$tmp_dir/pybin-smuggle"
+make_fixture "$fx_pybin"
+cat > "$fx_pybin/tools/artifact/artifact.sh" <<'EOF'
+#!/bin/bash
+py_bin=python3
+"$py_bin" - "$cfg" <<'PY'
+print("smuggled-py-bin-heredoc")
+print("second-line")
+PY
+EOF
+if python3 "$checker" --repo-root "$fx_pybin" >/dev/null 2>&1; then
+    echo "FAIL: expected \"\$py_bin\" <<'PY' smuggling to fail closed" >&2
+    exit 1
+fi
+
+# 11. Live ticket/artifact scripts report 0 inline Python LOC
+python3 - "$repo_root" <<'PY'
+import importlib.util
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location(
+    "check_override_ratchet", root / "scripts" / "check-override-ratchet.py"
+)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+for rel in (
+    "tools/ticket/ticket.sh",
+    "tools/ticket-close/ticket-close.sh",
+    "tools/artifact/artifact.sh",
+):
+    loc = mod.count_inline_python_loc((root / rel).read_text(encoding="utf-8"))
+    if loc != 0:
+        sys.stderr.write(f"FAIL: {rel} still has {loc} inline Python LOC\n")
+        sys.exit(1)
+PY
+
 echo "test-override-ratchet.sh: all checks passed."

@@ -1,6 +1,6 @@
 # artifact
 
-Opens an artifact (RULE-045 in `skills/artifact/SKILL.md`) - a URL or a self-contained HTML file - on the human's computer. One bash script, standard tools, macOS and Linux.
+Opens an artifact (RULE-045 in `skills/artifact/SKILL.md`) - a URL or a self-contained HTML file - on the human's computer. `artifact.sh` calls `artifact_lib.py` for harness.toml, `owo config get` JSON, and OwO Control open.
 
     artifact.sh open "<title>" <url-or-html-file>   store, log and open a new or updated artifact
     artifact.sh [latest]                            reopen the newest
