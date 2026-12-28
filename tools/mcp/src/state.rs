@@ -85,6 +85,10 @@ pub struct HarnessStateSnapshot {
     pub sessions: Vec<SessionSummary>,
     pub attention: AttentionCounts,
     pub usage: Option<UsageSummary>,
+    pub usage_status: String,
+    pub sessions_status: String,
+    pub last_confirmed_usage_epoch: Option<i64>,
+    pub config_revision: String,
 }
 
 /// Deterministically derives the canonical 6-state [`SummaryState`] for `owod`'s `StateTable`.
@@ -216,6 +220,10 @@ pub fn build_state_publish_params(
             "sessions": sessions,
             "attention": snapshot.attention,
             "usage": snapshot.usage,
+            "usage_status": snapshot.usage_status,
+            "sessions_status": snapshot.sessions_status,
+            "last_confirmed_usage_epoch": snapshot.last_confirmed_usage_epoch,
+            "config_revision": snapshot.config_revision,
         });
         if contains_secret_payload(&payload_val) {
             return Err(CtlError::Remote(ErrorObject::new(
@@ -417,6 +425,48 @@ pub fn snapshot_from_monitor_json(
         .and_then(Value::as_u64)
         .unwrap_or(now_epoch);
 
+    let sources = val.get("sources").and_then(Value::as_object);
+    let usage_status = sources
+        .and_then(|s| s.get("usage"))
+        .and_then(Value::as_object)
+        .and_then(|u| u.get("status"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| match usage.as_ref() {
+            None => "missing".to_string(),
+            Some(u) if u.stale => "stale".to_string(),
+            Some(_) => "ok".to_string(),
+        });
+    let sessions_status = sources
+        .and_then(|s| s.get("sessions"))
+        .and_then(Value::as_object)
+        .and_then(|s| s.get("status"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if val.get("active_sessions").is_some() {
+                "ok".to_string()
+            } else {
+                "unconfigured".to_string()
+            }
+        });
+    let last_confirmed_usage_epoch = sources
+        .and_then(|s| s.get("usage"))
+        .and_then(Value::as_object)
+        .and_then(|u| u.get("last_confirmed_epoch"))
+        .and_then(Value::as_i64)
+        .or_else(|| usage.as_ref().and_then(|u| u.epoch));
+    let config_revision = val
+        .get("config_revision")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            sources
+                .and_then(|s| s.get("config_revision"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("default")
+        .to_string();
+
     HarnessStateSnapshot {
         timestamp_epoch,
         degraded,
@@ -424,6 +474,10 @@ pub fn snapshot_from_monitor_json(
         sessions,
         attention: AttentionCounts::new(pending_approvals, stalled_sessions),
         usage,
+        usage_status,
+        sessions_status,
+        last_confirmed_usage_epoch,
+        config_revision,
     }
 }
 
@@ -473,6 +527,10 @@ mod tests {
                 pace: Some(4),
                 stale: false,
             }),
+            usage_status: "ok".to_string(),
+            sessions_status: "unconfigured".to_string(),
+            last_confirmed_usage_epoch: Some(1_699_999_950),
+            config_revision: "default".to_string(),
         }
     }
 

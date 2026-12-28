@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use harness_core::usage::UsageSummary;
+use harness_core::config_edit::content_hash;
+use harness_core::usage::{USAGE_STALE_SECS, UsageSummary};
 use serde::Serialize;
 use sysinfo::{Disks, ProcessesToUpdate, System};
 
@@ -58,6 +59,7 @@ pub(crate) fn collect_snapshot_json(
     machine: &crate::config::MachineConfig,
     home: &Path,
     projects_dir: &Path,
+    config_dir: Option<&Path>,
 ) -> String {
     let session_logs_glob = machine.session_logs_glob.as_deref();
     let project_markers = &harness.monitor.project_markers;
@@ -103,7 +105,7 @@ pub(crate) fn collect_snapshot_json(
 
     let per_core_pct: Vec<f32> = sys.cpus().iter().map(sysinfo::Cpu::cpu_usage).collect();
     let memory_by_process = collect_memory_by_process(&sys);
-    let disk_by_project = collect_disk_by_project_bounded(projects_dir, project_markers);
+    let (disk_by_project, disk_status) = collect_disk_by_project_bounded(projects_dir, project_markers);
     let network = collect_network_snapshot(&sys, &net_rates, ai_keywords);
     let keep_awake = detect_keep_awake_state(
         keep_awake_enabled,
@@ -125,6 +127,8 @@ pub(crate) fn collect_snapshot_json(
         .collect();
 
     let usage = read_usage(usage_tsv_path);
+    let (usage_status, last_confirmed_epoch) = classify_usage(usage_tsv_path, usage.as_ref());
+    let sessions_configured = session_logs_glob.is_some();
     let active_sessions = session_logs_glob
         .map(|glob| scan_sessions(glob, home))
         .unwrap_or_default();
@@ -133,6 +137,15 @@ pub(crate) fn collect_snapshot_json(
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let sources = SnapshotSources {
+        usage_status,
+        usage_last_confirmed_epoch: last_confirmed_epoch,
+        sessions_status: if sessions_configured { "ok" } else { "unconfigured" },
+        sessions_configured,
+        sessions_last_scan_epoch: now_epoch,
+        disk_status: disk_status.as_str(),
+        config_revision: harness_config_revision(config_dir),
+    };
 
     format_snapshot_json(
         now_epoch,
@@ -150,7 +163,63 @@ pub(crate) fn collect_snapshot_json(
         keep_awake,
         usage.as_ref(),
         &active_sessions,
+        &sources,
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiskScanStatus {
+    Ok,
+    TimedOut,
+    Unavailable,
+}
+
+impl DiskScanStatus {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::TimedOut => "timed_out",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+pub(crate) struct SnapshotSources {
+    usage_status: &'static str,
+    usage_last_confirmed_epoch: Option<i64>,
+    sessions_status: &'static str,
+    sessions_configured: bool,
+    sessions_last_scan_epoch: u64,
+    disk_status: &'static str,
+    config_revision: String,
+}
+
+fn classify_usage(
+    path: Option<&Path>,
+    usage: Option<&UsageSummary>,
+) -> (&'static str, Option<i64>) {
+    let Some(path) = path else {
+        return ("missing", None);
+    };
+    match std::fs::symlink_metadata(path) {
+        Err(_) => ("missing", None),
+        Ok(_) => match usage {
+            None => ("unreadable", None),
+            Some(summary) if summary.stale => ("stale", summary.epoch),
+            Some(summary) => ("ok", summary.epoch),
+        },
+    }
+}
+
+fn harness_config_revision(config_dir: Option<&Path>) -> String {
+    let Some(dir) = config_dir else {
+        return "default".to_string();
+    };
+    let path = dir.join("harness.toml");
+    match std::fs::read(&path) {
+        Ok(bytes) => content_hash(&bytes),
+        Err(_) => "default".to_string(),
+    }
 }
 
 fn collect_memory_by_process(sys: &System) -> Vec<ProcessMemEntry> {
@@ -220,11 +289,11 @@ fn collect_network_snapshot(
     }
 }
 
-fn collect_disk_by_project_bounded(root: &Path, markers: &[String]) -> DirUsage {
+fn collect_disk_by_project_bounded(root: &Path, markers: &[String]) -> (DirUsage, DiskScanStatus) {
     let mut projects: Vec<PathBuf> = Vec::new();
     find_projects(root, 0, markers, &mut projects);
     if projects.is_empty() {
-        return Vec::new();
+        return (Vec::new(), DiskScanStatus::Ok);
     }
     let root_str = root.to_string_lossy().into_owned();
     let Ok(mut child) = Command::new("du")
@@ -235,7 +304,7 @@ fn collect_disk_by_project_bounded(root: &Path, markers: &[String]) -> DirUsage 
         .stderr(Stdio::null())
         .spawn()
     else {
-        return Vec::new();
+        return (Vec::new(), DiskScanStatus::Unavailable);
     };
 
     let stdout_handle = child.stdout.take().map(|stdout| {
@@ -257,11 +326,11 @@ fn collect_disk_by_project_bounded(root: &Path, markers: &[String]) -> DirUsage 
                     if let Some(handle) = stdout_handle {
                         let _ = handle.join();
                     }
-                    return Vec::new();
+                    return (Vec::new(), DiskScanStatus::TimedOut);
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Err(_) => return Vec::new(),
+            Err(_) => return (Vec::new(), DiskScanStatus::Unavailable),
         }
     }
 
@@ -270,7 +339,7 @@ fn collect_disk_by_project_bounded(root: &Path, markers: &[String]) -> DirUsage 
         .unwrap_or_default();
     let mut usage = parse_du(&buf, &root_str);
     usage.sort_by_key(|(_, bytes_used)| std::cmp::Reverse(*bytes_used));
-    usage
+    (usage, DiskScanStatus::Ok)
 }
 
 fn detect_keep_awake_state(
@@ -325,6 +394,35 @@ struct SnapshotPayload<'a> {
     network: NetworkPayload<'a>,
     agent_usage: Option<AgentUsagePayload<'a>>,
     active_sessions: Vec<SessionPayload<'a>>,
+    sources: SourcesPayload<'a>,
+    config_revision: &'a str,
+}
+
+#[derive(Serialize)]
+struct SourcesPayload<'a> {
+    usage: UsageSourcePayload,
+    sessions: SessionsSourcePayload,
+    disk_by_project: DiskSourcePayload<'a>,
+    config_revision: &'a str,
+}
+
+#[derive(Serialize)]
+struct UsageSourcePayload {
+    status: &'static str,
+    last_confirmed_epoch: Option<i64>,
+    stale_after_secs: i64,
+}
+
+#[derive(Serialize)]
+struct SessionsSourcePayload {
+    status: &'static str,
+    configured: bool,
+    last_scan_epoch: u64,
+}
+
+#[derive(Serialize)]
+struct DiskSourcePayload<'a> {
+    status: &'a str,
 }
 
 #[derive(Serialize)]
@@ -427,6 +525,7 @@ pub(crate) fn format_snapshot_json(
     keep_awake: &str,
     usage: Option<&UsageSummary>,
     sessions: &[sessions::Session],
+    sources: &SnapshotSources,
 ) -> String {
     let payload = SnapshotPayload {
         source: "owo-monitor",
@@ -509,6 +608,23 @@ pub(crate) fn format_snapshot_json(
                 label: &s.label,
             })
             .collect(),
+        sources: SourcesPayload {
+            usage: UsageSourcePayload {
+                status: sources.usage_status,
+                last_confirmed_epoch: sources.usage_last_confirmed_epoch,
+                stale_after_secs: USAGE_STALE_SECS,
+            },
+            sessions: SessionsSourcePayload {
+                status: sources.sessions_status,
+                configured: sources.sessions_configured,
+                last_scan_epoch: sources.sessions_last_scan_epoch,
+            },
+            disk_by_project: DiskSourcePayload {
+                status: sources.disk_status,
+            },
+            config_revision: &sources.config_revision,
+        },
+        config_revision: &sources.config_revision,
     };
 
     serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
@@ -564,6 +680,15 @@ mod tests {
             cwd: "/work/\"quoted\"".to_string(),
             label: "line1\nline2".to_string(),
         }];
+        let sources = SnapshotSources {
+            usage_status: "ok",
+            usage_last_confirmed_epoch: Some(1_700_000_000),
+            sessions_status: "ok",
+            sessions_configured: true,
+            sessions_last_scan_epoch: 1_700_000_123,
+            disk_status: "ok",
+            config_revision: "default".to_string(),
+        };
         let json = format_snapshot_json(
             1_700_000_123,
             15.5,
@@ -580,6 +705,7 @@ mod tests {
             "Native",
             Some(&usage),
             &sess,
+            &sources,
         );
         let parsed: Value = serde_json::from_str(&json)?;
         assert_eq!(parsed["source"], "owo-monitor");
@@ -594,6 +720,51 @@ mod tests {
         assert_eq!(parsed["agent_usage"]["stale"], false);
         assert_eq!(parsed["active_sessions"][0]["cwd"], "/work/\"quoted\"");
         assert_eq!(parsed["active_sessions"][0]["label"], "line1\nline2");
+        assert_eq!(parsed["sources"]["usage"]["status"], "ok");
+        assert_eq!(parsed["sources"]["sessions"]["status"], "ok");
+        assert_eq!(parsed["sources"]["disk_by_project"]["status"], "ok");
+        assert_eq!(parsed["config_revision"], "default");
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_sources_distinguish_unconfigured_timeout_and_stale_usage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let sources = SnapshotSources {
+            usage_status: "stale",
+            usage_last_confirmed_epoch: Some(1_699_000_000),
+            sessions_status: "unconfigured",
+            sessions_configured: false,
+            sessions_last_scan_epoch: 1_700_000_123,
+            disk_status: "timed_out",
+            config_revision: "default".to_string(),
+        };
+        let json = format_snapshot_json(
+            1_700_000_123,
+            0.0,
+            &[],
+            1,
+            1,
+            0,
+            0,
+            &[],
+            &SiliconMetrics::default(),
+            &[],
+            &[],
+            &NetworkSnapshot::default(),
+            "Inactive",
+            None,
+            &[],
+            &sources,
+        );
+        let parsed: Value = serde_json::from_str(&json)?;
+        assert_eq!(parsed["sources"]["sessions"]["status"], "unconfigured");
+        assert_eq!(parsed["sources"]["sessions"]["configured"], false);
+        assert_eq!(parsed["active_sessions"].as_array().map(Vec::len), Some(0));
+        assert_eq!(parsed["sources"]["disk_by_project"]["status"], "timed_out");
+        assert_eq!(parsed["disk_by_project"].as_array().map(Vec::len), Some(0));
+        assert_eq!(parsed["sources"]["usage"]["status"], "stale");
+        assert_eq!(parsed["sources"]["usage"]["last_confirmed_epoch"], 1_699_000_000);
         Ok(())
     }
 }

@@ -95,6 +95,17 @@ EOF
 
 `AGENT SESSIONS` populates when `SESSION_LOGS_GLOB` is set and a session is active. `AGENT USAGE` populates once `tools/statusline/statusline.py` is wired.
 
+## Monitoring-agent contract
+
+A monitoring agent answers four questions from `--snapshot` without treating missing telemetry as healthy:
+
+1. **Question:** is usage, session, or disk telemetry currently confirmed?
+2. **Deadline rule:** usage is stale after `sources.usage.stale_after_secs` (`USAGE_STALE_SECS`); disk scan times out after 2 s.
+3. **Confirmation source:** `agent_usage`, `active_sessions`, and `disk_by_project` plus `config_revision`.
+4. **Source liveness:** `sources.usage.status` (`ok`/`stale`/`missing`/`unreadable`), `sources.sessions.status` (`ok`/`unconfigured`), `sources.disk_by_project.status` (`ok`/`timed_out`/`unavailable`). Unconfigured sessions are not zero live sessions. A timed-out disk scan is not an empty project list. Stale usage keeps `last_confirmed_epoch`.
+
+`AGENT SESSIONS` token counts are raw telemetry, not behavioral context-drift checks.
+
 ## Uninstall
 
 ```bash

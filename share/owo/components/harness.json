@@ -18,5 +18,35 @@
       "SuccessfulExit": false
     },
     "run_at_load": true
+  },
+  "doctor": {
+    "bin_rel": "libexec/owo-sync",
+    "args": ["--doctor"],
+    "supports_fix": false,
+    "checks": [
+      {
+        "id": "harness_mcp",
+        "kind": "path_exists",
+        "target_rel": "libexec/owo-harness-mcp",
+        "fix_hint": "Run owo harness sync to restore libexec/owo-harness-mcp."
+      },
+      {
+        "id": "owo_sync",
+        "kind": "path_exists",
+        "target_rel": "libexec/owo-sync",
+        "fix_hint": "Run owo harness sync to restore libexec/owo-sync."
+      },
+      {
+        "id": "owo_monitor",
+        "kind": "path_exists",
+        "target_rel": "libexec/owo-monitor",
+        "fix_hint": "Run owo harness sync to restore libexec/owo-monitor."
+      }
+    ]
+  },
+  "settings_meta": {
+    "category": "Harness",
+    "order": 10,
+    "x-owo-scope": "global"
   }
 }

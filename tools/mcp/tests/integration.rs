@@ -212,30 +212,14 @@ fn read_only_tools_inspect_harness_and_monitor_snapshot() -> Result<(), Box<dyn 
     )?;
     assert!(read_res.get("content").and_then(Value::as_str).unwrap_or("").contains("RULE-025"));
 
-    // owo_harness_list_audits & owo_harness_list_artifacts
-    let audits_res = ctx.execute_tool("owo_harness_list_audits", &json!({}))?;
-    let audits_json = Value::Object(audits_res);
-    assert_eq!(
-        audits_json
-            .get("audits")
-            .and_then(Value::as_array)
-            .map(Vec::len),
-        Some(1)
-    );
-
-    let artifacts_res = ctx.execute_tool("owo_harness_list_artifacts", &json!({ "limit": 10 }))?;
-    let artifacts_json = Value::Object(artifacts_res);
-    assert_eq!(
-        artifacts_json.get("latest_html_exists"),
-        Some(&Value::Bool(true))
-    );
-    assert_eq!(
-        artifacts_json
-            .get("entries")
-            .and_then(Value::as_array)
-            .map(Vec::len),
-        Some(1)
-    );
+    // Retired list_audits / list_artifacts stay unknown; list_docs covers audits.
+    assert!(ctx.execute_tool("owo_harness_list_audits", &json!({})).is_err());
+    assert!(ctx.execute_tool("owo_harness_list_artifacts", &json!({ "limit": 10 })).is_err());
+    let docs_audits = docs_json
+        .get("audits")
+        .and_then(Value::as_array)
+        .ok_or("missing audits array")?;
+    assert!(docs_audits.iter().any(|v| v.as_str().is_some_and(|p| p.contains("sample.md"))));
 
     // owo_harness_monitor_snapshot with fallback usage.txt (no monitor binary configured)
     let snap_res = ctx.execute_tool("owo_harness_monitor_snapshot", &json!({}))?;
@@ -399,10 +383,9 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
 
     // Requesting an allowlisted Zone A script action stages a Micro-Approval Card and never executes.
     let act_res = ctx.execute_tool(
-        "owo_harness_request_script_action",
+        "owo_harness_sync",
         &json!({
-            "action": "sync",
-            "args": ["--check"],
+            "dry_run": true,
             "reason": "Check harness sync"
         }),
     );
@@ -431,15 +414,15 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
     // Shell metacharacters and non-allowlisted actions are rejected.
     assert!(
         ctx.execute_tool(
-            "owo_harness_request_script_action",
-            &json!({ "action": "sync", "args": ["foo; rm -rf /"] }),
+            "owo_harness_sync",
+            &json!({ "repo": "foo; rm -rf /" }),
         )
         .is_err()
     );
     assert!(
         ctx.execute_tool(
             "owo_harness_request_script_action",
-            &json!({ "action": "arbitrary_shell" }),
+            &json!({ "action": "sync" }),
         )
         .is_err()
     );
@@ -565,22 +548,25 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
     let ka_on_json = Value::Object(ka_on);
     assert_eq!(ka_on_json["configured_enabled"], json!(true));
 
-    // 3. Real request_script_action across all 5 allowlisted actions.
-    for (act, args) in [
-        ("sync", json!(["--dry-run"])),
-        ("artifact_open", json!(["My Plan", "/tmp/a.html"])),
-        ("ticket_close", json!(["137"])),
-        ("new_ticket", json!(["--no-launch", "Fix login"])),
-        ("new_chat", json!(["--no-launch", "Quick chat"])),
+    // 3. Dedicated tools replace retired request_script_action.
+    assert!(
+        ctx.execute_tool("owo_harness_request_script_action", &json!({ "action": "sync" }))
+            .is_err()
+    );
+    let artifact_target = tmp.path().join("a.html");
+    fs::write(&artifact_target, "<html></html>")?;
+    let artifact_target = artifact_target.to_string_lossy().into_owned();
+    for (tool, payload) in [
+        ("owo_harness_sync", json!({ "dry_run": true })),
+        ("owo_harness_artifact", json!({ "subcommand": "open", "title": "My Plan", "target": artifact_target })),
+        ("owo_harness_ticket", json!({ "subcommand": "close", "issue": 137, "dry_run": true })),
+        ("owo_harness_new_ticket", json!({ "request": "Fix login", "no_launch": true })),
+        ("owo_harness_new_chat", json!({ "description": "Quick chat", "no_launch": true })),
     ] {
-        let res = ctx.execute_tool(
-            "owo_harness_request_script_action",
-            &json!({ "action": act, "args": args }),
-        )?;
+        let res = ctx.execute_tool(tool, &payload)?;
         let out = Value::Object(res);
-        assert_eq!(out["status"], json!("executed"), "action {act}");
-        assert_eq!(out["executed"], json!(true), "action {act}");
-        assert_eq!(out["ok"], json!(true), "action {act}");
+        assert_eq!(out["executed"], json!(true), "tool {tool}");
+        assert_eq!(out["ok"], json!(true), "tool {tool}");
     }
 
     // 4. Real sync across all modes + --repo.
@@ -609,6 +595,7 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
     // 5. Real ticket (all 12 Mechanism A + runbook subcommands).
     for (sub, payload) in [
         ("survey", json!({ "subcommand": "survey", "include_others": true })),
+        ("file", json!({ "subcommand": "file", "title": "Sample", "body": "Plan body", "repo": "OwO-Workshop/owo-harness" })),
         ("claim", json!({ "subcommand": "claim", "issue": 137, "ttl": 60, "actor": "ck@host/a1b2c3d4", "repo": "OwO-Workshop/owo-harness" })),
         ("handoff", json!({ "subcommand": "handoff", "issue": 137, "driver": "ck@host/drv00001", "to": "ck@host/wrk00002", "force_reason": "merge train" })),
         ("renew", json!({ "subcommand": "renew", "issue": 137, "ttl": 90 })),
@@ -619,6 +606,7 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
         ("tick", json!({ "subcommand": "tick", "issue": 137, "step": 3, "log": "done", "next": 4 })),
         ("block", json!({ "subcommand": "block", "issue": 137, "blocker": 136 })),
         ("needs-human", json!({ "subcommand": "needs-human", "issue": 137, "message": "Please check" })),
+        ("close", json!({ "subcommand": "close", "issue": 137, "dry_run": true })),
         ("ensure-labels", json!({ "subcommand": "ensure-labels" })),
     ] {
         let res = ctx.execute_tool("owo_harness_ticket", &payload)?;
@@ -1120,13 +1108,13 @@ fn typed_errors_do_not_classify_from_caller_keywords() -> Result<(), Box<dyn Err
 }
 
 #[test]
-fn print_tools_and_ability_manifest_share_sixteen_action_registry() -> Result<(), Box<dyn Error>> {
+fn print_tools_and_ability_manifest_share_thirteen_action_registry() -> Result<(), Box<dyn Error>> {
     let defs = HarnessContext::tool_definitions();
-    assert_eq!(defs.len(), 16);
+    assert_eq!(defs.len(), 13);
     let specs = owo_harness_mcp::tools::action_specs();
-    assert_eq!(specs.len(), 16);
+    assert_eq!(specs.len(), 13);
     let manifest = build_ability_manifest();
-    assert_eq!(manifest.commands.len(), 16);
+    assert_eq!(manifest.commands.len(), 13);
     for spec in specs {
         let def = defs
             .iter()

@@ -144,7 +144,7 @@ pub(crate) fn is_privileged_action(
     args: &Map<String, Value>,
 ) -> Result<bool, String> {
     match action {
-        "propose_config_edit" | "request_script_action" | "proof" | "new_ticket" | "new_chat" => {
+        "propose_config_edit" | "proof" | "new_ticket" | "new_chat" => {
             Ok(true)
         }
         "ticket" => {
@@ -256,15 +256,6 @@ pub(crate) fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncReques
         repo,
     })
 }
-
-/// Allowlisted Zone A harness actions executed after the unified authorization gate.
-const ALLOWED_SCRIPT_ACTIONS: &[&str] = &[
-    "sync",
-    "artifact_open",
-    "ticket_close",
-    "new_ticket",
-    "new_chat",
-];
 
 /// Allowlisted non-secret `harness.toml` dotted keys for `owo_harness_propose_config_edit`.
 const ALLOWED_CONFIG_KEYS: &[&str] = &[
@@ -443,38 +434,6 @@ impl HarnessContext {
                 destructive: false,
             },
             ServiceToolDef {
-                name: "owo_harness_list_audits".to_string(),
-                description: "List audit log files in $OWO_HOME/audits/ with size and modified timestamp metadata (read-only).".to_string(),
-                input_schema: json!({
-                    "$schema": DRAFT_2020_12_SCHEMA,
-                    "type": "object",
-                    "properties": {},
-                    "additionalProperties": false
-                }),
-                read_only: true,
-                destructive: false,
-            },
-            ServiceToolDef {
-                name: "owo_harness_list_artifacts".to_string(),
-                description: "List recorded local artifact metadata from $OWO_HOME/artifacts/log.tsv and latest.html status (read-only).".to_string(),
-                input_schema: json!({
-                    "$schema": DRAFT_2020_12_SCHEMA,
-                    "type": "object",
-                    "properties": {
-                        "limit": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": 200,
-                            "default": 50,
-                            "description": "Optional max number of recent artifact entries to return (default 50)."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
-                read_only: true,
-                destructive: false,
-            },
-            ServiceToolDef {
                 name: "owo_harness_monitor_snapshot".to_string(),
                 description: "Capture a read-only OwO Monitor telemetry snapshot (CPU, memory, Apple Silicon IOReport metrics, disks, agent usage cache, active sessions).".to_string(),
                 input_schema: json!({
@@ -519,37 +478,6 @@ impl HarnessContext {
                         }
                     },
                     "required": ["key", "value"],
-                    "additionalProperties": false
-                }),
-                read_only: false,
-                destructive: true,
-            },
-            ServiceToolDef {
-                name: "owo_harness_request_script_action".to_string(),
-                description: "Request an allowlisted Zone A harness action (default-open allow; stages a Pillar 5 Micro-Approval Card when opted into prompt-user).".to_string(),
-                input_schema: json!({
-                    "$schema": DRAFT_2020_12_SCHEMA,
-                    "type": "object",
-                    "properties": {
-                        "action": {
-                            "type": "string",
-                            "enum": ALLOWED_SCRIPT_ACTIONS,
-                            "description": "Allowlisted Zone A harness action name."
-                        },
-                        "args": {
-                            "type": "array",
-                            "items": { "type": "string", "maxLength": 256 },
-                            "maxItems": 16,
-                            "default": [],
-                            "description": "Optional validated arguments for the staged action."
-                        },
-                        "reason": {
-                            "type": "string",
-                            "maxLength": 256,
-                            "description": "Short rationale displayed on the Micro-Approval Card."
-                        }
-                    },
-                    "required": ["action"],
                     "additionalProperties": false
                 }),
                 read_only: false,
@@ -656,14 +584,14 @@ impl HarnessContext {
             },
             ServiceToolDef {
                 name: "owo_harness_ticket".to_string(),
-                description: "Run ticket.sh operations (survey, claim, handoff, renew, release, verify, who, step, tick, block, needs-human, ensure-labels).".to_string(),
+                description: "Run ticket.sh (file, survey, claim, handoff, renew, release, verify, who, step, tick, block, needs-human, close, ensure-labels).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {
                         "subcommand": {
                             "type": "string",
-                            "enum": ["survey", "claim", "handoff", "renew", "release", "verify", "who", "step", "tick", "block", "needs-human", "ensure-labels"],
+                            "enum": ["file", "survey", "claim", "handoff", "renew", "release", "verify", "who", "step", "tick", "block", "needs-human", "close", "ensure-labels"],
                             "description": "ticket.sh subcommand to execute."
                         },
                         "issue": {
@@ -755,6 +683,23 @@ impl HarnessContext {
                             "type": "boolean",
                             "default": false,
                             "description": "Include non-authored issues/PRs in survey (--include-others)."
+                        },
+                        "title": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256,
+                            "description": "Issue title required for ticket file (--title)."
+                        },
+                        "body": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 8192,
+                            "description": "Issue body required for ticket file (--body)."
+                        },
+                        "dry_run": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Preview ticket close without closing (--dry-run)."
                         },
                         "gc": {
                             "type": "boolean",
@@ -1005,14 +950,12 @@ impl HarnessContext {
         self.authorize_and_dispatch(name, arguments, None, None)
     }
 
-    /// Single authorization + dispatch gate shared by Control and the direct Rust API.
-    pub fn authorize_and_dispatch(
+    /// Validates secrets, schema, and `mcp-policy.toml` without consuming a Pillar 5 token.
+    pub fn preflight_invoke(
         &self,
         name: &str,
         arguments: &Value,
-        approval_token: Option<&str>,
-        approvals_dir: Option<&Path>,
-    ) -> Result<ActionOutput, HarnessError> {
+    ) -> Result<InvokePreflight, HarnessError> {
         if contains_secret_payload(arguments) {
             return Err(HarnessError::secret_rejected(
                 "refused secret path or credential payload under RULE-036",
@@ -1040,6 +983,25 @@ impl HarnessContext {
             }
             McpPolicyTier::ReadOnly | McpPolicyTier::PromptUser | McpPolicyTier::Allow => {}
         }
+        Ok(InvokePreflight {
+            action: action.to_string(),
+            is_privileged,
+            policy_tier: effective,
+        })
+    }
+
+    /// Single authorization + dispatch gate shared by Control and the direct Rust API.
+    pub fn authorize_and_dispatch(
+        &self,
+        name: &str,
+        arguments: &Value,
+        approval_token: Option<&str>,
+        approvals_dir: Option<&Path>,
+    ) -> Result<ActionOutput, HarnessError> {
+        let preflight = self.preflight_invoke(name, arguments)?;
+        let action = preflight.action.as_str();
+        let args_obj = expect_object_args(arguments).map_err(HarnessError::from)?;
+        let effective = preflight.policy_tier;
 
         if effective == McpPolicyTier::PromptUser {
             let command = format!("{SERVICE_NAME}.{action}");
@@ -1107,25 +1069,8 @@ impl HarnessContext {
                     .ok_or_else(|| "missing required string argument 'path'".to_string())?;
                 self.tool_read_doc(rel)
             }
-            "list_audits" => self.tool_list_audits(),
-            "list_artifacts" => {
-                let limit = match args_obj.get("limit") {
-                    None => 50usize,
-                    Some(v) => {
-                        let n = v
-                            .as_u64()
-                            .ok_or_else(|| "'limit' must be a positive integer".to_string())?;
-                        if !(1..=200).contains(&n) {
-                            return Err("'limit' must be between 1 and 200".to_string());
-                        }
-                        n as usize
-                    }
-                };
-                self.tool_list_artifacts(limit)
-            }
             "monitor_snapshot" => self.tool_monitor_snapshot(),
             "propose_config_edit" => self.tool_propose_config_edit(args_obj, authorized),
-            "request_script_action" => self.tool_request_script_action(args_obj, authorized),
             "sync" => self.tool_sync(args_obj, authorized),
             "keep_awake" => self.tool_keep_awake(args_obj, authorized),
             "ticket" => self.tool_ticket(args_obj, authorized),
@@ -1204,87 +1149,6 @@ impl HarnessContext {
     fn tool_read_doc(&self, rel: &str) -> Result<ActionOutput, String> {
         let body = read_safe_doc(&self.owo_home, rel)?;
         json_ok(&json!({ "content": body }))
-    }
-
-    fn tool_list_audits(&self) -> Result<ActionOutput, String> {
-        let dir = self.owo_home.join("audits");
-        let mut audits = Vec::new();
-        if let Ok(meta) = fs::symlink_metadata(&dir)
-            && !meta.file_type().is_symlink()
-            && meta.is_dir()
-            && let Ok(entries) = fs::read_dir(&dir)
-        {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Ok(file_meta) = fs::symlink_metadata(&path) else {
-                    continue;
-                };
-                if file_meta.file_type().is_symlink() || !file_meta.is_file() {
-                    continue;
-                }
-                let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-                    continue;
-                };
-                if is_secret_path(Path::new(&name)) {
-                    continue;
-                }
-                let modified_epoch = file_meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs());
-                audits.push(json!({
-                    "name": name,
-                    "path": format!("audits/{name}"),
-                    "size_bytes": file_meta.len(),
-                    "modified_epoch": modified_epoch,
-                }));
-            }
-        }
-        audits.sort_by(|a, b| {
-            a.get("name")
-                .and_then(Value::as_str)
-                .cmp(&b.get("name").and_then(Value::as_str))
-        });
-        json_ok(&json!({ "audits": audits }))
-    }
-
-    fn tool_list_artifacts(&self, limit: usize) -> Result<ActionOutput, String> {
-        let artifacts_dir = self.owo_home.join("artifacts");
-        let latest_exists = fs::symlink_metadata(artifacts_dir.join("latest.html"))
-            .map(|m| !m.file_type().is_symlink() && m.is_file())
-            .unwrap_or(false);
-
-        let mut entries = Vec::new();
-        let log_path = artifacts_dir.join("log.tsv");
-        if let Ok(meta) = fs::symlink_metadata(&log_path)
-            && !meta.file_type().is_symlink()
-            && meta.is_file()
-            && meta.len() <= MAX_DOC_BYTES as u64
-            && let Ok(raw) = fs::read_to_string(&log_path)
-        {
-            for line in raw.lines().rev() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let cols: Vec<&str> = trimmed.split('\t').collect();
-                entries.push(json!({
-                    "timestamp": cols.first().copied().unwrap_or(""),
-                    "title": cols.get(1).copied().unwrap_or(""),
-                    "target": cols.get(2).copied().unwrap_or(""),
-                }));
-                if entries.len() >= limit {
-                    break;
-                }
-            }
-        }
-
-        json_ok(&json!({
-            "artifacts_dir_exists": artifacts_dir.is_dir(),
-            "latest_html_exists": latest_exists,
-            "entries": entries,
-        }))
     }
 
     /// Collects the canonical monitor telemetry snapshot JSON (`owo-monitor --snapshot` when
@@ -1371,6 +1235,15 @@ impl HarnessContext {
         );
         let now_i64 = i64::try_from(now_epoch).unwrap_or(i64::MAX);
         let usage = read_usage_summary(&usage_path, now_i64);
+        let usage_status = match usage.as_ref() {
+            None if usage_path.exists() => "unreadable",
+            None => "missing",
+            Some(u) if u.stale => "stale",
+            Some(_) => "ok",
+        };
+        let last_confirmed_epoch = usage.as_ref().and_then(|u| u.epoch);
+        let config_revision =
+            current_config_revision(&self.config_dir).unwrap_or_else(|_| "default".to_string());
         let snapshot = json!({
             "source": "owo-harness-mcp-fallback",
             "monitor_binary_found": bin_found,
@@ -1378,6 +1251,23 @@ impl HarnessContext {
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "agent_usage": usage,
+            "config_revision": config_revision,
+            "sources": {
+                "usage": {
+                    "status": usage_status,
+                    "last_confirmed_epoch": last_confirmed_epoch,
+                    "stale_after_secs": crate::state::USAGE_STALE_SECS,
+                },
+                "sessions": {
+                    "status": "unconfigured",
+                    "configured": false,
+                    "last_scan_epoch": now_epoch,
+                },
+                "disk_by_project": {
+                    "status": "unavailable",
+                },
+                "config_revision": config_revision,
+            },
         });
         MonitorSnapshotRecord {
             snapshot,
@@ -1453,81 +1343,6 @@ impl HarnessContext {
             "canonical_args": canonical_json(&Value::Object(args.clone())),
             "target": key,
             "target_revision": revision,
-        });
-
-        stage_prompt_user_reply(&approval_id, auto_exec, card)
-    }
-
-    fn tool_request_script_action(
-        &self,
-        args: &Map<String, Value>,
-        authorized: bool,
-    ) -> Result<ActionOutput, String> {
-        let action = args
-            .get("action")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "missing required string argument 'action'".to_string())?;
-        if !ALLOWED_SCRIPT_ACTIONS.contains(&action) {
-            return Err(format!(
-                "action '{action}' is not in the allowlisted Zone A harness actions"
-            ));
-        }
-
-        let mut validated_args = Vec::new();
-        if let Some(raw_args) = args.get("args") {
-            let arr = raw_args
-                .as_array()
-                .ok_or_else(|| "'args' must be an array of strings".to_string())?;
-            if arr.len() > 16 {
-                return Err("'args' exceeds maximum of 16 items".to_string());
-            }
-            for item in arr {
-                let s = item
-                    .as_str()
-                    .ok_or_else(|| "every entry in 'args' must be a string".to_string())?;
-                if s.len() > 256 || s.chars().any(|c| FORBIDDEN_ARG_CHARS.contains(&c)) {
-                    return Err("argument contains forbidden shell control characters or exceeds length cap".to_string());
-                }
-                if s.contains("..") || is_secret_path(Path::new(s)) {
-                    return Err(
-                        "argument rejected by traversal/RULE-036 secret-path guard".to_string()
-                    );
-                }
-                validated_args.push(s.to_string());
-            }
-        }
-
-        let reason =
-            validate_optional_reason(args, "Agent requested Zone A harness script execution")?;
-
-        if authorized {
-            let (program, argv) = self.resolve_script_action_command(action, &validated_args)?;
-            let run = self.run_bounded_command(&program, &argv)?;
-            return json_ok(&json!({
-                "status": "executed",
-                "executed": true,
-                "action": action,
-                "args": validated_args,
-                "program": program,
-                "ok": run.ok,
-                "exit_code": run.exit_code,
-                "stdout": run.stdout,
-                "stderr": run.stderr,
-                "reason": reason,
-            }));
-        }
-
-        let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
-        let approval_id = next_approval_id("harness-act");
-        let card = json!({
-            "id": approval_id,
-            "service": SERVICE_NAME,
-            "kind": "zone_a_script_action",
-            "action": action,
-            "args": validated_args,
-            "reason": reason,
-            "auto_execute_in_zone_b": auto_exec,
-            "executed": false,
         });
 
         stage_prompt_user_reply(&approval_id, auto_exec, card)
@@ -1778,6 +1593,27 @@ impl HarnessContext {
         };
 
         match subcommand {
+            "file" => {
+                let title = args
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "'title' is required for ticket file".to_string())?;
+                let body = args
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "'body' is required for ticket file".to_string())?;
+                validate_safe_text_arg("title", title, 256)?;
+                if body.is_empty() || body.len() > 8192 || body.contains('\0') {
+                    return Err("'body' must be 1..=8192 bytes without NUL".to_string());
+                }
+                if contains_secret_payload(&Value::String(body.to_string())) {
+                    return Err("'body' rejected by RULE-036 secret-path guard".to_string());
+                }
+                cli_args.push("--title".to_string());
+                cli_args.push(title.to_string());
+                cli_args.push("--body".to_string());
+                cli_args.push(body.to_string());
+            }
             "survey" => {
                 if parse_bool("include_others")? {
                     cli_args.push("--include-others".to_string());
@@ -1966,6 +1802,18 @@ impl HarnessContext {
                 if let Some(actor) = parse_actor_opt("actor")? {
                     cli_args.push("--actor".to_string());
                     cli_args.push(actor);
+                }
+            }
+            "close" => {
+                let issue = parse_pos_u64("issue")?
+                    .ok_or_else(|| "'issue' is required for ticket close".to_string())?;
+                cli_args.push(issue.to_string());
+                if let Some(actor) = parse_actor_opt("actor")? {
+                    cli_args.push("--actor".to_string());
+                    cli_args.push(actor);
+                }
+                if parse_bool("dry_run")? {
+                    cli_args.push("--dry-run".to_string());
                 }
             }
             "ensure-labels" => {}
@@ -2399,74 +2247,6 @@ impl HarnessContext {
             "executed": false,
         });
         stage_prompt_user_reply(&approval_id, auto_exec, card)
-    }
-
-    fn resolve_script_action_command(
-        &self,
-        action: &str,
-        validated_args: &[String],
-    ) -> Result<(PathBuf, Vec<String>), String> {
-        match action {
-            "sync" => {
-                let bin = self
-                    .resolve_sync_bin()
-                    .ok_or_else(|| "libexec/owo-sync not found".to_string())?;
-                Ok((bin, validated_args.to_vec()))
-            }
-            "artifact_open" => {
-                let script = self
-                    .resolve_harness_tool("tools/artifact/artifact.sh")
-                    .ok_or_else(|| "tools/artifact/artifact.sh not found".to_string())?;
-                let mut argv = vec![script.to_string_lossy().into_owned(), "open".to_string()];
-                argv.extend(validated_args.iter().cloned());
-                Ok((PathBuf::from("bash"), argv))
-            }
-            "ticket_close" => {
-                let script = self
-                    .resolve_harness_tool("tools/ticket-close/ticket-close.sh")
-                    .ok_or_else(|| "tools/ticket-close/ticket-close.sh not found".to_string())?;
-                let mut argv = vec![script.to_string_lossy().into_owned()];
-                argv.extend(validated_args.iter().cloned());
-                Ok((PathBuf::from("bash"), argv))
-            }
-            "new_ticket" => {
-                let script = self
-                    .resolve_harness_tool("tools/macros/new-ticket.sh")
-                    .ok_or_else(|| "tools/macros/new-ticket.sh not found".to_string())?;
-                let mut argv = vec![script.to_string_lossy().into_owned()];
-                if !validated_args
-                    .iter()
-                    .any(|a| a == "--yes" || a == "-y" || a == "--non-interactive")
-                {
-                    argv.push("--yes".to_string());
-                }
-                if !validated_args.iter().any(|a| a == "--no-launch") {
-                    argv.push("--no-launch".to_string());
-                }
-                argv.extend(validated_args.iter().cloned());
-                Ok((PathBuf::from("bash"), argv))
-            }
-            "new_chat" => {
-                let script = self
-                    .resolve_harness_tool("tools/macros/new-chat.sh")
-                    .ok_or_else(|| "tools/macros/new-chat.sh not found".to_string())?;
-                let mut argv = vec![script.to_string_lossy().into_owned()];
-                if !validated_args
-                    .iter()
-                    .any(|a| a == "--yes" || a == "-y" || a == "--non-interactive")
-                {
-                    argv.push("--yes".to_string());
-                }
-                if !validated_args.iter().any(|a| a == "--no-launch") {
-                    argv.push("--no-launch".to_string());
-                }
-                argv.extend(validated_args.iter().cloned());
-                Ok((PathBuf::from("bash"), argv))
-            }
-            other => Err(format!(
-                "action '{other}' is not in the allowlisted Zone A harness actions"
-            )),
-        }
     }
 
     fn resolve_harness_tool(&self, rel: &str) -> Option<PathBuf> {
@@ -2944,11 +2724,6 @@ fn approval_target(action: &str, args: &Map<String, Value>) -> String {
             .unwrap_or("harness.toml")
             .to_string(),
         "keep_awake" => "monitor.keep_awake".to_string(),
-        "request_script_action" => args
-            .get("action")
-            .and_then(Value::as_str)
-            .unwrap_or("request_script_action")
-            .to_string(),
         "read_doc" => args
             .get("path")
             .and_then(Value::as_str)
@@ -3237,6 +3012,17 @@ fn find_on_path_in(binary: &str, path_var: Option<&OsStr>) -> Option<PathBuf> {
     None
 }
 
+/// Policy and privilege result from [`HarnessContext::preflight_invoke`].
+#[derive(Debug, Clone)]
+pub struct InvokePreflight {
+    /// Canonical action name without the `owo_harness_` prefix.
+    pub action: String,
+    /// Whether the action mutates state under the current arguments.
+    pub is_privileged: bool,
+    /// Effective `mcp-policy.toml` tier after fail-closed evaluation.
+    pub policy_tier: McpPolicyTier,
+}
+
 /// Table-driven action metadata. Allowed keys are the single source for unknown-key rejection.
 #[derive(Debug, Clone, Copy)]
 pub struct ActionSpec {
@@ -3262,24 +3048,12 @@ const ACTION_SPECS: &[ActionSpec] = &[
         allowed_keys: &["path"],
     },
     ActionSpec {
-        action: "list_audits",
-        allowed_keys: &[],
-    },
-    ActionSpec {
-        action: "list_artifacts",
-        allowed_keys: &["limit"],
-    },
-    ActionSpec {
         action: "monitor_snapshot",
         allowed_keys: &[],
     },
     ActionSpec {
         action: "propose_config_edit",
         allowed_keys: &["key", "value", "reason", "expected_rev"],
-    },
-    ActionSpec {
-        action: "request_script_action",
-        allowed_keys: &["action", "args", "reason"],
     },
     ActionSpec {
         action: "sync",
@@ -3325,6 +3099,9 @@ const ACTION_SPECS: &[ActionSpec] = &[
             "json",
             "repo",
             "reason",
+            "title",
+            "body",
+            "dry_run",
         ],
     },
     ActionSpec {
@@ -3361,7 +3138,7 @@ pub(crate) fn action_spec(action: &str) -> Option<&'static ActionSpec> {
     ACTION_SPECS.iter().find(|spec| spec.action == action)
 }
 
-/// Returns the registered action specs (16 canonical harness actions).
+/// Returns the registered action specs (13 canonical harness actions).
 #[must_use]
 pub fn action_specs() -> &'static [ActionSpec] {
     ACTION_SPECS

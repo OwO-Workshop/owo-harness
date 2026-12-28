@@ -181,7 +181,7 @@ fn main() -> std::io::Result<()> {
     );
     if snapshot_mode {
         logging::emit_monitor_log(None, owo_ctl::logging::LogLevel::Debug, "snapshot.emit", serde_json::Map::new());
-        println!("{}", collect_snapshot_json(usage_tsv_path.as_deref(), &harness, &machine, &home, &projects_dir));
+        println!("{}", collect_snapshot_json(usage_tsv_path.as_deref(), &harness, &machine, &home, &projects_dir, resolve_config_dir().as_deref()));
         return Ok(());
     }
 
