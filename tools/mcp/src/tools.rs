@@ -1613,6 +1613,9 @@ impl HarnessContext {
 
         let next_enabled = action == "enable";
         if authorized {
+            // Re-read under the mutating path so a no-op cannot honor a stale expected_rev.
+            let summary = inspect_harness_toml(&self.config_dir);
+            let current_enabled = summary.keep_awake.unwrap_or(true);
             if let Some(expected) = expected_rev.as_deref() {
                 let actual = current_config_revision(&self.config_dir)?;
                 if expected != actual {
@@ -1622,20 +1625,30 @@ impl HarnessContext {
                 }
             }
             if current_enabled == next_enabled {
-                let state = effective_keep_awake_label(current_enabled, skip_in_mux);
-                return json_ok(&json!({
-                    "status": "already_in_target_state",
-                    "changed": false,
-                    "configured_enabled": current_enabled,
-                    "keep_awake": state,
-                    "skip_keep_awake_in_mux": skip_in_mux,
-                    "saved_on_disk": false,
-                    "applied_running": false,
-                    "reload_required": true,
-                    "applied_state": "restart_required",
-                    "action": action,
-                    "reason": reason,
-                }));
+                if let Some(expected) = expected_rev.as_deref() {
+                    let actual = current_config_revision(&self.config_dir)?;
+                    if expected != actual {
+                        return Err(format!(
+                            "CONFIG_CONFLICT: harness.toml conflict: expected hash {expected}, found {actual}"
+                        ));
+                    }
+                }
+                let latest = inspect_harness_toml(&self.config_dir);
+                let latest_enabled = latest.keep_awake.unwrap_or(true);
+                if latest_enabled == next_enabled {
+                    let skip_in_mux = latest.skip_keep_awake_in_mux.unwrap_or(true);
+                    let state = effective_keep_awake_label(latest_enabled, skip_in_mux);
+                    return json_ok(&json!({
+                        "status": "already_in_target_state",
+                        "changed": false,
+                        "configured_enabled": latest_enabled,
+                        "keep_awake": state,
+                        "skip_keep_awake_in_mux": skip_in_mux,
+                        "saved_on_disk": false,
+                        "action": action,
+                        "reason": reason,
+                    }));
+                }
             }
             let (target_file, new_hash, (written_enabled, skip_in_mux)) =
                 mutate_harness_toml_atomic(&self.config_dir, expected_rev.as_deref(), |cfg| {
@@ -2815,6 +2828,8 @@ fn validate_label_pair(field: &str, raw: &str, check_path: bool) -> Result<(), S
     }
     if check_path {
         validate_safe_path_arg(field, rhs.trim())?;
+    } else if matches!(field, "expect_match" | "expect_fail_status") {
+        // Regex and exit-code values are not filesystem paths.
     } else if rhs.contains("..") || is_secret_path(Path::new(rhs.trim())) {
         return Err(format!(
             "'{field}' entry rejected by traversal/RULE-036 guard"

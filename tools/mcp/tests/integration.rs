@@ -637,6 +637,7 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
             "title": "Ticket 137 Proof",
             "run": ["ok=true"],
             "expect_fail": ["bad=false"],
+            "expect_match": ["saved=saved_on_disk..true"],
             "attach": [format!("note={}", attach_file.display())],
             "no_open": true
         }),
@@ -645,9 +646,11 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
     assert_eq!(proof_out["executed"], json!(true));
     assert_eq!(proof_out["ok"], json!(true));
     assert!(
-        proof_out["stdout"]
-            .as_str()
-            .is_some_and(|s| s.contains("--title|Ticket 137 Proof") && s.contains("--no-open"))
+        proof_out["stdout"].as_str().is_some_and(|s| {
+            s.contains("--title|Ticket 137 Proof")
+                && s.contains("--no-open")
+                && s.contains("--expect-match|saved=saved_on_disk..true")
+        })
     );
 
     // 7. Real artifact (list, open, latest, number, pull).
@@ -1292,5 +1295,23 @@ fn config_edit_cas_conflict_leaves_disk_unchanged_and_reports_saved_vs_applied()
         Some(&Value::String("already_in_target_state".to_string()))
     );
     assert_eq!(again.get("changed"), Some(&Value::Bool(false)));
+    assert_eq!(again.get("saved_on_disk"), Some(&Value::Bool(false)));
+    assert!(again.get("reload_required").is_none());
+
+    let stale_noop = ctx.execute_tool(
+        "owo_harness_keep_awake",
+        &json!({
+            "action": "enable",
+            "expected_rev": "0".repeat(64)
+        }),
+    );
+    match stale_noop {
+        Err(HarnessError::InvalidParams { message }) => {
+            assert!(message.contains("CONFIG_CONFLICT"), "{message}");
+        }
+        other => {
+            return Err(format!("expected CONFIG_CONFLICT on stale keep_awake rev, got {other:?}").into());
+        }
+    }
     Ok(())
 }
