@@ -15,11 +15,10 @@ const ALLOWED_IMPORTS: &[&str] = &[
     "std::collections::BTreeSet",
     "std::fmt",
     "crate::critical_path::",
-    "super::",
     "self::",
 ];
 
-/// Forbidden I/O, clock, randomness, and logging tokens paired with positive remediation guidance.
+/// Forbidden I/O, clock, randomness, global state, and logging tokens paired with positive remediation guidance.
 const FORBIDDEN_TOKENS: &[(&str, &str)] = &[
     (
         "std::fs",
@@ -46,8 +45,40 @@ const FORBIDDEN_TOKENS: &[(&str, &str)] = &[
         "Pass wall-clock time across a seam (`now_ms: u64`) so the critical path stays deterministic (PROG-038, PROG-099).",
     ),
     (
+        "std::time::SystemTime",
+        "Pass wall-clock time across a seam (`now_ms: u64`) so the critical path stays deterministic (PROG-038, PROG-099).",
+    ),
+    (
         "Instant::now",
         "Pass monotonic time across a seam so the critical path stays deterministic (PROG-038, PROG-099).",
+    ),
+    (
+        "thread::sleep",
+        "Pass a sim clock or delay request across a seam; do not sleep inside the critical path (PROG-038, PROG-007, PROG-102).",
+    ),
+    (
+        "std::thread",
+        "Keep threads and sleeps in the outer shell; pass results into the critical path (PROG-038, PROG-099, RULE-028).",
+    ),
+    (
+        "OnceLock",
+        "Pass initialized values across a seam instead of caching them in process-global OnceLock state (PROG-038, PROG-099, RULE-028).",
+    ),
+    (
+        "LazyLock",
+        "Pass initialized values across a seam instead of caching them in process-global LazyLock state (PROG-038, PROG-099, RULE-028).",
+    ),
+    (
+        "static mut ",
+        "Replace mutable global state with values passed across a seam (PROG-038, PROG-099, RULE-028).",
+    ),
+    (
+        "thread_local!",
+        "Replace thread-local state with values passed across a seam (PROG-038, PROG-099, RULE-028).",
+    ),
+    (
+        "tokio::",
+        "Keep async runtime calls in the outer shell and pass completed values into the critical path (PROG-038, PROG-099, RULE-028).",
     ),
     (
         "rand::",
@@ -143,7 +174,119 @@ fn strip_comments(line: &str, in_block_comment: &mut bool) -> String {
     out
 }
 
-/// Extracts the imported path from a `use` statement, stripping optional `pub(...)` visibility.
+fn brace_delta(code: &str) -> (i32, bool) {
+    let mut delta = 0;
+    let mut saw_brace = false;
+    let mut in_string = false;
+    let mut escaped = false;
+    for byte in code.bytes() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            continue;
+        }
+        if byte == b'{' {
+            delta += 1;
+            saw_brace = true;
+        } else if byte == b'}' {
+            delta -= 1;
+            saw_brace = true;
+        }
+    }
+    (delta, saw_brace)
+}
+
+fn prefix_matches(import_path: &str, prefix: &str) -> bool {
+    if prefix.ends_with("::") {
+        let stem = prefix.trim_end_matches(':');
+        import_path == stem || import_path.starts_with(prefix)
+    } else {
+        import_path == prefix || import_path.starts_with(&format!("{prefix}::"))
+    }
+}
+
+fn import_allowed(import_path: &str) -> bool {
+    ALLOWED_IMPORTS
+        .iter()
+        .any(|prefix| prefix_matches(import_path, prefix))
+}
+
+fn strip_alias(item: &str) -> &str {
+    item.split(" as ").next().unwrap_or(item).trim()
+}
+
+fn split_top_level(body: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+    for (idx, ch) in body.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(body[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = body[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn flatten_use_tree(prefix: &str, tree: &str, out: &mut Vec<String>) {
+    let tree = tree.trim();
+    if tree.is_empty() {
+        return;
+    }
+    if let Some(open) = tree.find('{') {
+        let head = tree[..open].trim().trim_end_matches(':').trim_end_matches(':');
+        let close = tree.rfind('}').unwrap_or(tree.len());
+        let inner = &tree[open + 1..close];
+        let next_prefix = if prefix.is_empty() {
+            head.to_string()
+        } else if head.is_empty() {
+            prefix.to_string()
+        } else {
+            format!("{prefix}::{head}")
+        };
+        for part in split_top_level(inner) {
+            flatten_use_tree(&next_prefix, part, out);
+        }
+        return;
+    }
+    let item = strip_alias(tree);
+    if item == "self" {
+        if !prefix.is_empty() {
+            out.push(prefix.to_string());
+        }
+        return;
+    }
+    if prefix.is_empty() {
+        out.push(item.to_string());
+    } else {
+        out.push(format!("{prefix}::{item}"));
+    }
+}
+
+fn flatten_use_path(use_path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    flatten_use_tree("", use_path.trim().trim_end_matches(';').trim(), &mut out);
+    out
+}
+
 fn extract_use_path(code: &str) -> Option<&str> {
     let mut rest = code.trim_start();
     if let Some(after_pub) = rest.strip_prefix("pub") {
@@ -157,7 +300,88 @@ fn extract_use_path(code: &str) -> Option<&str> {
         }
     }
     let after_use = rest.strip_prefix("use ")?;
-    Some(after_use.trim().trim_end_matches(';').trim())
+    Some(after_use.trim())
+}
+
+fn split_statements(code: &str) -> Vec<String> {
+    let mut statements = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in code.chars() {
+        if in_string {
+            current.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            current.push(ch);
+            continue;
+        }
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+        }
+        if ch == ';' && depth == 0 {
+            let stmt = current.trim();
+            if !stmt.is_empty() {
+                statements.push(stmt.to_string());
+            }
+            current.clear();
+            continue;
+        }
+        current.push(ch);
+    }
+    let tail = current.trim();
+    if !tail.is_empty() {
+        statements.push(tail.to_string());
+    }
+    statements
+}
+
+fn record_forbidden(path: &Path, line_no: usize, code: &str, violations: &mut Vec<String>) {
+    for (token, guidance) in FORBIDDEN_TOKENS {
+        if code.contains(token) {
+            violations.push(format!(
+                "{}:{}: forbidden `{}` in critical path; {}",
+                path.display(),
+                line_no,
+                token,
+                guidance
+            ));
+        }
+    }
+}
+
+fn record_imports(path: &Path, line_no: usize, use_path: &str, violations: &mut Vec<String>) {
+    for import_path in flatten_use_path(use_path) {
+        if !import_allowed(&import_path) {
+            violations.push(format!(
+                "{}:{}: disallowed import `use {}`; keep critical-path imports within ALLOWED_IMPORTS and pass dependencies across a seam (PROG-099).",
+                path.display(),
+                line_no,
+                import_path
+            ));
+        }
+    }
+}
+
+fn is_cfg_test_attr(code: &str) -> bool {
+    let trimmed = code.trim();
+    trimmed == "#[cfg(test)]" || trimmed.starts_with("#[cfg(test)]")
+}
+
+fn is_attr_line(code: &str) -> bool {
+    code.trim_start().starts_with("#[")
 }
 
 /// Checks one `.rs` file for disallowed imports and forbidden I/O, clock, randomness, or logging calls.
@@ -166,56 +390,111 @@ fn check_file(path: &Path) -> Result<Vec<String>, String> {
         .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
     let mut violations = Vec::new();
     let mut in_block_comment = false;
-    let mut pending_use = false;
+    let mut pending_use = String::new();
+    let mut pending_use_line = 0;
+    let mut waiting_for_test_item = false;
+    let mut skipping_test_item = false;
+    let mut skip_depth: i32 = 0;
+    let mut skip_saw_brace = false;
 
     for (idx, raw_line) in contents.lines().enumerate() {
         let line_no = idx + 1;
         let stripped = strip_comments(raw_line, &mut in_block_comment);
         let code = stripped.trim();
-
-        // shortcut: assumes #[cfg(test)] sits at the bottom of the file, upgrade to a syn AST check if inline test items sit above prod code.
-        if code.starts_with("#[cfg(test)]") {
-            break;
+        if code.is_empty() {
+            continue;
         }
 
-        let import_path = if pending_use {
-            if code.is_empty() {
-                None
+        if skipping_test_item {
+            let (delta, saw_brace) = brace_delta(code);
+            skip_depth += delta;
+            skip_saw_brace = skip_saw_brace || saw_brace;
+            if (skip_saw_brace && skip_depth <= 0) || (!skip_saw_brace && code.ends_with(';')) {
+                skipping_test_item = false;
+                skip_depth = 0;
+                skip_saw_brace = false;
+            }
+            continue;
+        }
+
+        if waiting_for_test_item {
+            if is_attr_line(code) {
+                continue;
+            }
+            waiting_for_test_item = false;
+            skipping_test_item = true;
+            let (delta, saw_brace) = brace_delta(code);
+            skip_depth = delta;
+            skip_saw_brace = saw_brace;
+            if (skip_saw_brace && skip_depth <= 0) || (!skip_saw_brace && code.ends_with(';')) {
+                skipping_test_item = false;
+                skip_depth = 0;
+                skip_saw_brace = false;
+            }
+            continue;
+        }
+
+        if is_cfg_test_attr(code) {
+            let rest = code.trim_start_matches("#[cfg(test)]").trim();
+            if rest.is_empty() {
+                waiting_for_test_item = true;
             } else {
-                pending_use = false;
-                Some(code.trim_end_matches(';').trim())
+                skipping_test_item = true;
+                let (delta, saw_brace) = brace_delta(rest);
+                skip_depth = delta;
+                skip_saw_brace = saw_brace;
+                if (skip_saw_brace && skip_depth <= 0) || (!skip_saw_brace && rest.ends_with(';')) {
+                    skipping_test_item = false;
+                    skip_depth = 0;
+                    skip_saw_brace = false;
+                }
             }
-        } else if code == "use" || code.ends_with(" use") {
-            pending_use = true;
-            None
-        } else {
-            extract_use_path(code)
-        };
+            continue;
+        }
 
-        if let Some(import_path) = import_path {
-            let allowed = ALLOWED_IMPORTS
-                .iter()
-                .any(|prefix| import_path.starts_with(prefix));
-            if !allowed {
-                violations.push(format!(
-                    "{}:{}: disallowed import `use {}`; keep critical-path imports within ALLOWED_IMPORTS and pass dependencies across a seam (PROG-099).",
-                    path.display(),
-                    line_no,
-                    import_path
-                ));
+        if !pending_use.is_empty() {
+            pending_use.push(' ');
+            pending_use.push_str(code);
+            if pending_use.contains(';') {
+                let finished = pending_use.clone();
+                pending_use.clear();
+                for stmt in split_statements(&finished) {
+                    if let Some(use_path) = extract_use_path(&stmt) {
+                        record_imports(path, pending_use_line, use_path, &mut violations);
+                    }
+                    record_forbidden(path, pending_use_line, &stmt, &mut violations);
+                }
             }
+            continue;
         }
-        for (token, guidance) in FORBIDDEN_TOKENS {
-            if code.contains(token) {
-                violations.push(format!(
-                    "{}:{}: forbidden `{}` in critical path; {}",
-                    path.display(),
-                    line_no,
-                    token,
-                    guidance
-                ));
+
+        let statements = split_statements(code);
+        let incomplete_use = extract_use_path(code).is_some() && !code.contains(';');
+        if incomplete_use {
+            pending_use = code.to_string();
+            pending_use_line = line_no;
+            continue;
+        }
+
+        for stmt in statements {
+            if let Some(use_path) = extract_use_path(&stmt) {
+                if !stmt.contains('{') || stmt.contains('}') {
+                    record_imports(path, line_no, use_path, &mut violations);
+                } else {
+                    pending_use = stmt;
+                    pending_use_line = line_no;
+                    continue;
+                }
             }
+            record_forbidden(path, line_no, &stmt, &mut violations);
         }
+    }
+
+    if !pending_use.is_empty() {
+        if let Some(use_path) = extract_use_path(&pending_use) {
+            record_imports(path, pending_use_line, use_path, &mut violations);
+        }
+        record_forbidden(path, pending_use_line, &pending_use, &mut violations);
     }
     Ok(violations)
 }
