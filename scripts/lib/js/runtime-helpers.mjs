@@ -16,6 +16,9 @@ const DEFAULT_BOUNDED_TIMEOUT_MS = 30_000;
 /** Post-SIGKILL wait (ms) allowing kernel waitpid/close to settle before resolving on stuck pipe holders. */
 const REAP_FALLBACK_MS = 250;
 
+/** Max wait (ms) after SIGKILL for a detached process group, including grandchildren, to disappear. */
+const GROUP_REAP_WAIT_MS = 2000;
+
 /** Returns a `<prefix>: <context>: <detail>` stderr logger so adapters never duplicate error formatting. */
 export function createStderrLogger(prefix) {
   return (context, error) => {
@@ -255,13 +258,43 @@ export function runBoundedCommand(cmd, args, options = {}) {
       reapFallbackTimer.unref();
     };
 
+    const waitForDetachedGroupExit = (done) => {
+      if (!detached || typeof child.pid !== 'number' || !Number.isSafeInteger(child.pid) || child.pid <= 0) {
+        done();
+        return;
+      }
+      const deadline = Date.now() + GROUP_REAP_WAIT_MS;
+      const poll = () => {
+        if (settled) return;
+        let alive = false;
+        try {
+          process.kill(-child.pid, 0);
+          alive = true;
+        } catch (error) {
+          alive = !isEsrchError(error);
+        }
+        if (!alive || Date.now() >= deadline) {
+          done();
+          return;
+        }
+        setTimeout(poll, 15);
+      };
+      poll();
+    };
+
+    const finishAfterGroupReap = (code, signal, timedOut, error, errorKind) => {
+      waitForDetachedGroupExit(() => {
+        finish(code, signal, timedOut, error, errorKind);
+      });
+    };
+
     const timer = setTimeout(() => {
       if (settled || timedOutFlag || stdinError !== undefined) return;
       timedOutFlag = true;
       terminateProcessGroup(child, 'SIGKILL', { processGroup: detached, logErr });
       destroyChildStreams(child);
       armReapFallback(() => {
-        finish(null, 'SIGKILL', true, `${cmd} timed out after ${timeoutMs}ms`, 'timeout');
+        finishAfterGroupReap(null, 'SIGKILL', true, `${cmd} timed out after ${timeoutMs}ms`, 'timeout');
       });
     }, timeoutMs);
 
@@ -288,7 +321,7 @@ export function runBoundedCommand(cmd, args, options = {}) {
         terminateProcessGroup(child, 'SIGKILL', { processGroup: detached, logErr });
         destroyChildStreams(child);
         armReapFallback(() => {
-          finish(null, null, false, stdinError, 'stdin');
+          finishAfterGroupReap(null, null, false, stdinError, 'stdin');
         });
       });
     }
@@ -300,11 +333,19 @@ export function runBoundedCommand(cmd, args, options = {}) {
 
     child.on('close', (code, signal) => {
       if (timedOutFlag) {
-        finish(null, signal ?? 'SIGKILL', true, `${cmd} timed out after ${timeoutMs}ms`, 'timeout');
+        if (reapFallbackTimer) {
+          clearTimeout(reapFallbackTimer);
+          reapFallbackTimer = null;
+        }
+        finishAfterGroupReap(null, signal ?? 'SIGKILL', true, `${cmd} timed out after ${timeoutMs}ms`, 'timeout');
         return;
       }
       if (stdinError !== undefined) {
-        finish(null, signal, false, stdinError, 'stdin');
+        if (reapFallbackTimer) {
+          clearTimeout(reapFallbackTimer);
+          reapFallbackTimer = null;
+        }
+        finishAfterGroupReap(null, signal, false, stdinError, 'stdin');
         return;
       }
       finish(code, signal, false, undefined, undefined);

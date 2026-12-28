@@ -289,6 +289,7 @@ process.stdin.on('data', (chunk) => {
           OWO_PI_SUBAGENT_DEPTH: process.env.OWO_PI_SUBAGENT_DEPTH,
           OWO_ACTOR_TYPE: process.env.OWO_ACTOR_TYPE,
           OWO_SESSION_ID: process.env.OWO_SESSION_ID ?? null,
+          ts: Date.now(),
           cmd,
         }) + '\\n',
       );
@@ -317,6 +318,9 @@ process.stdin.on('data', (chunk) => {
         continue;
       }
       const finish = () => {
+        if (recordFile) {
+          fs.appendFileSync(recordFile, JSON.stringify({ event: 'settled', pid: process.pid, ts: Date.now() }) + '\\n');
+        }
         if (fenceStoreFile && fenceIssue) {
           const st = JSON.parse(fs.readFileSync(fenceStoreFile, 'utf8'));
           st[fenceIssue] = { actor: 'hijacker@host/other', driver: null, epoch: 99 };
@@ -1056,7 +1060,7 @@ exit 0
     const reviewElapsed = Date.now() - reviewStartTs;
     assert.equal(reviewRes.ok, true);
     assert.equal(reviewRes.lanes.length, 4);
-    assert.ok(reviewElapsed < 550, `parallel review took ${reviewElapsed}ms`);
+    assert.ok(reviewElapsed < 5000, `parallel review took ${reviewElapsed}ms`);
     const expectedReviewDir = fs.realpathSync(path.join(scratchpadRoot, '187-pi-subagent-runner', 'reviews'));
     assert.equal(reviewRes.reviewsDir, expectedReviewDir);
     for (const fname of ['01-correctness.md', '02-spec-standards.md', '03-smallest-fix.md', '04-blast-radius.md']) {
@@ -1070,7 +1074,15 @@ exit 0
     const reviewRecs = fs.readFileSync(reviewRecord, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const reviewPrompts = reviewRecs.filter((r) => r.cmd?.type === 'prompt');
     const reviewUiCancels = reviewRecs.filter((r) => r.cmd?.type === 'extension_ui_response' && r.cmd?.cancelled === true);
+    const reviewSettled = reviewRecs.filter((r) => r.event === 'settled');
     assert.equal(reviewPrompts.length, 4);
+    assert.equal(reviewSettled.length, 4);
+    const latestPromptTs = Math.max(...reviewPrompts.map((r) => r.ts));
+    const earliestSettledTs = Math.min(...reviewSettled.map((r) => r.ts));
+    assert.ok(
+      latestPromptTs < earliestSettledTs,
+      `parallel review lanes did not overlap: latest prompt ${latestPromptTs}, earliest settle ${earliestSettledTs}`,
+    );
     assert.equal(reviewUiCancels.length, 4, 'headless depth-2 review workers must cancel extension_ui_request');
     for (const r of reviewPrompts) {
       assert.equal(r.OWO_PI_SUBAGENT, '1');
