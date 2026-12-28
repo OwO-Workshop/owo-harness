@@ -654,9 +654,21 @@ impl IoReportAccumulator {
 
     fn finish(self, compressed_mem_bytes: Option<u64>) -> SiliconMetrics {
         SiliconMetrics {
-            e_cluster_pct: (self.e_count > 0).then_some(self.e_sum / self.e_count as f32),
-            p_cluster_pct: (self.p_count > 0).then_some(self.p_sum / self.p_count as f32),
-            gpu_pct: (self.gpu_count > 0).then_some(self.gpu_sum / self.gpu_count as f32),
+            e_cluster_pct: if self.e_count > 0 {
+                Some(self.e_sum / self.e_count as f32)
+            } else {
+                None
+            },
+            p_cluster_pct: if self.p_count > 0 {
+                Some(self.p_sum / self.p_count as f32)
+            } else {
+                None
+            },
+            gpu_pct: if self.gpu_count > 0 {
+                Some(self.gpu_sum / self.gpu_count as f32)
+            } else {
+                None
+            },
             cpu_watts: self.cpu_watts,
             gpu_watts: self.gpu_watts,
             ane_watts: self.ane_watts,
