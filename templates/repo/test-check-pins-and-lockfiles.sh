@@ -72,7 +72,7 @@ edition = "2024"
 core = { path = "../core" }
 anyhow = { workspace = true }
 tok = "=1.44.0-rc.1"
-pinned_git = { git = "https://github.com/example/repo.git", rev = "deadbeef1234" }
+pinned_git = { git = "https://github.com/example/repo.git", rev = "0123456789abcdef0123456789abcdef01234567" }
 
 [dev-dependencies]
 insta = "=1.42.2"
@@ -410,6 +410,235 @@ EOF
 git -C "$git_owo_spec" add .owo-spec/crates/owo-ctl/Cargo.toml
 out="$(cd "$git_owo_spec" && "$python_bin" "$checker" 2>&1)" && rc=0 || rc=$?
 check "git mode: skips tracked .owo-spec/crates/owo-ctl/Cargo.toml without Cargo.lock" [ "$rc" -eq 0 ]
+
+# 11. Cargo git rev must be a 40-char hex SHA
+cargo_git_shortrev="$scratch_dir/cargo-git-shortrev"
+mkdir -p "$cargo_git_shortrev"
+printf '# lock\n' > "$cargo_git_shortrev/Cargo.lock"
+cat > "$cargo_git_shortrev/Cargo.toml" <<'EOF'
+[package]
+name = "short-rev"
+version = "0.1.0"
+[dependencies]
+foo = { git = "https://github.com/example/foo.git", rev = "deadbeef1234" }
+EOF
+run_checker --root "$cargo_git_shortrev"
+check "cargo: short git rev exits 1" [ "$rc" -eq 1 ]
+check "cargo: short git rev mentions PROG-030" contains "$out" "PROG-030"
+check "cargo: short git rev mentions 40-char" contains "$out" "40-char"
+
+# 12. GitHub Actions uses pins
+PINNED_SHA="11d5960a326750d5838078e36cf38b85af677262"
+wf_green="$scratch_dir/wf-green"
+mkdir -p "$wf_green/.github/workflows" "$wf_green/.github/actions/local"
+cat > "$wf_green/.github/workflows/ci.yml" <<EOF
+name: CI
+on: push
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@${PINNED_SHA} # v4
+      - uses: ./.github/actions/local
+      - uses: docker://alpine@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+EOF
+run_checker --root "$wf_green"
+check "actions: 40-char SHA + local ./ + docker sha256 exits 0" [ "$rc" -eq 0 ]
+
+wf_tag="$scratch_dir/wf-tag"
+mkdir -p "$wf_tag/.github/workflows"
+cat > "$wf_tag/.github/workflows/ci.yml" <<'EOF'
+name: CI
+on: push
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+EOF
+run_checker --root "$wf_tag"
+check "actions: unpinned uses: actions/checkout@v4 exits 1" [ "$rc" -eq 1 ]
+check "actions: unpinned tag mentions PROG-030" contains "$out" "PROG-030"
+check "actions: unpinned tag mentions checkout" contains "$out" "actions/checkout@v4"
+check "actions: unpinned tag mentions 40-char" contains "$out" "40-char"
+
+wf_short="$scratch_dir/wf-short"
+mkdir -p "$wf_short/.github/workflows"
+cat > "$wf_short/.github/workflows/ci.yml" <<'EOF'
+name: CI
+on: push
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a3267
+EOF
+run_checker --root "$wf_short"
+check "actions: short SHA exits 1" [ "$rc" -eq 1 ]
+check "actions: short SHA mentions 40-char" contains "$out" "40-char"
+
+wf_docker_latest="$scratch_dir/wf-docker-latest"
+mkdir -p "$wf_docker_latest/.github/workflows"
+cat > "$wf_docker_latest/.github/workflows/ci.yml" <<'EOF'
+name: CI
+on: push
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker://alpine:latest
+EOF
+run_checker --root "$wf_docker_latest"
+check "actions: docker:// :latest exits 1" [ "$rc" -eq 1 ]
+check "actions: docker:// :latest mentions sha256" contains "$out" "sha256"
+
+wf_yaml="$scratch_dir/wf-yaml"
+mkdir -p "$wf_yaml/.github/workflows"
+cat > "$wf_yaml/.github/workflows/ci.yaml" <<'EOF'
+name: CI
+on: push
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+EOF
+run_checker --root "$wf_yaml"
+check "actions: unpinned .yaml workflow exits 1" [ "$rc" -eq 1 ]
+
+# 13. --json envelope
+run_checker --root "$wf_tag" --json
+check "json: unpinned workflow exits 1" [ "$rc" -eq 1 ]
+json_ok=0
+printf '%s\n' "$out" | "$python_bin" -c '
+import json, sys
+data = json.load(sys.stdin)
+assert data["ok"] is False
+assert data["violations"]
+item = data["violations"][0]
+for key in ("code", "file", "summary", "cause", "remediation_hint"):
+    assert key in item and item[key]
+assert "ci.yml" in item["file"]
+' && json_ok=1 || json_ok=0
+check "json: unpinned workflow emits ok false and violation fields" [ "$json_ok" -eq 1 ]
+
+run_checker --root "$wf_green" --json
+check "json: pinned workflow exits 0" [ "$rc" -eq 0 ]
+json_ok=0
+printf '%s\n' "$out" | "$python_bin" -c '
+import json, sys
+data = json.load(sys.stdin)
+assert data["ok"] is True
+assert data["violations"] == []
+' && json_ok=1 || json_ok=0
+check "json: pinned workflow emits ok true and empty violations" [ "$json_ok" -eq 1 ]
+
+# 14. Toolchain pin files
+tc_green="$scratch_dir/tc-green"
+mkdir -p "$tc_green"
+cat > "$tc_green/rust-toolchain.toml" <<'EOF'
+[toolchain]
+channel = "1.99.0"
+EOF
+printf '22.12.0\n' > "$tc_green/.nvmrc"
+printf '22.12.0\n' > "$tc_green/.node-version"
+printf '3.12.8\n' > "$tc_green/.python-version"
+run_checker --root "$tc_green"
+check "toolchain: exact rust/node/python pins exit 0" [ "$rc" -eq 0 ]
+
+tc_float="$scratch_dir/tc-float"
+mkdir -p "$tc_float"
+printf 'stable\n' > "$tc_float/rust-toolchain"
+printf 'lts/*\n' > "$tc_float/.nvmrc"
+run_checker --root "$tc_float"
+check "toolchain: floating rust-toolchain and .nvmrc exit 1" [ "$rc" -eq 1 ]
+check "toolchain: floating rust-toolchain mentions PROG-030" contains "$out" "PROG-030"
+check "toolchain: floating rust-toolchain mentions stable" contains "$out" "stable"
+
+tc_toml_float="$scratch_dir/tc-toml-float"
+mkdir -p "$tc_toml_float"
+cat > "$tc_toml_float/rust-toolchain.toml" <<'EOF'
+[toolchain]
+channel = "nightly"
+EOF
+run_checker --root "$tc_toml_float"
+check "toolchain: floating rust-toolchain.toml nightly exits 1" [ "$rc" -eq 1 ]
+
+tc_nightly_pin="$scratch_dir/tc-nightly-pin"
+mkdir -p "$tc_nightly_pin"
+cat > "$tc_nightly_pin/rust-toolchain.toml" <<'EOF'
+[toolchain]
+channel = "nightly-2026-12-01"
+EOF
+run_checker --root "$tc_nightly_pin"
+check "toolchain: dated nightly channel exits 0" [ "$rc" -eq 0 ]
+
+# 15. pyproject.toml exact pins and single Python lockfile
+pyproj_green="$scratch_dir/pyproj-green"
+mkdir -p "$pyproj_green"
+cat > "$pyproj_green/pyproject.toml" <<'EOF'
+[project]
+name = "demo"
+version = "0.1.0"
+dependencies = ["requests==2.32.3"]
+
+[project.optional-dependencies]
+dev = ["pytest==8.3.5"]
+EOF
+printf '# lock\n' > "$pyproj_green/uv.lock"
+run_checker --root "$pyproj_green"
+check "python: pyproject exact == pins + uv.lock exits 0" [ "$rc" -eq 0 ]
+
+pyproj_unpinned="$scratch_dir/pyproj-unpinned"
+mkdir -p "$pyproj_unpinned"
+cat > "$pyproj_unpinned/pyproject.toml" <<'EOF'
+[project]
+name = "demo"
+version = "0.1.0"
+dependencies = ["requests>=2.32.3"]
+EOF
+printf '# lock\n' > "$pyproj_unpinned/uv.lock"
+run_checker --root "$pyproj_unpinned"
+check "python: pyproject unpinned dependency exits 1" [ "$rc" -eq 1 ]
+check "python: pyproject unpinned mentions PROG-030" contains "$out" "PROG-030"
+
+pyproj_nolock="$scratch_dir/pyproj-nolock"
+mkdir -p "$pyproj_nolock"
+cat > "$pyproj_nolock/pyproject.toml" <<'EOF'
+[project]
+name = "demo"
+version = "0.1.0"
+dependencies = ["requests==2.32.3"]
+EOF
+run_checker --root "$pyproj_nolock"
+check "python: pyproject missing lockfile exits 1" [ "$rc" -eq 1 ]
+check "python: pyproject missing lockfile mentions PROG-034" contains "$out" "PROG-034"
+
+pyproj_duplock="$scratch_dir/pyproj-duplock"
+mkdir -p "$pyproj_duplock"
+cat > "$pyproj_duplock/pyproject.toml" <<'EOF'
+[project]
+name = "demo"
+version = "0.1.0"
+dependencies = ["requests==2.32.3"]
+EOF
+printf '# lock\n' > "$pyproj_duplock/uv.lock"
+printf '# lock\n' > "$pyproj_duplock/poetry.lock"
+run_checker --root "$pyproj_duplock"
+check "python: pyproject duplicate lockfiles exits 1" [ "$rc" -eq 1 ]
+check "python: pyproject duplicate lockfiles mentions PROG-034" contains "$out" "PROG-034"
+
+# 16. --exclude-dir skips a named directory; .owo-spec stays skipped by default
+excl="$scratch_dir/exclude-dir"
+mkdir -p "$excl/vendor"
+cat > "$excl/vendor/Cargo.toml" <<'EOF'
+[dependencies]
+x = "^1.0.0"
+EOF
+run_checker --root "$excl"
+check "exclude-dir: vendor Cargo.toml without exclude exits 1" [ "$rc" -eq 1 ]
+run_checker --root "$excl" --exclude-dir vendor
+check "exclude-dir: --exclude-dir vendor exits 0" [ "$rc" -eq 0 ]
 
 if [ "$failure_count" -ne 0 ]; then
     echo "FAILED: $failure_count check(s) failed." >&2
