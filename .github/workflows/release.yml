@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   verify-version-sync:
-    uses: OwO-Workshop/.github/.github/workflows/verify-version-sync.yml@main
+    uses: OwO-Workshop/.github/.github/workflows/verify-version-sync.yml@cd52a12dba22e5b393314a548355cc3bed584611 # main
     with:
       plugin_json: plugin.json,.claude-plugin/plugin.json,.codex-plugin/plugin.json
       expected_tag: ${{ github.ref_name }}
@@ -79,7 +79,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: OwO-Workshop/.github/.github/workflows/attest-and-verify-release.yml@main
+    uses: OwO-Workshop/.github/.github/workflows/attest-and-verify-release.yml@cd52a12dba22e5b393314a548355cc3bed584611 # main
     with:
       tag: ${{ github.ref_name }}
       artifact_name: owo-harness-release
