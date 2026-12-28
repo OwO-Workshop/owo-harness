@@ -351,7 +351,7 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
     );
     match edit_res {
         Err(HarnessError::ApprovalRequired { approval_id, .. }) => {
-            assert!(approval_id.starts_with("apr_"), "expected apr_* id, got {approval_id}");
+            assert!(approval_id.starts_with("apr_"));
         }
         other => {
             return Err(format!(
