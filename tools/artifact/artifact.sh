@@ -115,7 +115,14 @@ _artifact_harness_toml_is_safe() {
 
 # Locates a Python 3.11+ interpreter with stdlib tomllib even under minimal PATH (/usr/bin:/bin on macOS).
 _artifact_find_tomllib_python() {
-    python3 "$_artifact_lib" find-tomllib-python
+    local candidate
+    for candidate in python3 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+        if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import tomllib' 2>/dev/null; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
 }
 
 # Parses [workspace].owo_home and [artifact] keys from ~/.config/owo/harness.toml when schema_version = 1.

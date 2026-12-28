@@ -31,7 +31,7 @@ SHELL_TOML_PARSER_FN_RE = re.compile(
 TOMLLIB_IMPORT_RE = re.compile(r"\bimport\s+tomllib\b|\bfrom\s+tomllib\s+import\b")
 INLINE_PY_C_START_RE = re.compile(r"\bpython3\b[^\n]*\s-c\s+'")
 INLINE_PY_HEREDOC_START_RE = re.compile(r"\bpython3\b[^\n]*<<-?\s*['\"]?([A-Za-z0-9_]+)['\"]?")
-INLINE_PY_TAG_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(PY|PYTHON)['\"]?")
+INLINE_PY_TAG_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?(PY|PYTHON)['\"]?(?![A-Za-z0-9_])")
 INLINE_PY_C_VAR_RE = re.compile(r"\bpython3\b[^\n]*\s-c\s+\"\$[A-Za-z_][A-Za-z0-9_]*\"")
 
 SKIP_DIRS = {".git", ".owo-spec", "target", "node_modules"}
