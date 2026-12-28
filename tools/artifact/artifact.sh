@@ -92,8 +92,8 @@ _artifact_is_valid_bool() {
     esac
 }
 
-# True when ~/.config/owo/harness.toml is a regular, caller-owned, non-symlink file <= 64 KiB
-# inside a caller-owned, non-symlink directory, with neither group- nor world-writable (policies/security.md §3).
+# True when ~/.config/owo/harness.toml is a regular, caller-owned, non-symlink 0600 file <= 64 KiB
+# inside a caller-owned, non-symlink directory with neither group- nor world-writable (policies/security.md §2–§3).
 _artifact_harness_toml_is_safe() {
     [ -n "${HOME:-}" ] || return 1
     local cfg_dir="${HOME%/}/.config/owo"
@@ -108,7 +108,7 @@ _artifact_harness_toml_is_safe() {
     case "$file_mode" in '' | *[!0-7]*) return 1 ;; esac
     case "$file_size" in '' | *[!0-9]*) return 1 ;; esac
     [ $(( (8#$dir_mode) & 8#22 )) -eq 0 ] || return 1
-    [ $(( (8#$file_mode) & 8#22 )) -eq 0 ] || return 1
+    [ $(( (8#$file_mode) & 8#77 )) -eq 0 ] || return 1
     [ "$file_size" -le 65536 ] || return 1
     return 0
 }

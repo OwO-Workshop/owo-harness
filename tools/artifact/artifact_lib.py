@@ -89,15 +89,63 @@ def find_tomllib_python() -> str | None:
 
 
 def parse_harness_toml(path: str) -> int:
-    """Emits allowlisted KEY=VALUE lines from a schema_version=1 harness.toml."""
+    """Emits allowlisted KEY=VALUE lines from a schema_version=1 harness.toml.
+
+    Fail-closed private-file checks match harness-core::fs_guard: non-symlink
+    parent, 0600 regular file, <= 64 KiB, and post-open (dev, ino, uid).
+    """
     try:
         import tomllib
     except ImportError:
         return 0
+    import stat
+
+    max_bytes = 65536
+    parent = os.path.dirname(path) or "."
+    euid = os.geteuid()
     try:
-        with open(path, "rb") as fh:
-            data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError):
+        dir_st = os.lstat(parent)
+        if (
+            not stat.S_ISDIR(dir_st.st_mode)
+            or dir_st.st_uid != euid
+            or (dir_st.st_mode & 0o022) != 0
+        ):
+            return 0
+        listed = os.lstat(path)
+        if (
+            not stat.S_ISREG(listed.st_mode)
+            or listed.st_uid != euid
+            or (listed.st_mode & 0o077) != 0
+            or listed.st_size > max_bytes
+        ):
+            return 0
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+        try:
+            opened = os.fstat(fd)
+            if (
+                not stat.S_ISREG(opened.st_mode)
+                or opened.st_dev != listed.st_dev
+                or opened.st_ino != listed.st_ino
+                or opened.st_uid != euid
+                or (opened.st_mode & 0o077) != 0
+                or opened.st_size > max_bytes
+            ):
+                return 0
+            chunks = []
+            total = 0
+            while total <= max_bytes:
+                chunk = os.read(fd, max_bytes + 1 - total)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            if total > max_bytes:
+                return 0
+            data = tomllib.loads(b"".join(chunks).decode("utf-8"))
+        finally:
+            os.close(fd)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return 0
 
     schema_version = data.get("schema_version")
@@ -107,7 +155,7 @@ def parse_harness_toml(path: str) -> int:
     workspace = data.get("workspace")
     if isinstance(workspace, dict):
         auto_exec = workspace.get("auto_execute_in_zone_b")
-        if auto_exec is not None and auto_exec is not False:
+        if auto_exec is not None and not isinstance(auto_exec, bool):
             return 0
 
     def emit(key: str, val: str) -> None:

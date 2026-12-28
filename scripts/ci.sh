@@ -81,9 +81,8 @@ run_privacy_leak_gate() {
 
 run_fix() {
     cd "$repo_root"
-    section "Clippy auto-fix (Rust crates)"
-    cargo clippy --manifest-path tools/monitor/Cargo.toml --locked --all-targets --fix --allow-dirty --allow-staged
-    cargo clippy --manifest-path tools/mcp/Cargo.toml --locked --all-targets --fix --allow-dirty --allow-staged
+    section "Clippy auto-fix (Rust workspace)"
+    cargo clippy --workspace --locked --all-targets --fix --allow-dirty --allow-staged
 }
 
 run_check() {
@@ -190,17 +189,11 @@ run_check() {
     section "Drop-in component manifest schema validation"
     python3 scripts/validate-component-manifest.py
 
-    section "OwO Monitor Rust tests"
-    cargo test --manifest-path tools/monitor/Cargo.toml --locked
+    section "Rust workspace tests (harness-core, owo-monitor, owo-harness-mcp)"
+    cargo test --workspace --locked
 
-    section "OwO Monitor Clippy"
-    cargo clippy --manifest-path tools/monitor/Cargo.toml --locked --all-targets -- -D warnings
-
-    section "OwO Harness MCP Rust tests"
-    cargo test --manifest-path tools/mcp/Cargo.toml --locked
-
-    section "OwO Harness MCP Clippy"
-    cargo clippy --manifest-path tools/mcp/Cargo.toml --locked --all-targets -- -D warnings
+    section "Rust workspace Clippy"
+    cargo clippy --workspace --locked --all-targets -- -D warnings
 
     section "Privacy leak gate"
     run_privacy_leak_gate

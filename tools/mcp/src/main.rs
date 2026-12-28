@@ -71,12 +71,12 @@ fn main() {
         Mode::Serve => {}
     };
 
-    let Some(owo_home) = resolve_owo_home() else {
-        eprintln!("owo-harness-mcp: cannot resolve $OWO_HOME (both OWO_HOME and HOME are unset)");
-        std::process::exit(1);
-    };
     let Some(config_dir) = resolve_config_dir() else {
         eprintln!("owo-harness-mcp: cannot resolve ~/.config/owo (HOME is unset)");
+        std::process::exit(1);
+    };
+    let Some(owo_home) = resolve_owo_home() else {
+        eprintln!("owo-harness-mcp: cannot resolve $OWO_HOME (both OWO_HOME and HOME are unset)");
         std::process::exit(1);
     };
 

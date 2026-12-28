@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/harness-core",
+    "tools/mcp",
+    "tools/monitor",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+crossterm = "=0.29.0"
+harness-core = { path = "crates/harness-core" }
+libc = "=0.2.191"
+owo-ctl = { path = ".owo-spec/crates/owo-ctl" }
+ratatui = "=0.30.2"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+sysinfo = "=0.39.6"
+toml = "=1.2.3"
+toml_edit = "=0.25.22"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

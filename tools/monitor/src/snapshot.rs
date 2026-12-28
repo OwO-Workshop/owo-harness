@@ -1,4 +1,4 @@
-//! One-shot JSON telemetry snapshot collector and serializer (`--snapshot`).
+//! One-shot JSON telemetry snapshot collector and `serde_json` serializer (`--snapshot`).
 
 use std::collections::HashMap;
 use std::env;
@@ -7,15 +7,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
+use harness_core::usage::UsageSummary;
+use serde::Serialize;
 use sysinfo::{Disks, ProcessesToUpdate, System};
 
 #[cfg(target_os = "macos")]
 use crate::macos;
 use crate::sessions::{self, scan_sessions};
 use crate::{
-    DirUsage, MIN_NET_RATE_BPS, SiliconMetrics, Usage, compute_net_rates, find_projects, is_ai,
-    name_of, parse_du, probe_mux_keep_alive_active, read_usage, sample_net_bytes,
-    should_skip_keep_awake,
+    DirUsage, MIN_NET_RATE_BPS, SiliconMetrics, compute_net_rates, find_projects, is_ai, name_of,
+    parse_du, probe_mux_keep_alive_active, read_usage, sample_net_bytes, should_skip_keep_awake,
 };
 
 /// Maximum number of top memory or network process rows included in `--snapshot`.
@@ -290,7 +291,114 @@ fn detect_keep_awake_state(keep_awake_enabled: bool, skip_in_mux: bool) -> &'sta
     }
 }
 
-/// Formats a telemetry snapshot as a compact, valid JSON object without external serializer crates.
+fn round2_f32(val: f32) -> Option<f64> {
+    val.is_finite()
+        .then(|| ((f64::from(val) * 100.0).round()) / 100.0)
+}
+
+fn round2_f64(val: f64) -> Option<f64> {
+    val.is_finite().then(|| (val * 100.0).round() / 100.0)
+}
+
+#[derive(Serialize)]
+struct SnapshotPayload<'a> {
+    source: &'static str,
+    version: &'static str,
+    timestamp_epoch: u64,
+    keep_awake: &'a str,
+    cpu: CpuPayload,
+    memory: MemoryPayload,
+    memory_by_process: Vec<ProcessMemPayload<'a>>,
+    apple_silicon: AppleSiliconPayload,
+    disks: Vec<DiskPayload<'a>>,
+    disk_by_project: Vec<ProjectDiskPayload<'a>>,
+    network: NetworkPayload<'a>,
+    agent_usage: Option<AgentUsagePayload<'a>>,
+    active_sessions: Vec<SessionPayload<'a>>,
+}
+
+#[derive(Serialize)]
+struct CpuPayload {
+    global_pct: Option<f64>,
+    cores: usize,
+    per_core_pct: Vec<Option<f64>>,
+}
+
+#[derive(Serialize)]
+struct MemoryPayload {
+    total_bytes: u64,
+    used_bytes: u64,
+    swap_total_bytes: u64,
+    swap_used_bytes: u64,
+    compressed_bytes: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct ProcessMemPayload<'a> {
+    name: &'a str,
+    rss_bytes: u64,
+    share_pct: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct AppleSiliconPayload {
+    e_cluster_pct: Option<f64>,
+    p_cluster_pct: Option<f64>,
+    gpu_pct: Option<f64>,
+    cpu_watts: Option<f64>,
+    gpu_watts: Option<f64>,
+    ane_watts: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct DiskPayload<'a> {
+    mount: &'a str,
+    total_bytes: u64,
+    available_bytes: u64,
+}
+
+#[derive(Serialize)]
+struct ProjectDiskPayload<'a> {
+    project: &'a str,
+    bytes: u64,
+}
+
+#[derive(Serialize)]
+struct NetworkPayload<'a> {
+    total_rx_bps: Option<f64>,
+    total_tx_bps: Option<f64>,
+    processes: Vec<ProcessNetPayload<'a>>,
+}
+
+#[derive(Serialize)]
+struct ProcessNetPayload<'a> {
+    pid: u32,
+    name: &'a str,
+    rx_bps: Option<f64>,
+    tx_bps: Option<f64>,
+    is_ai: bool,
+}
+
+#[derive(Serialize)]
+struct AgentUsagePayload<'a> {
+    epoch: Option<i64>,
+    five_hour_pct: Option<f64>,
+    five_hour_reset: Option<&'a str>,
+    seven_day_pct: Option<f64>,
+    seven_day_reset: Option<&'a str>,
+    pace: Option<i32>,
+    stale: bool,
+}
+
+#[derive(Serialize)]
+struct SessionPayload<'a> {
+    age_secs: i64,
+    tokens: u64,
+    cwd: &'a str,
+    label: &'a str,
+}
+
+/// Formats a telemetry snapshot as a compact, valid JSON object using `serde_json`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn format_snapshot_json(
     timestamp_epoch: u64,
@@ -306,210 +414,102 @@ pub(crate) fn format_snapshot_json(
     disk_by_project: &[(String, u64)],
     network: &NetworkSnapshot,
     keep_awake: &str,
-    usage: Option<&Usage>,
+    usage: Option<&UsageSummary>,
     sessions: &[sessions::Session],
 ) -> String {
-    let mut out = String::with_capacity(2048);
-    out.push_str("{\"source\":\"owo-monitor\",\"version\":\"");
-    push_json_escaped(&mut out, env!("CARGO_PKG_VERSION"));
-    out.push_str("\",\"timestamp_epoch\":");
-    out.push_str(&timestamp_epoch.to_string());
-    out.push_str(",\"keep_awake\":\"");
-    push_json_escaped(&mut out, keep_awake);
-    out.push_str("\",\"cpu\":{\"global_pct\":");
-    push_json_f32(&mut out, cpu_usage_pct);
-    out.push_str(",\"cores\":");
-    out.push_str(&per_core_pct.len().to_string());
-    out.push_str(",\"per_core_pct\":[");
-    for (idx, pct_val) in per_core_pct.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        push_json_f32(&mut out, *pct_val);
-    }
-    out.push_str("]},\"memory\":{\"total_bytes\":");
-    out.push_str(&mem_total_bytes.to_string());
-    out.push_str(",\"used_bytes\":");
-    out.push_str(&mem_used_bytes.to_string());
-    out.push_str(",\"swap_total_bytes\":");
-    out.push_str(&swap_total_bytes.to_string());
-    out.push_str(",\"swap_used_bytes\":");
-    out.push_str(&swap_used_bytes.to_string());
-    out.push_str(",\"compressed_bytes\":");
-    push_json_opt_u64(&mut out, silicon.compressed_mem_bytes);
-    out.push_str("},\"memory_by_process\":[");
-    for (idx, p) in memory_by_process.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str("{\"name\":\"");
-        push_json_escaped(&mut out, &p.name);
-        out.push_str("\",\"rss_bytes\":");
-        out.push_str(&p.rss_bytes.to_string());
-        out.push_str(",\"share_pct\":");
-        push_json_f32(&mut out, p.share_pct);
-        out.push('}');
-    }
-    out.push_str("],\"apple_silicon\":{\"e_cluster_pct\":");
-    push_json_opt_f32(&mut out, silicon.e_cluster_pct);
-    out.push_str(",\"p_cluster_pct\":");
-    push_json_opt_f32(&mut out, silicon.p_cluster_pct);
-    out.push_str(",\"gpu_pct\":");
-    push_json_opt_f32(&mut out, silicon.gpu_pct);
-    out.push_str(",\"cpu_watts\":");
-    push_json_opt_f32(&mut out, silicon.cpu_watts);
-    out.push_str(",\"gpu_watts\":");
-    push_json_opt_f32(&mut out, silicon.gpu_watts);
-    out.push_str(",\"ane_watts\":");
-    push_json_opt_f32(&mut out, silicon.ane_watts);
-    out.push_str("},\"disks\":[");
-    for (idx, (mount, total, avail)) in disks.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str("{\"mount\":\"");
-        push_json_escaped(&mut out, mount);
-        out.push_str("\",\"total_bytes\":");
-        out.push_str(&total.to_string());
-        out.push_str(",\"available_bytes\":");
-        out.push_str(&avail.to_string());
-        out.push('}');
-    }
-    out.push_str("],\"disk_by_project\":[");
-    for (idx, (project, bytes_used)) in disk_by_project.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str("{\"project\":\"");
-        push_json_escaped(&mut out, project);
-        out.push_str("\",\"bytes\":");
-        out.push_str(&bytes_used.to_string());
-        out.push('}');
-    }
-    out.push_str("],\"network\":{\"total_rx_bps\":");
-    push_json_f64(&mut out, network.total_rx_bps);
-    out.push_str(",\"total_tx_bps\":");
-    push_json_f64(&mut out, network.total_tx_bps);
-    out.push_str(",\"processes\":[");
-    for (idx, p) in network.processes.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str("{\"pid\":");
-        out.push_str(&p.pid.to_string());
-        out.push_str(",\"name\":\"");
-        push_json_escaped(&mut out, &p.name);
-        out.push_str("\",\"rx_bps\":");
-        push_json_f64(&mut out, p.rx_bps);
-        out.push_str(",\"tx_bps\":");
-        push_json_f64(&mut out, p.tx_bps);
-        out.push_str(",\"is_ai\":");
-        out.push_str(if p.is_ai { "true" } else { "false" });
-        out.push('}');
-    }
-    out.push_str("]},\"agent_usage\":");
-    match usage {
-        Some(u) => {
-            out.push_str("{\"epoch\":");
-            out.push_str(&u.ts.to_string());
-            out.push_str(",\"five_hour_pct\":");
-            push_json_opt_f32(&mut out, u.five_pct);
-            out.push_str(",\"five_hour_reset\":");
-            push_json_opt_str(&mut out, u.five_reset.as_deref());
-            out.push_str(",\"seven_day_pct\":");
-            push_json_opt_f32(&mut out, u.seven_pct);
-            out.push_str(",\"seven_day_reset\":");
-            push_json_opt_str(&mut out, u.seven_reset.as_deref());
-            out.push_str(",\"pace\":");
-            match u.pace {
-                Some(p) => out.push_str(&p.to_string()),
-                None => out.push_str("null"),
-            }
-            out.push('}');
-        }
-        None => out.push_str("null"),
-    }
-    out.push_str(",\"active_sessions\":[");
-    for (idx, s) in sessions.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str("{\"age_secs\":");
-        out.push_str(&s.age.to_string());
-        out.push_str(",\"tokens\":");
-        out.push_str(&s.tokens.to_string());
-        out.push_str(",\"cwd\":\"");
-        push_json_escaped(&mut out, &s.cwd);
-        out.push_str("\",\"label\":\"");
-        push_json_escaped(&mut out, &s.label);
-        out.push_str("\"}");
-    }
-    out.push_str("]}");
-    out
-}
+    let payload = SnapshotPayload {
+        source: "owo-monitor",
+        version: env!("CARGO_PKG_VERSION"),
+        timestamp_epoch,
+        keep_awake,
+        cpu: CpuPayload {
+            global_pct: round2_f32(cpu_usage_pct),
+            cores: per_core_pct.len(),
+            per_core_pct: per_core_pct.iter().copied().map(round2_f32).collect(),
+        },
+        memory: MemoryPayload {
+            total_bytes: mem_total_bytes,
+            used_bytes: mem_used_bytes,
+            swap_total_bytes,
+            swap_used_bytes,
+            compressed_bytes: silicon.compressed_mem_bytes,
+        },
+        memory_by_process: memory_by_process
+            .iter()
+            .map(|p| ProcessMemPayload {
+                name: &p.name,
+                rss_bytes: p.rss_bytes,
+                share_pct: round2_f32(p.share_pct),
+            })
+            .collect(),
+        apple_silicon: AppleSiliconPayload {
+            e_cluster_pct: silicon.e_cluster_pct.and_then(round2_f32),
+            p_cluster_pct: silicon.p_cluster_pct.and_then(round2_f32),
+            gpu_pct: silicon.gpu_pct.and_then(round2_f32),
+            cpu_watts: silicon.cpu_watts.and_then(round2_f32),
+            gpu_watts: silicon.gpu_watts.and_then(round2_f32),
+            ane_watts: silicon.ane_watts.and_then(round2_f32),
+        },
+        disks: disks
+            .iter()
+            .map(|(mount, total_bytes, available_bytes)| DiskPayload {
+                mount,
+                total_bytes: *total_bytes,
+                available_bytes: *available_bytes,
+            })
+            .collect(),
+        disk_by_project: disk_by_project
+            .iter()
+            .map(|(project, bytes)| ProjectDiskPayload {
+                project,
+                bytes: *bytes,
+            })
+            .collect(),
+        network: NetworkPayload {
+            total_rx_bps: round2_f64(network.total_rx_bps),
+            total_tx_bps: round2_f64(network.total_tx_bps),
+            processes: network
+                .processes
+                .iter()
+                .map(|p| ProcessNetPayload {
+                    pid: p.pid,
+                    name: &p.name,
+                    rx_bps: round2_f64(p.rx_bps),
+                    tx_bps: round2_f64(p.tx_bps),
+                    is_ai: p.is_ai,
+                })
+                .collect(),
+        },
+        agent_usage: usage.map(|u| AgentUsagePayload {
+            epoch: u.epoch,
+            five_hour_pct: u.five_hour_pct.and_then(round2_f32),
+            five_hour_reset: u.five_hour_reset.as_deref(),
+            seven_day_pct: u.seven_day_pct.and_then(round2_f32),
+            seven_day_reset: u.seven_day_reset.as_deref(),
+            pace: u.pace,
+            stale: u.stale,
+        }),
+        active_sessions: sessions
+            .iter()
+            .map(|s| SessionPayload {
+                age_secs: s.age,
+                tokens: s.tokens,
+                cwd: &s.cwd,
+                label: &s.label,
+            })
+            .collect(),
+    };
 
-pub(crate) fn push_json_f32(out: &mut String, val: f32) {
-    if val.is_finite() {
-        out.push_str(&format!("{val:.2}"));
-    } else {
-        out.push_str("null");
-    }
-}
-
-pub(crate) fn push_json_f64(out: &mut String, val: f64) {
-    if val.is_finite() {
-        out.push_str(&format!("{val:.2}"));
-    } else {
-        out.push_str("null");
-    }
-}
-
-pub(crate) fn push_json_opt_f32(out: &mut String, val: Option<f32>) {
-    match val {
-        Some(v) => push_json_f32(out, v),
-        None => out.push_str("null"),
-    }
-}
-
-pub(crate) fn push_json_opt_u64(out: &mut String, val: Option<u64>) {
-    match val {
-        Some(v) => out.push_str(&v.to_string()),
-        None => out.push_str("null"),
-    }
-}
-
-pub(crate) fn push_json_opt_str(out: &mut String, val: Option<&str>) {
-    match val {
-        Some(s) => {
-            out.push('"');
-            push_json_escaped(out, s);
-            out.push('"');
-        }
-        None => out.push_str("null"),
-    }
-}
-
-pub(crate) fn push_json_escaped(out: &mut String, raw: &str) {
-    for ch in raw.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
+    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::{obj_get, parse_json};
+    use serde_json::Value;
 
     #[test]
-    fn format_snapshot_json_emits_valid_parseable_structure() {
+    fn format_snapshot_json_emits_valid_parseable_structure() -> Result<(), Box<dyn std::error::Error>> {
         let silicon = SiliconMetrics {
             e_cluster_pct: Some(12.5),
             p_cluster_pct: Some(4.25),
@@ -519,7 +519,7 @@ mod tests {
             ane_watts: Some(0.0),
             compressed_mem_bytes: Some(4096),
         };
-        let per_core = vec![10.0, 20.5, 5.25];
+        let per_core = vec![10.0, 20.5, f32::NAN];
         let mem_procs = vec![ProcessMemEntry {
             name: "ollama".to_string(),
             rss_bytes: 2_048_000,
@@ -538,13 +538,14 @@ mod tests {
                 is_ai: true,
             }],
         };
-        let usage = Usage {
-            ts: 1_700_000_000,
-            five_pct: Some(25.0),
-            five_reset: Some("2h10m".to_string()),
-            seven_pct: Some(40.0),
-            seven_reset: Some("3d".to_string()),
+        let usage = UsageSummary {
+            epoch: Some(1_700_000_000),
+            five_hour_pct: Some(25.0),
+            five_hour_reset: Some("2h10m".to_string()),
+            seven_day_pct: Some(40.0),
+            seven_day_reset: Some("3d".to_string()),
             pace: Some(5),
+            stale: false,
         };
         let sess = vec![sessions::Session {
             age: 12,
@@ -569,29 +570,19 @@ mod tests {
             Some(&usage),
             &sess,
         );
-        let parsed = parse_json(&json);
-        let Some(serde_json::Value::Object(entries)) = parsed else {
-            assert!(
-                parsed.is_some(),
-                "snapshot JSON must parse as an object: {json}"
-            );
-            return;
-        };
-        assert_eq!(
-            obj_get(&entries, "source"),
-            Some(&serde_json::Value::String("owo-monitor".to_string()))
-        );
-        assert_eq!(
-            obj_get(&entries, "keep_awake"),
-            Some(&serde_json::Value::String("Native".to_string()))
-        );
-        assert!(obj_get(&entries, "cpu").is_some());
-        assert!(obj_get(&entries, "memory").is_some());
-        assert!(obj_get(&entries, "memory_by_process").is_some());
-        assert!(obj_get(&entries, "apple_silicon").is_some());
-        assert!(obj_get(&entries, "disk_by_project").is_some());
-        assert!(obj_get(&entries, "network").is_some());
-        assert!(obj_get(&entries, "agent_usage").is_some());
-        assert!(obj_get(&entries, "active_sessions").is_some());
+        let parsed: Value = serde_json::from_str(&json)?;
+        assert_eq!(parsed["source"], "owo-monitor");
+        assert_eq!(parsed["keep_awake"], "Native");
+        assert!(parsed["cpu"]["per_core_pct"][2].is_null());
+        assert!(parsed["memory"].is_object());
+        assert!(parsed["memory_by_process"].is_array());
+        assert!(parsed["apple_silicon"].is_object());
+        assert!(parsed["disk_by_project"].is_array());
+        assert!(parsed["network"].is_object());
+        assert_eq!(parsed["agent_usage"]["epoch"], 1_700_000_000);
+        assert_eq!(parsed["agent_usage"]["stale"], false);
+        assert_eq!(parsed["active_sessions"][0]["cwd"], "/work/\"quoted\"");
+        assert_eq!(parsed["active_sessions"][0]["label"], "line1\nline2");
+        Ok(())
     }
 }

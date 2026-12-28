@@ -1,26 +1,18 @@
 [package]
 name = "owo-harness-mcp"
 version = "0.4.0"
-edition = "2024"
-rust-version = "1.95"
+edition.workspace = true
+rust-version.workspace = true
 description = "Outbound OwO Control client for Harness tools and Monitor telemetry"
-publish = false
+publish.workspace = true
 
 [dependencies]
-toml_edit = "=0.25.22"
-toml = "=1.2.3"
-owo-ctl = { path = "../../.owo-spec/crates/owo-ctl" }
-serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = "=1.0.157"
+harness-core = { workspace = true }
+owo-ctl = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
-
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 1
-panic = "abort"
-strip = "symbols"

@@ -19,7 +19,9 @@ RUST_HAND_ROLLED_TOML_RE = re.compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+(?:"
     r"strip_(?:toml|inline)_comment[A-Za-z0-9_]*"
     r"|parse_(?:toml_[A-Za-z0-9_]*|harness_toml)"
-    r"|extract_[A-Za-z0-9_]*(?:toml|settings)[A-Za-z0-9_]*"
+    r"|(?:parse|extract)_[A-Za-z0-9_]*toml[A-Za-z0-9_]*"
+    r"|extract_[A-Za-z0-9_]*settings[A-Za-z0-9_]*"
+    r"|extract_logging_settings"
     r"|unquote_toml_[A-Za-z0-9_]*"
     r")\s*\(",
     re.MULTILINE,

@@ -432,7 +432,14 @@ check "harness.toml opener=owo-mux routes through Control" contains "$(cat "$mux
 check "harness.toml opener=owo-mux avoids duplicate browser dispatch" [ ! -s "$browser_log" ]
 rm -f "$mux_home/.config/owo/harness.toml"
 
-# Fail-closed security checks: group-writable, world-writable, symlinked harness.toml, and wrong schema_version
+# Fail-closed security checks: 0644, group-writable, world-writable, symlinked harness.toml, and wrong schema_version
+chmod 0644 "$cfg_toml"
+set +e
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Mode 0644" "$ext_html" > /dev/null 2>&1
+m644_rc=$?
+set -e
+check "0644 harness.toml fails closed to strict_csp=true" [ "$m644_rc" -ne 0 ]
+
 chmod 0620 "$cfg_toml"
 set +e
 env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Group Writable" "$ext_html" > /dev/null 2>&1
@@ -568,10 +575,24 @@ strict_csp = false
 EOF
 chmod 0600 "$cfg_toml"
 set +e
-env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Zone B" "$ext_html" > /dev/null 2>&1
-zb_rc=$?
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Zone B True" "$ext_html" > /dev/null 2>&1
+zb_true_rc=$?
 set -e
-check "workspace.auto_execute_in_zone_b=true fails closed" [ "$zb_rc" -ne 0 ]
+check "workspace.auto_execute_in_zone_b=true is accepted (matches harness-core)" [ "$zb_true_rc" -eq 0 ]
+
+cat > "$cfg_toml" <<'EOF'
+schema_version = 1
+[workspace]
+auto_execute_in_zone_b = "yes"
+[artifact]
+strict_csp = false
+EOF
+chmod 0600 "$cfg_toml"
+set +e
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Zone B Invalid" "$ext_html" > /dev/null 2>&1
+zb_bad_rc=$?
+set -e
+check "non-boolean workspace.auto_execute_in_zone_b fails closed" [ "$zb_bad_rc" -ne 0 ]
 
 cat > "$cfg_toml" <<'EOF'
 schema_version = 1

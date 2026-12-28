@@ -2,9 +2,14 @@
 //! `RULE-036` payload sanitization, and `state.publish` payload builder for `owod` `StateTable`.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use harness_core::fs_guard::{MODE_STRICT_PRIVATE_FORBIDDEN, read_bounded_regular_file};
+use harness_core::usage::{collapse_single_line, is_usage_stale, sanitize_reset_label};
+pub use harness_core::usage::{
+    MAX_RESET_LABEL_CHARS, USAGE_STALE_SECS, UsageSummary, parse_usage_summary, read_usage_summary,
+};
 use owo_ctl::{
     CtlError, ErrorCode, ErrorObject, MAX_STATE_PAYLOAD_BYTES, StatePublishParams, SummaryState,
     is_valid_approval_id, verify_socket_dir,
@@ -27,20 +32,11 @@ const MAX_SESSION_LABEL_CHARS: usize = 80;
 /// Maximum Unicode scalar values retained for a published session working directory.
 const MAX_SESSION_CWD_CHARS: usize = 160;
 
-/// Maximum Unicode scalar values retained for usage reset countdown strings (`"6d8h"`, `"3h36m"`).
-const MAX_RESET_LABEL_CHARS: usize = 32;
-
 /// Age threshold (seconds) below which an active session is considered actively `Working`.
 pub const ACTIVE_WORKING_AGE_SECS: i64 = 120;
 
 /// Age threshold (seconds) at or above which an active session is counted as stalled/awaiting input.
 pub const STALLED_SESSION_AGE_SECS: i64 = 600;
-
-/// Age threshold (seconds) beyond which cached plan-usage telemetry is marked stale (`Sleeping`).
-pub const USAGE_STALE_SECS: i64 = 1800;
-
-/// Maximum accepted size for the 6-column usage TSV file (`RULE-025`).
-const MAX_USAGE_TSV_BYTES: u64 = 4096;
 
 /// Maximum accepted size for an on-disk Pillar 5 approval JSON file.
 const MAX_APPROVAL_FILE_BYTES: u64 = 8192;
@@ -58,18 +54,6 @@ pub struct SessionSummary {
     pub tokens: u64,
     pub cwd: String,
     pub label: String,
-}
-
-/// Canonical plan-usage summary parsed from `$OWO_HOME/cache/usage.txt` (or configured `usage_tsv_path`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct UsageSummary {
-    pub epoch: Option<i64>,
-    pub five_hour_pct: Option<f32>,
-    pub five_hour_reset: Option<String>,
-    pub seven_day_pct: Option<f32>,
-    pub seven_day_reset: Option<String>,
-    pub pace: Option<i32>,
-    pub stale: bool,
 }
 
 /// Counts of harness flows awaiting human attention or blocked/stalled.
@@ -196,14 +180,6 @@ pub fn sanitize_session_summary(raw: &SessionSummary) -> SessionSummary {
     }
 }
 
-fn sanitize_reset_label(raw: &str) -> Option<String> {
-    let clean = collapse_single_line(raw);
-    if clean.is_empty() || clean == "--" {
-        return None;
-    }
-    Some(truncate_chars(&clean, MAX_RESET_LABEL_CHARS))
-}
-
 fn label_contains_secret(label: &str) -> bool {
     if contains_secret_payload(&Value::String(label.to_string())) {
         return true;
@@ -213,26 +189,6 @@ fn label_contains_secret(label: &str) -> bool {
             tok.trim_matches(|c: char| matches!(c, '"' | '\'' | '`' | ',' | ';' | '(' | ')'));
         !trimmed.is_empty() && is_secret_path(Path::new(trimmed))
     })
-}
-
-fn collapse_single_line(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(MAX_SESSION_CWD_CHARS));
-    let mut prev_space = true;
-    for ch in raw.chars() {
-        if ch.is_control() || ch.is_whitespace() {
-            if !prev_space {
-                out.push(' ');
-                prev_space = true;
-            }
-        } else {
-            out.push(ch);
-            prev_space = false;
-        }
-    }
-    if out.ends_with(' ') {
-        out.pop();
-    }
-    out
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -292,137 +248,16 @@ pub fn build_state_publish_params(
     }
 }
 
-/// Reads a regular, non-symlink file bounded by `max_bytes` whose Unix permissions have none of
-/// `forbidden_mode_bits` set (e.g. `0o022` for group/world-writable, `0o077` for private `0600`).
-fn read_private_file(
-    path: &Path,
-    max_bytes: u64,
-    forbidden_mode_bits: u32,
-) -> Option<(String, fs::Metadata)> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & forbidden_mode_bits != 0 {
-            return None;
-        }
-    }
-    let body = fs::read_to_string(path).ok()?;
-    Some((body, meta))
-}
-
-fn has_unsafe_path_component(path: &Path) -> bool {
-    path.as_os_str().to_string_lossy().contains('\0')
-        || path
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
-}
-
-/// Resolves the agent usage TSV path from `[monitor].usage_tsv_path`, expanding `${OWO_HOME}`,
-/// `$OWO_HOME`, and leading `~/` (matching `owo-monitor`), defaulting to `<owo_home>/cache/usage.txt`.
-/// Rejects NUL bytes, `..` traversal components, and `RULE-036` secret paths by falling back.
+/// Resolves the agent usage TSV path via `harness_core::paths::resolve_usage_tsv_path`,
+/// falling back to `<owo_home>/cache/usage.txt`.
 #[must_use]
 pub fn resolve_usage_tsv_path(
     configured: Option<&str>,
     owo_home: &Path,
     home: Option<&Path>,
 ) -> PathBuf {
-    let default_path = owo_home.join("cache").join("usage.txt");
-    let Some(raw) = configured.map(str::trim).filter(|s| !s.is_empty()) else {
-        return default_path;
-    };
-    if raw.contains('\0') {
-        return default_path;
-    }
-    let owo_str = owo_home.to_string_lossy();
-    let expanded = expand_owo_home_var(raw, &owo_str);
-    let candidate = if expanded == "~" {
-        home.map(Path::to_path_buf).unwrap_or(default_path.clone())
-    } else if let Some(rest) = expanded.strip_prefix("~/") {
-        match home {
-            Some(h) => h.join(rest),
-            None => return default_path,
-        }
-    } else {
-        let path = PathBuf::from(&expanded);
-        if path.is_absolute() {
-            path
-        } else if let Some(h) = home {
-            h.join(path)
-        } else {
-            owo_home.join(path)
-        }
-    };
-    if has_unsafe_path_component(&candidate) || is_secret_path(&candidate) {
-        default_path
-    } else {
-        candidate
-    }
-}
-
-fn expand_owo_home_var(raw: &str, owo_home_str: &str) -> String {
-    let step1 = raw.replace("${OWO_HOME}", owo_home_str);
-    let mut out = String::with_capacity(step1.len());
-    let mut rest = step1.as_str();
-    while let Some(idx) = rest.find("$OWO_HOME") {
-        out.push_str(&rest[..idx]);
-        let after = &rest[idx + "$OWO_HOME".len()..];
-        let is_boundary = after
-            .as_bytes()
-            .first()
-            .is_none_or(|&b| !(b.is_ascii_alphanumeric() || b == b'_'));
-        if is_boundary {
-            out.push_str(owo_home_str);
-        } else {
-            out.push_str("$OWO_HOME");
-        }
-        rest = after;
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Reads and parses a 6-column usage TSV file fail-closed (refusing secret paths, `..` traversal,
-/// symlinks, non-regular files, oversized files `> 4096` B, and group/world-writable files).
-#[must_use]
-pub fn read_usage_summary(path: &Path, now_epoch: i64) -> Option<UsageSummary> {
-    if has_unsafe_path_component(path) || is_secret_path(path) {
-        return None;
-    }
-    let (raw, _) = read_private_file(path, MAX_USAGE_TSV_BYTES, 0o022)?;
-    parse_usage_summary(&raw, now_epoch)
-}
-
-/// Parses one 6-column TSV row (`<epoch>\t<5h %>\t<5h reset>\t<7d %>\t<7d reset>\t<pace>`).
-#[must_use]
-pub fn parse_usage_summary(raw: &str, now_epoch: i64) -> Option<UsageSummary> {
-    let line = raw.lines().find(|l| !l.trim().is_empty())?;
-    let cols: Vec<&str> = line.trim_end_matches(['\r', '\n']).split('\t').collect();
-    let epoch = cols.first().and_then(|s| s.trim().parse::<i64>().ok());
-    let five_hour_pct = cols
-        .get(1)
-        .and_then(|s| s.trim().parse::<f32>().ok())
-        .filter(|v| v.is_finite());
-    let five_hour_reset = cols.get(2).and_then(|s| sanitize_reset_label(s));
-    let seven_day_pct = cols
-        .get(3)
-        .and_then(|s| s.trim().parse::<f32>().ok())
-        .filter(|v| v.is_finite());
-    let seven_day_reset = cols.get(4).and_then(|s| sanitize_reset_label(s));
-    let pace = cols.get(5).and_then(|s| s.trim().parse::<i32>().ok());
-    let stale = epoch.is_none_or(|ts| now_epoch.saturating_sub(ts) > USAGE_STALE_SECS);
-    Some(UsageSummary {
-        epoch,
-        five_hour_pct,
-        five_hour_reset,
-        seven_day_pct,
-        seven_day_reset,
-        pace,
-        stale,
-    })
+    harness_core::paths::resolve_usage_tsv_path(configured, Some(owo_home), home)
+        .unwrap_or_else(|| owo_home.join("cache").join("usage.txt"))
 }
 
 /// Counts pending, unexpired, unconsumed Pillar 5 approval cards for `harness` in `approvals_dir`.
@@ -452,7 +287,9 @@ pub fn count_pending_approvals(approvals_dir: &Path, now_epoch: u64) -> u32 {
         if !is_valid_approval_id(stem) {
             continue;
         }
-        let Some((raw, meta)) = read_private_file(&path, MAX_APPROVAL_FILE_BYTES, 0o077) else {
+        let Some((raw, meta)) =
+            read_bounded_regular_file(&path, MAX_APPROVAL_FILE_BYTES, MODE_STRICT_PRIVATE_FORBIDDEN)
+        else {
             continue;
         };
         #[cfg(unix)]
@@ -546,9 +383,7 @@ pub fn snapshot_from_monitor_json(
             let stale = obj
                 .get("stale")
                 .and_then(Value::as_bool)
-                .unwrap_or_else(|| {
-                    epoch.is_none_or(|ts| now_i64.saturating_sub(ts) > USAGE_STALE_SECS)
-                });
+                .unwrap_or_else(|| is_usage_stale(epoch, now_i64));
             UsageSummary {
                 epoch,
                 five_hour_pct: obj

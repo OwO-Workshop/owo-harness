@@ -60,8 +60,5 @@ jobs:
       - name: Install cargo-audit
         uses: taiki-e/install-action@cargo-audit
 
-      - name: Audit OwO Monitor lockfile
-        run: cargo audit --file tools/monitor/Cargo.lock
-
-      - name: Audit OwO Harness MCP lockfile
-        run: cargo audit --file tools/mcp/Cargo.lock
+      - name: Audit Cargo workspace lockfile
+        run: cargo audit --file Cargo.lock

@@ -25,11 +25,14 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use harness_core::usage::{USAGE_STALE_SECS, UsageSummary, read_usage_summary};
+#[cfg(test)]
+use harness_core::usage::parse_usage_summary;
 #[cfg(test)]
 use ratatui::style::{Color, Modifier, Style};
 use sysinfo::{Disks, Pid, ProcessesToUpdate, System};
 
-use sessions::{Sessions, obj_get, parse_json, scan_sessions};
+use sessions::{Sessions, parse_json, scan_sessions};
 
 use config::*;
 use snapshot::collect_snapshot_json;
@@ -77,9 +80,6 @@ const FRAME_MS: u128 = 400;
 /// Minimum seconds between re-reads of `$OWO_HOME/cache/usage.txt`.
 const USAGE_POLL_SECS: i64 = 10;
 
-/// Age in seconds after which cached agent usage is labelled `(stale <n>m)`.
-const USAGE_STALE_SECS: i64 = 300;
-
 /// Minimum combined network throughput (bytes/sec) required for a process row to appear.
 const MIN_NET_RATE_BPS: f64 = 512.0;
 
@@ -108,23 +108,6 @@ pub(crate) struct SiliconMetrics {
     pub(crate) compressed_mem_bytes: Option<u64>,
 }
 
-
-/// Cached plan-usage snapshot parsed from `$OWO_HOME/cache/usage.txt`.
-#[derive(Clone, Debug, PartialEq)]
-struct Usage {
-    /// Unix epoch seconds when the statusline wrote the row.
-    ts: i64,
-    /// 5-hour quota usage percentage, if present and parseable.
-    five_pct: Option<f32>,
-    /// Human-readable countdown until the 5-hour window resets, if present.
-    five_reset: Option<String>,
-    /// 7-day quota usage percentage, if present and parseable.
-    seven_pct: Option<f32>,
-    /// Human-readable countdown until the 7-day window resets, if present.
-    seven_reset: Option<String>,
-    /// Even-burn pace delta (`+` slack, `-` over-burning), if present and parseable.
-    pace: Option<i32>,
-}
 
 /// Keep-awake ownership established once at startup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,9 +158,9 @@ fn main() -> std::io::Result<()> {
     let env_home = env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    let harness = env_home
+    let harness = resolve_config_dir()
         .as_deref()
-        .map(load_harness_config)
+        .map(load_harness_config_from_dir)
         .unwrap_or_default();
     let home = env_home.unwrap_or_else(|| PathBuf::from("/"));
     let mut log_reloader = logging::LiveLoggingReloader::init(&home);
@@ -349,7 +332,7 @@ where
 
 /// Queries `owo mux status` over `owod.sock` and returns `true` only when Mux caffeine is active.
 pub(crate) fn probe_mux_keep_alive_active() -> bool {
-    let Some(owo_bin) = resolve_owo_cli_bin() else {
+    let Some(owo_bin) = resolve_owo_cli_bin(None) else {
         return false;
     };
     let Ok(output) = Command::new(owo_bin)
@@ -370,10 +353,17 @@ fn parse_mux_keep_alive_enabled(json: &str) -> bool {
     let Some(serde_json::Value::Object(ref fields)) = parse_json(json) else {
         return false;
     };
-    if let Some(caffeine) = obj_get(fields, "caffeine") {
-        return matches!(caffeine, serde_json::Value::Object(cf) if matches!(obj_get(cf, "active"), Some(serde_json::Value::Bool(true))));
+    if let Some(caffeine) = fields.get("caffeine") {
+        return caffeine
+            .as_object()
+            .and_then(|cf| cf.get("active"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
     }
-    matches!(obj_get(fields, "enabled"), Some(serde_json::Value::Bool(true)))
+    fields
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
 }
 
 /// Formats the keep-awake footer segment for `state`.
@@ -628,8 +618,8 @@ fn rate_of(rates: &NetRates, pid: Pid) -> (f64, f64) {
 
 
 /// Polls the configured usage TSV file at most every 10 seconds, keeping the last valid row.
-fn agent_usage(usage_file: Option<&Path>) -> Option<Usage> {
-    static LAST: Mutex<(i64, Option<Usage>)> = Mutex::new((0, None));
+fn agent_usage(usage_file: Option<&Path>) -> Option<UsageSummary> {
+    static LAST: Mutex<(i64, Option<UsageSummary>)> = Mutex::new((0, None));
     let now = epoch();
     let mut last = lock_recover(&LAST);
     // saturating_sub - clock step backwards stays below USAGE_POLL_SECS rather than overflowing
@@ -642,61 +632,9 @@ fn agent_usage(usage_file: Option<&Path>) -> Option<Usage> {
     last.1.clone()
 }
 
-/// Maximum accepted size for the 6-column usage TSV file (`RULE-025`).
-const MAX_USAGE_TSV_BYTES: u64 = 4096;
-
-/// Reads and parses the configured usage TSV file fail-closed (refusing symlinks,
-/// non-regular files, oversized files, and group/world-writable files).
-fn read_usage(usage_file: Option<&Path>) -> Option<Usage> {
-    let path = usage_file?;
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_USAGE_TSV_BYTES {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o022 != 0 {
-            return None;
-        }
-    }
-    parse_usage(&fs::read_to_string(path).ok()?)
-}
-
-/// Returns `$OWO_HOME/cache/usage.txt` when `$OWO_HOME` is resolved.
-fn usage_path(owo_home: Option<&Path>) -> Option<PathBuf> {
-    Some(owo_home?.join("cache").join("usage.txt"))
-}
-
-/// Parses a finite `f32` metric field, returning `None` on blank, invalid, or non-finite values.
-fn parse_finite_f32(raw: &str) -> Option<f32> {
-    let parsed = raw.trim().parse::<f32>().ok()?;
-    parsed.is_finite().then_some(parsed)
-}
-
-/// Returns a trimmed non-empty string field, or `None` when blank.
-fn non_empty_trimmed(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-/// Parses one statusline cache row: `<epoch>\t<5h %>\t<5h reset>\t<7d %>\t<7d reset>\t<pace>`.
-/// Trims only `\r`/`\n` so trailing empty tab fields are preserved as `None`.
-/// Requires at least 6 tab-separated fields and a valid `epoch`.
-fn parse_usage(raw: &str) -> Option<Usage> {
-    let line = raw.trim_end_matches(['\r', '\n']);
-    let fields: Vec<&str> = line.split('\t').collect();
-    if fields.len() < 6 {
-        return None;
-    }
-    Some(Usage {
-        ts: fields[0].trim().parse::<i64>().ok()?,
-        five_pct: parse_finite_f32(fields[1]),
-        five_reset: non_empty_trimmed(fields[2]),
-        seven_pct: parse_finite_f32(fields[3]),
-        seven_reset: non_empty_trimmed(fields[4]),
-        pace: fields[5].trim().parse::<i32>().ok(),
-    })
+/// Reads and parses the configured usage TSV file fail-closed via `harness_core::usage`.
+pub(crate) fn read_usage(usage_file: Option<&Path>) -> Option<UsageSummary> {
+    read_usage_summary(usage_file?, epoch())
 }
 
 /// Returns current Unix epoch seconds, or `0` if the system clock precedes the Unix epoch.
@@ -907,54 +845,61 @@ UNQUOTED_VALUE=ignored
     #[test]
     fn parses_full_and_partial_usage_rows() {
         assert_eq!(
-            parse_usage("100\t27\t1h31m\t18\t6d5h\t-7\n"),
-            Some(Usage {
-                ts: 100,
-                five_pct: Some(27.0),
-                five_reset: Some("1h31m".to_string()),
-                seven_pct: Some(18.0),
-                seven_reset: Some("6d5h".to_string()),
+            parse_usage_summary("100\t27\t1h31m\t18\t6d5h\t-7\n", 150),
+            Some(UsageSummary {
+                epoch: Some(100),
+                five_hour_pct: Some(27.0),
+                five_hour_reset: Some("1h31m".to_string()),
+                seven_day_pct: Some(18.0),
+                seven_day_reset: Some("6d5h".to_string()),
                 pace: Some(-7),
+                stale: false,
             })
         );
 
         assert_eq!(
-            parse_usage("1700000000\t32\t3h\t5\t6d\t\n"),
-            Some(Usage {
-                ts: 1_700_000_000,
-                five_pct: Some(32.0),
-                five_reset: Some("3h".to_string()),
-                seven_pct: Some(5.0),
-                seven_reset: Some("6d".to_string()),
+            parse_usage_summary("1700000000\t32\t3h\t5\t6d\t\n", 1_700_000_600),
+            Some(UsageSummary {
+                epoch: Some(1_700_000_000),
+                five_hour_pct: Some(32.0),
+                five_hour_reset: Some("3h".to_string()),
+                seven_day_pct: Some(5.0),
+                seven_day_reset: Some("6d".to_string()),
                 pace: None,
+                stale: false,
             })
         );
 
         assert_eq!(
-            parse_usage("100\tabc\t\t18\t\tnot-int\r\n"),
-            Some(Usage {
-                ts: 100,
-                five_pct: None,
-                five_reset: None,
-                seven_pct: Some(18.0),
-                seven_reset: None,
+            parse_usage_summary("100\tabc\t\t18\t--\tnot-int\r\n", 150),
+            Some(UsageSummary {
+                epoch: Some(100),
+                five_hour_pct: None,
+                five_hour_reset: None,
+                seven_day_pct: Some(18.0),
+                seven_day_reset: None,
                 pace: None,
+                stale: false,
             })
         );
         assert_eq!(
-            parse_usage("100\t\t\t\t\t\n"),
-            Some(Usage {
-                ts: 100,
-                five_pct: None,
-                five_reset: None,
-                seven_pct: None,
-                seven_reset: None,
+            parse_usage_summary("100\t\t\t\t\t\n", 150),
+            Some(UsageSummary {
+                epoch: Some(100),
+                five_hour_pct: None,
+                five_hour_reset: None,
+                seven_day_pct: None,
+                seven_day_reset: None,
                 pace: None,
+                stale: false,
             })
         );
 
-        assert_eq!(parse_usage("100\t27\t1h31m\n"), None);
-        assert_eq!(parse_usage("bad-epoch\t27\t1h31m\t18\t6d5h\t-7\n"), None);
+        assert_eq!(parse_usage_summary("100\t27\t1h31m\n", 150), None);
+        assert_eq!(
+            parse_usage_summary("bad-epoch\t27\t1h31m\t18\t6d5h\t-7\n", 150),
+            None
+        );
     }
 
     #[test]
