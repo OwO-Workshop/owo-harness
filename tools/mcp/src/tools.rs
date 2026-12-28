@@ -2,32 +2,53 @@
 //!
 //! - Read-only inspection tools execute directly against `$OWO_HOME`, `~/.config/owo/harness.toml`,
 //!   and `owo-monitor --snapshot` while enforcing `RULE-036` secret-path refusal.
-//! - Privileged Zone A mutations and script actions never auto-execute from Zone B
-//!   (`workspace.auto_execute_in_zone_b: false`): they stage Pillar 5 `prompt-user`
-//!   Micro-Approval Cards for explicit human confirmation (`owo ui approve`).
+//! - Privileged Zone A mutations go through `authorize_and_dispatch`. Under opt-in
+//!   `prompt-user` the gate returns `ApprovalRequired` with an `apr_*` id until a
+//!   verified `approval_token` is supplied.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
-use crate::ipc::{
-    HealthResult, HealthStatus, PeerCredentials, PingResult, SERVICE_RPC_SEMVER,
-    SERVICE_RPC_VERSION, ServiceDescribeResult, ServiceHandler, ServiceToolDef, ToolCallParams,
-    ToolCallResult, ToolContent,
+use serde::{Deserialize, Serialize};
+
+use crate::error::HarnessError;
+use crate::runner::{
+    command_request, Clock, CommandOutput, CommandRunner, MonitorSnapshotRecord, OsCommandRunner,
+    SystemClock, COMMAND_TIMEOUT, MONITOR_SNAPSHOT_TIMEOUT,
 };
 use crate::security::{
     MAX_DOC_BYTES, McpPolicyTier, contains_secret_payload, inspect_harness_toml,
     inspect_owo_toml, is_secret_path, list_non_secret_machine_env_keys, load_harness_mcp_policy,
-    read_safe_doc, update_harness_toml_atomic,
+    read_safe_doc, update_harness_toml_atomic, verify_standalone_approval_token,
 };
 use crate::state::{read_usage_summary, resolve_usage_tsv_path};
 
-/// Canonical service identifier advertised over Service RPC v1.
+/// OwO Control protocol version string advertised with harness tools.
+pub const SERVICE_RPC_SEMVER: &str = owo_ctl::PROTOCOL_VERSION_STR;
+
+/// Tool definition advertised by `--print-tools` and the ability manifest.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServiceToolDef {
+    pub name: String,
+    pub description: String,
+    #[serde(rename = "inputSchema")]
+    pub input_schema: Value,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub destructive: bool,
+}
+
+/// JSON object returned by a successful harness action.
+pub type ActionOutput = Map<String, Value>;
+
+/// Canonical service identifier advertised over OwO Control.
 pub const SERVICE_NAME: &str = "harness";
 
 /// JSON Schema Draft 2020-12 dialect URI declared on all `AbilityManifest` command schemas.
@@ -240,7 +261,7 @@ pub(crate) fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncReques
     })
 }
 
-/// Allowlisted Zone A harness actions that may be staged via `prompt-user` Micro-Approval Cards.
+/// Allowlisted Zone A harness actions executed after the unified authorization gate.
 const ALLOWED_SCRIPT_ACTIONS: &[&str] = &[
     "sync",
     "artifact_open",
@@ -277,13 +298,27 @@ const FORBIDDEN_ARG_CHARS: &[char] = &['\0', '\n', '\r', ';', '|', '&', '$', '`'
 static NEXT_APPROVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Runtime context for `owo_harness_*` tool execution.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HarnessContext {
     pub owo_home: PathBuf,
     pub config_dir: PathBuf,
     pub monitor_bin: Option<PathBuf>,
     pub sync_bin: Option<PathBuf>,
     pub started_at: Instant,
+    runner: Arc<dyn CommandRunner>,
+    clock: Arc<dyn Clock>,
+    snapshot_cache: Arc<Mutex<Option<MonitorSnapshotRecord>>>,
+}
+
+impl std::fmt::Debug for HarnessContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HarnessContext")
+            .field("owo_home", &self.owo_home)
+            .field("config_dir", &self.config_dir)
+            .field("monitor_bin", &self.monitor_bin)
+            .field("sync_bin", &self.sync_bin)
+            .finish()
+    }
 }
 
 impl HarnessContext {
@@ -296,6 +331,9 @@ impl HarnessContext {
             monitor_bin,
             sync_bin: None,
             started_at: Instant::now(),
+            runner: Arc::new(OsCommandRunner),
+            clock: Arc::new(SystemClock),
+            snapshot_cache: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -304,6 +342,46 @@ impl HarnessContext {
     pub fn with_sync_bin(mut self, sync_bin: PathBuf) -> Self {
         self.sync_bin = Some(sync_bin);
         self
+    }
+
+    /// Injects a [`CommandRunner`] (OS runner by default).
+    #[must_use]
+    pub fn with_command_runner(mut self, runner: Arc<dyn CommandRunner>) -> Self {
+        self.runner = runner;
+        self
+    }
+
+    /// Injects a [`Clock`] (system clock by default).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Current epoch seconds from the injected clock.
+    #[must_use]
+    pub fn now_epoch_secs(&self) -> u64 {
+        self.clock.now_epoch_secs()
+    }
+
+    /// Returns the cached monitor snapshot record, if the background worker has stored one.
+    #[must_use]
+    pub fn cached_snapshot_record(&self) -> Option<MonitorSnapshotRecord> {
+        self.snapshot_cache.lock().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Stores a collected snapshot for non-blocking hub publishes.
+    pub fn store_snapshot_record(&self, record: MonitorSnapshotRecord) {
+        if let Ok(mut guard) = self.snapshot_cache.lock() {
+            *guard = Some(record);
+        }
+    }
+
+    /// Collects a snapshot and updates the cache.
+    pub fn refresh_snapshot_cache(&self) -> MonitorSnapshotRecord {
+        let record = self.collect_monitor_snapshot_record();
+        self.store_snapshot_record(record.clone());
+        record
     }
 
     /// Returns the canonical `owo_harness_*` tool definitions.
@@ -888,13 +966,90 @@ impl HarnessContext {
 
     /// Dispatches a tool call by either full wire name (`owo_harness_<action>`) or short `<action>`,
     /// deriving execution authorization from the local `mcp-policy.toml`.
-    pub fn execute_tool(&self, name: &str, arguments: &Value) -> Result<ToolCallResult, String> {
+    pub fn execute_tool(&self, name: &str, arguments: &Value) -> Result<ActionOutput, HarnessError> {
+        self.authorize_and_dispatch(name, arguments, None, None)
+    }
+
+    /// Single authorization + dispatch gate shared by Control and the direct Rust API.
+    pub fn authorize_and_dispatch(
+        &self,
+        name: &str,
+        arguments: &Value,
+        approval_token: Option<&str>,
+        approvals_dir: Option<&Path>,
+    ) -> Result<ActionOutput, HarnessError> {
+        if contains_secret_payload(arguments) {
+            return Err(HarnessError::secret_rejected(
+                "refused secret path or credential payload under RULE-036",
+            ));
+        }
         let action = name.strip_prefix("owo_harness_").unwrap_or(name);
-        let args_obj = expect_object_args(arguments)?;
-        let is_privileged = is_privileged_action(action, args_obj)?;
+        let args_obj = expect_object_args(arguments).map_err(HarnessError::from)?;
+        let spec = action_spec(action).ok_or_else(|| {
+            HarnessError::method_not_found(format!("unknown owo_harness tool '{action}'"))
+        })?;
+        reject_extra_keys(args_obj, spec.allowed_keys).map_err(HarnessError::from)?;
+        let is_privileged = is_privileged_action(action, args_obj).map_err(HarnessError::from)?;
         let policy = load_harness_mcp_policy(&self.config_dir);
-        let authorized = policy.effective_tier(action, is_privileged) == McpPolicyTier::Allow;
-        self.execute_tool_with_auth(name, arguments, authorized)
+        let effective = policy.effective_tier(action, is_privileged);
+        match effective {
+            McpPolicyTier::Off | McpPolicyTier::Deny => {
+                return Err(HarnessError::policy_denied(format!(
+                    "command 'harness.{action}' denied by mcp-policy.toml"
+                )));
+            }
+            McpPolicyTier::ReadOnly if is_privileged => {
+                return Err(HarnessError::policy_denied(format!(
+                    "command 'harness.{action}' denied by read-only mcp-policy.toml"
+                )));
+            }
+            McpPolicyTier::ReadOnly | McpPolicyTier::PromptUser | McpPolicyTier::Allow => {}
+        }
+
+        if effective == McpPolicyTier::PromptUser {
+            let command = format!("{SERVICE_NAME}.{action}");
+            match approval_token {
+                None => {
+                    let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
+                    return Err(HarnessError::ApprovalRequired {
+                        message: "Pillar 5 Micro-Approval Card required before privileged harness action"
+                            .to_string(),
+                        approval_id: mint_approval_id(),
+                        command,
+                        auto_execute_in_zone_b: auto_exec,
+                    });
+                }
+                Some(token) => {
+                    if !owo_ctl::is_valid_approval_id(token) {
+                        return Err(HarnessError::invalid_params(format!(
+                            "invalid approval_token '{token}'"
+                        )));
+                    }
+                    let Some(dir) = approvals_dir else {
+                        return Err(HarnessError::ApprovalRequired {
+                            message: "approval verification unavailable (approvals directory not configured)"
+                                .to_string(),
+                            approval_id: mint_approval_id(),
+                            command,
+                            auto_execute_in_zone_b: inspect_harness_toml(&self.config_dir)
+                                .auto_execute_in_zone_b,
+                        });
+                    };
+                    verify_standalone_approval_token(dir, token, &command).map_err(|reason| {
+                        HarnessError::ApprovalRequired {
+                            message: reason,
+                            approval_id: token.to_string(),
+                            command: command.clone(),
+                            auto_execute_in_zone_b: inspect_harness_toml(&self.config_dir)
+                                .auto_execute_in_zone_b,
+                        }
+                    })?;
+                }
+            }
+        }
+
+        self.execute_tool_with_auth(name, arguments, true)
+            .map_err(HarnessError::from)
     }
 
     /// Dispatches a tool call with explicit execution authorization (`true` when permitted by
@@ -904,37 +1059,26 @@ impl HarnessContext {
         name: &str,
         arguments: &Value,
         authorized: bool,
-    ) -> Result<ToolCallResult, String> {
+    ) -> Result<ActionOutput, String> {
         let action = name.strip_prefix("owo_harness_").unwrap_or(name);
         let args_obj = expect_object_args(arguments)?;
+        let spec = action_spec(action)
+            .ok_or_else(|| format!("unknown owo_harness tool '{action}'"))?;
+        reject_extra_keys(args_obj, spec.allowed_keys)?;
 
         match action {
-            "info" => {
-                reject_extra_keys(args_obj, &[])?;
-                self.tool_info()
-            }
-            "list_skills" => {
-                reject_extra_keys(args_obj, &[])?;
-                self.tool_list_skills()
-            }
-            "list_docs" => {
-                reject_extra_keys(args_obj, &[])?;
-                self.tool_list_docs()
-            }
+            "info" => self.tool_info(),
+            "list_skills" => self.tool_list_skills(),
+            "list_docs" => self.tool_list_docs(),
             "read_doc" => {
-                reject_extra_keys(args_obj, &["path"])?;
                 let rel = args_obj
                     .get("path")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "missing required string argument 'path'".to_string())?;
                 self.tool_read_doc(rel)
             }
-            "list_audits" => {
-                reject_extra_keys(args_obj, &[])?;
-                self.tool_list_audits()
-            }
+            "list_audits" => self.tool_list_audits(),
             "list_artifacts" => {
-                reject_extra_keys(args_obj, &["limit"])?;
                 let limit = match args_obj.get("limit") {
                     None => 50usize,
                     Some(v) => {
@@ -949,88 +1093,21 @@ impl HarnessContext {
                 };
                 self.tool_list_artifacts(limit)
             }
-            "monitor_snapshot" => {
-                reject_extra_keys(args_obj, &[])?;
-                self.tool_monitor_snapshot()
-            }
-            "propose_config_edit" => {
-                reject_extra_keys(args_obj, &["key", "value", "reason"])?;
-                self.tool_propose_config_edit(args_obj, authorized)
-            }
-            "request_script_action" => {
-                reject_extra_keys(args_obj, &["action", "args", "reason"])?;
-                self.tool_request_script_action(args_obj, authorized)
-            }
+            "monitor_snapshot" => self.tool_monitor_snapshot(),
+            "propose_config_edit" => self.tool_propose_config_edit(args_obj, authorized),
+            "request_script_action" => self.tool_request_script_action(args_obj, authorized),
             "sync" => self.tool_sync(args_obj, authorized),
-            "keep_awake" => {
-                reject_extra_keys(args_obj, &["action", "reason"])?;
-                self.tool_keep_awake(args_obj, authorized)
-            }
-            "ticket" => {
-                reject_extra_keys(
-                    args_obj,
-                    &[
-                        "subcommand",
-                        "issue",
-                        "step",
-                        "blocker",
-                        "message",
-                        "na",
-                        "log",
-                        "next",
-                        "ttl",
-                        "human",
-                        "actor",
-                        "driver",
-                        "to",
-                        "force",
-                        "force_reason",
-                        "adopt_existing",
-                        "include_others",
-                        "gc",
-                        "json",
-                        "repo",
-                        "reason",
-                    ],
-                )?;
-                self.tool_ticket(args_obj, authorized)
-            }
-            "proof" => {
-                reject_extra_keys(
-                    args_obj,
-                    &[
-                        "title",
-                        "summary",
-                        "run",
-                        "expect_fail",
-                        "attach",
-                        "out",
-                        "no_open",
-                        "reason",
-                    ],
-                )?;
-                self.tool_proof(args_obj, authorized)
-            }
-            "artifact" => {
-                reject_extra_keys(
-                    args_obj,
-                    &["subcommand", "title", "target", "number", "host", "reason"],
-                )?;
-                self.tool_artifact(args_obj, authorized)
-            }
-            "new_ticket" => {
-                reject_extra_keys(args_obj, &["request", "name", "repos", "no_launch", "reason"])?;
-                self.tool_new_ticket(args_obj, authorized)
-            }
-            "new_chat" => {
-                reject_extra_keys(args_obj, &["description", "name", "no_launch", "reason"])?;
-                self.tool_new_chat(args_obj, authorized)
-            }
+            "keep_awake" => self.tool_keep_awake(args_obj, authorized),
+            "ticket" => self.tool_ticket(args_obj, authorized),
+            "proof" => self.tool_proof(args_obj, authorized),
+            "artifact" => self.tool_artifact(args_obj, authorized),
+            "new_ticket" => self.tool_new_ticket(args_obj, authorized),
+            "new_chat" => self.tool_new_chat(args_obj, authorized),
             other => Err(format!("unknown owo_harness tool '{other}'")),
         }
     }
 
-    fn tool_info(&self) -> Result<ToolCallResult, String> {
+    fn tool_info(&self) -> Result<ActionOutput, String> {
         let harness_toml = inspect_harness_toml(&self.config_dir);
         let owo_toml = inspect_owo_toml(&self.config_dir);
         let effective_theme = owo_toml.effective_theme();
@@ -1057,7 +1134,7 @@ impl HarnessContext {
         json_ok(&payload)
     }
 
-    fn tool_list_skills(&self) -> Result<ToolCallResult, String> {
+    fn tool_list_skills(&self) -> Result<ActionOutput, String> {
         let mut skills = Vec::new();
         for rel in ["harness/skills", "extensions/skills"] {
             let dir = self.owo_home.join(rel);
@@ -1082,7 +1159,7 @@ impl HarnessContext {
         json_ok(&json!({ "skills": skills }))
     }
 
-    fn tool_list_docs(&self) -> Result<ToolCallResult, String> {
+    fn tool_list_docs(&self) -> Result<ActionOutput, String> {
         let rules = list_dir_files(&self.owo_home, "harness/rules");
         let guides = list_dir_files(&self.owo_home, "harness/guides");
         let audits = list_dir_files(&self.owo_home, "audits");
@@ -1093,15 +1170,12 @@ impl HarnessContext {
         }))
     }
 
-    fn tool_read_doc(&self, rel: &str) -> Result<ToolCallResult, String> {
+    fn tool_read_doc(&self, rel: &str) -> Result<ActionOutput, String> {
         let body = read_safe_doc(&self.owo_home, rel)?;
-        Ok(ToolCallResult {
-            content: vec![ToolContent::text(body)],
-            is_error: false,
-        })
+        json_ok(&json!({ "content": body }))
     }
 
-    fn tool_list_audits(&self) -> Result<ToolCallResult, String> {
+    fn tool_list_audits(&self) -> Result<ActionOutput, String> {
         let dir = self.owo_home.join("audits");
         let mut audits = Vec::new();
         if let Ok(meta) = fs::symlink_metadata(&dir)
@@ -1144,7 +1218,7 @@ impl HarnessContext {
         json_ok(&json!({ "audits": audits }))
     }
 
-    fn tool_list_artifacts(&self, limit: usize) -> Result<ToolCallResult, String> {
+    fn tool_list_artifacts(&self, limit: usize) -> Result<ActionOutput, String> {
         let artifacts_dir = self.owo_home.join("artifacts");
         let latest_exists = fs::symlink_metadata(artifacts_dir.join("latest.html"))
             .map(|m| !m.file_type().is_symlink() && m.is_file())
@@ -1186,28 +1260,75 @@ impl HarnessContext {
     /// available, falling back to the configured usage TSV + host metadata under Pillar 1).
     #[must_use]
     pub fn collect_monitor_snapshot(&self) -> Value {
+        self.collect_monitor_snapshot_record().snapshot
+    }
+
+    /// Collects a snapshot record, capturing source health, timeout, and fallback reason.
+    #[must_use]
+    pub fn collect_monitor_snapshot_record(&self) -> MonitorSnapshotRecord {
+        let now_epoch = self.clock.now_epoch_secs();
         let monitor_bin = self.resolve_monitor_bin();
         let bin_found = monitor_bin.is_some();
-        if let Some(bin) = monitor_bin
-            && let Ok(output) = Command::new(&bin)
-                .arg("--snapshot")
-                .env("OWO_HOME", &self.owo_home)
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-            && output.status.success()
-            && output.stdout.len() <= MAX_DOC_BYTES
-            && let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout)
-        {
-            return parsed;
+        if let Some(bin) = monitor_bin {
+            let req = command_request(
+                &bin,
+                &["--snapshot".to_string()],
+                &self.owo_home,
+                &self.config_dir,
+                MONITOR_SNAPSHOT_TIMEOUT,
+            );
+            match self.runner.run(&req) {
+                Ok(output)
+                    if output.ok
+                        && output.stdout.len() <= MAX_DOC_BYTES
+                        && serde_json::from_str::<Value>(&output.stdout).is_ok() =>
+                {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&output.stdout) {
+                        return MonitorSnapshotRecord {
+                            snapshot: parsed,
+                            source_ok: true,
+                            collected_at_epoch: now_epoch,
+                            last_error: None,
+                            fallback_reason: None,
+                        };
+                    }
+                }
+                Ok(output) => {
+                    let reason = if !output.ok {
+                        let stderr = output.stderr.trim();
+                        if stderr.is_empty() {
+                            format!("owo-monitor exited {:?}", output.exit_code)
+                        } else {
+                            stderr.to_string()
+                        }
+                    } else {
+                        "owo-monitor returned invalid JSON".to_string()
+                    };
+                    return self.fallback_snapshot_record(now_epoch, bin_found, Some(reason));
+                }
+                Err(err) => {
+                    return self.fallback_snapshot_record(
+                        now_epoch,
+                        bin_found,
+                        Some(err.message().to_string()),
+                    );
+                }
+            }
         }
 
-        // Pillar 1 fallback when `owo-monitor` binary is not installed or snapshot failed:
-        // honor `harness.toml` `[monitor].usage_tsv_path` with fail-closed symlink/permission checks.
-        let now_epoch = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        self.fallback_snapshot_record(
+            now_epoch,
+            bin_found,
+            Some("owo-monitor binary not found".to_string()),
+        )
+    }
+
+    fn fallback_snapshot_record(
+        &self,
+        now_epoch: u64,
+        bin_found: bool,
+        last_error: Option<String>,
+    ) -> MonitorSnapshotRecord {
         let configured_usage = inspect_harness_toml(&self.config_dir).usage_tsv_path;
         let home_dir = std::env::var_os("HOME")
             .filter(|v| !v.is_empty())
@@ -1219,18 +1340,24 @@ impl HarnessContext {
         );
         let now_i64 = i64::try_from(now_epoch).unwrap_or(i64::MAX);
         let usage = read_usage_summary(&usage_path, now_i64);
-
-        json!({
+        let snapshot = json!({
             "source": "owo-harness-mcp-fallback",
             "monitor_binary_found": bin_found,
             "timestamp_epoch": now_epoch,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "agent_usage": usage,
-        })
+        });
+        MonitorSnapshotRecord {
+            snapshot,
+            source_ok: false,
+            collected_at_epoch: now_epoch,
+            last_error,
+            fallback_reason: Some("owo-harness-mcp-fallback".to_string()),
+        }
     }
 
-    fn tool_monitor_snapshot(&self) -> Result<ToolCallResult, String> {
+    fn tool_monitor_snapshot(&self) -> Result<ActionOutput, String> {
         json_ok(&self.collect_monitor_snapshot())
     }
 
@@ -1238,7 +1365,7 @@ impl HarnessContext {
         &self,
         args: &Map<String, Value>,
         authorized: bool,
-    ) -> Result<ToolCallResult, String> {
+    ) -> Result<ActionOutput, String> {
         let key = args
             .get("key")
             .and_then(Value::as_str)
@@ -1292,7 +1419,7 @@ impl HarnessContext {
         &self,
         args: &Map<String, Value>,
         authorized: bool,
-    ) -> Result<ToolCallResult, String> {
+    ) -> Result<ActionOutput, String> {
         let action = args
             .get("action")
             .and_then(Value::as_str)
@@ -1367,7 +1494,7 @@ impl HarnessContext {
         &self,
         args: &Map<String, Value>,
         authorized: bool,
-    ) -> Result<ToolCallResult, String> {
+    ) -> Result<ActionOutput, String> {
         let req = parse_sync_request(args)?;
         let reason = validate_optional_reason(
             args,
@@ -1415,7 +1542,7 @@ impl HarnessContext {
         &self,
         args: &Map<String, Value>,
         authorized: bool,
-    ) -> Result<ToolCallResult, String> {
+    ) -> Result<ActionOutput, String> {
         let action = match args.get("action") {
             None => "status",
             Some(v) => v
@@ -1487,7 +1614,7 @@ impl HarnessContext {
         &self,
         args: &Map<String, Value>,
         authorized: bool,
-    ) -> Result<ToolCallResult, String> {
+    ) -> Result<ActionOutput, String> {
         let subcommand = args
             .get("subcommand")
             .and_then(Value::as_str)
@@ -1802,7 +1929,7 @@ impl HarnessContext {
         &self,
         args: &Map<String, Value>,
         authorized: bool,
-    ) -> Result<ToolCallResult, String> {
+    ) -> Result<ActionOutput, String> {
         let title = args
             .get("title")
             .and_then(Value::as_str)
@@ -1915,7 +2042,7 @@ impl HarnessContext {
         &self,
         args: &Map<String, Value>,
         authorized: bool,
-    ) -> Result<ToolCallResult, String> {
+    ) -> Result<ActionOutput, String> {
         let subcommand = match args.get("subcommand") {
             None => "list",
             Some(v) => v
@@ -2004,7 +2131,7 @@ impl HarnessContext {
         &self,
         args: &Map<String, Value>,
         authorized: bool,
-    ) -> Result<ToolCallResult, String> {
+    ) -> Result<ActionOutput, String> {
         let request = args
             .get("request")
             .and_then(Value::as_str)
@@ -2094,7 +2221,7 @@ impl HarnessContext {
         &self,
         args: &Map<String, Value>,
         authorized: bool,
-    ) -> Result<ToolCallResult, String> {
+    ) -> Result<ActionOutput, String> {
         let description = match args.get("description") {
             None => "",
             Some(v) => v
@@ -2246,26 +2373,19 @@ impl HarnessContext {
     }
 
     fn run_bounded_command(&self, program: &Path, argv: &[String]) -> Result<BoundedRun, String> {
-        let output = Command::new(program)
-            .args(argv)
-            .env("OWO_HOME", &self.owo_home)
-            .env("OWO_CONFIG_DIR", &self.config_dir)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("failed to execute '{}': {e}", program.display()))?;
-        let stdout = String::from_utf8_lossy(
-            &output.stdout[..output.stdout.len().min(MAX_DOC_BYTES)],
-        )
-        .into_owned();
-        let stderr = String::from_utf8_lossy(
-            &output.stderr[..output.stderr.len().min(MAX_DOC_BYTES)],
-        )
-        .into_owned();
+        let req = command_request(
+            program,
+            argv,
+            &self.owo_home,
+            &self.config_dir,
+            COMMAND_TIMEOUT,
+        );
+        let output: CommandOutput = self.runner.run(&req).map_err(|e| e.message().to_string())?;
         Ok(BoundedRun {
-            ok: output.status.success(),
-            exit_code: output.status.code(),
-            stdout,
-            stderr,
+            ok: output.ok,
+            exit_code: output.exit_code,
+            stdout: output.stdout,
+            stderr: output.stderr,
         })
     }
 
@@ -2296,83 +2416,6 @@ impl HarnessContext {
             homebrew_prefix.as_deref(),
             &self.owo_home,
             path_var.as_deref(),
-        )
-    }
-}
-
-impl ServiceHandler for HarnessContext {
-    fn ping(&self, _peer: &PeerCredentials) -> Result<PingResult, String> {
-        Ok(PingResult {
-            ok: true,
-            service: SERVICE_NAME.to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            pid: std::process::id(),
-        })
-    }
-
-    fn health(&self, _peer: &PeerCredentials) -> Result<HealthResult, String> {
-        let toml_summary = inspect_harness_toml(&self.config_dir);
-        let status = if self.owo_home.is_dir() && toml_summary.valid {
-            HealthStatus::Ok
-        } else {
-            HealthStatus::Degraded
-        };
-        Ok(HealthResult {
-            status,
-            service: SERVICE_NAME.to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            uptime_secs: self.started_at.elapsed().as_secs(),
-            details: json!({
-                "owo_home_exists": self.owo_home.is_dir(),
-                "harness_toml_valid": toml_summary.valid,
-                "auto_execute_in_zone_b": toml_summary.auto_execute_in_zone_b,
-            }),
-        })
-    }
-
-    fn describe(&self, _peer: &PeerCredentials) -> Result<ServiceDescribeResult, String> {
-        Ok(ServiceDescribeResult {
-            service: SERVICE_NAME.to_string(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            protocol_version: SERVICE_RPC_VERSION,
-            protocol_semver: Some(SERVICE_RPC_SEMVER.to_string()),
-            tools: Self::tool_definitions(),
-        })
-    }
-
-    fn call_tool(
-        &self,
-        _peer: &PeerCredentials,
-        params: ToolCallParams,
-    ) -> Result<ToolCallResult, String> {
-        if contains_secret_payload(&params.arguments) {
-            return Err("RULE-036: refused secret path or credential payload".to_string());
-        }
-        let action = params
-            .name
-            .strip_prefix("owo_harness_")
-            .unwrap_or(&params.name);
-        let args_obj = expect_object_args(&params.arguments)?;
-        let is_privileged = is_privileged_action(action, args_obj)?;
-        let policy = load_harness_mcp_policy(&self.config_dir);
-        let effective = policy.effective_tier(action, is_privileged);
-        match effective {
-            McpPolicyTier::Off | McpPolicyTier::Deny => {
-                return Err(format!(
-                    "POLICY_DENIED: command 'harness.{action}' denied by mcp-policy.toml"
-                ));
-            }
-            McpPolicyTier::ReadOnly if is_privileged => {
-                return Err(format!(
-                    "POLICY_DENIED: command 'harness.{action}' denied by read-only mcp-policy.toml"
-                ));
-            }
-            McpPolicyTier::ReadOnly | McpPolicyTier::PromptUser | McpPolicyTier::Allow => {}
-        }
-        self.execute_tool_with_auth(
-            &params.name,
-            &params.arguments,
-            effective == McpPolicyTier::Allow || !is_privileged,
         )
     }
 }
@@ -2708,20 +2751,18 @@ fn validate_optional_reason<'a>(
     }
 }
 
-fn json_ok(payload: &Value) -> Result<ToolCallResult, String> {
-    let text = serde_json::to_string_pretty(payload)
-        .map_err(|e| format!("failed to serialize tool response: {e}"))?;
-    Ok(ToolCallResult {
-        content: vec![ToolContent::text(text)],
-        is_error: false,
-    })
+fn json_ok(payload: &Value) -> Result<ActionOutput, String> {
+    match payload {
+        Value::Object(map) => Ok(map.clone()),
+        _ => Err("tool response was not a JSON object".to_string()),
+    }
 }
 
 fn stage_prompt_user_reply(
     approval_id: &str,
     auto_execute_in_zone_b: bool,
     card: Value,
-) -> Result<ToolCallResult, String> {
+) -> Result<ActionOutput, String> {
     let payload = json!({
         "status": "prompt_user_required",
         "approval_id": approval_id,
@@ -2914,4 +2955,110 @@ fn find_on_path_in(binary: &str, path_var: Option<&OsStr>) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Table-driven action metadata. Allowed keys are the single source for unknown-key rejection.
+#[derive(Debug, Clone, Copy)]
+pub struct ActionSpec {
+    pub action: &'static str,
+    pub allowed_keys: &'static [&'static str],
+}
+
+const ACTION_SPECS: &[ActionSpec] = &[
+    ActionSpec { action: "info", allowed_keys: &[] },
+    ActionSpec { action: "list_skills", allowed_keys: &[] },
+    ActionSpec { action: "list_docs", allowed_keys: &[] },
+    ActionSpec { action: "read_doc", allowed_keys: &["path"] },
+    ActionSpec { action: "list_audits", allowed_keys: &[] },
+    ActionSpec { action: "list_artifacts", allowed_keys: &["limit"] },
+    ActionSpec { action: "monitor_snapshot", allowed_keys: &[] },
+    ActionSpec { action: "propose_config_edit", allowed_keys: &["key", "value", "reason"] },
+    ActionSpec { action: "request_script_action", allowed_keys: &["action", "args", "reason"] },
+    ActionSpec {
+        action: "sync",
+        allowed_keys: &[
+            "doctor",
+            "offline",
+            "migrate",
+            "bump",
+            "uninstall",
+            "dry_run",
+            "auto_markdown",
+            "accept_personal",
+            "yes",
+            "repo",
+            "reason",
+        ],
+    },
+    ActionSpec { action: "keep_awake", allowed_keys: &["action", "reason"] },
+    ActionSpec {
+        action: "ticket",
+        allowed_keys: &[
+            "subcommand",
+            "issue",
+            "step",
+            "blocker",
+            "message",
+            "na",
+            "log",
+            "next",
+            "ttl",
+            "human",
+            "actor",
+            "driver",
+            "to",
+            "force",
+            "force_reason",
+            "adopt_existing",
+            "include_others",
+            "gc",
+            "json",
+            "repo",
+            "reason",
+        ],
+    },
+    ActionSpec {
+        action: "proof",
+        allowed_keys: &[
+            "title",
+            "summary",
+            "run",
+            "expect_fail",
+            "attach",
+            "out",
+            "no_open",
+            "reason",
+        ],
+    },
+    ActionSpec {
+        action: "artifact",
+        allowed_keys: &["subcommand", "title", "target", "number", "host", "reason"],
+    },
+    ActionSpec {
+        action: "new_ticket",
+        allowed_keys: &["request", "name", "repos", "no_launch", "reason"],
+    },
+    ActionSpec {
+        action: "new_chat",
+        allowed_keys: &["description", "name", "no_launch", "reason"],
+    },
+];
+
+pub(crate) fn action_spec(action: &str) -> Option<&'static ActionSpec> {
+    ACTION_SPECS.iter().find(|spec| spec.action == action)
+}
+
+/// Returns the registered action specs (16 canonical harness actions).
+#[must_use]
+pub fn action_specs() -> &'static [ActionSpec] {
+    ACTION_SPECS
+}
+
+fn mint_approval_id() -> String {
+    let seq = NEXT_APPROVAL_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("apr_{ts:012x}{seq:08x}")
 }
