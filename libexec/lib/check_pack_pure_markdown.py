@@ -19,8 +19,15 @@ except (OSError, subprocess.CalledProcessError) as exc:
     sys.exit(2)
 
 forbidden_exts = (".sh", ".js", ".mjs", ".cjs", ".ts", ".py", ".rb", ".pl", ".exe")
-manifest_paths = {"plugin.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json"}
-manifest_forbidden_keys = ("hooks", "mcpServers", "lspServers", "dependencies")
+manifest_paths = {
+    "plugin.json",
+    ".claude-plugin/plugin.json",
+    ".codex-plugin/plugin.json",
+    ".antigravity-plugin/plugin.json",
+    ".gemini-plugin/plugin.json",
+    "package.json",
+}
+manifest_forbidden_keys = ("hooks", "mcpServers", "lspServers", "dependencies", "scripts")
 
 unsafe = False
 manifests_to_check = []
@@ -63,8 +70,10 @@ for record in proc.stdout.split(b"\x00"):
     if any(norm.endswith(ext) for ext in forbidden_exts):
         unsafe = True
 
-    # Reject .opencode/, */hooks/* (and hooks/*), hooks.json, .mcp.json, mcp_config.json.
+    # Reject .opencode/, .pi/, */hooks/* (and hooks/*), hooks.json, .mcp.json, mcp_config.json.
     if ".opencode" in parts:
+        unsafe = True
+    if ".pi" in parts:
         unsafe = True
     if "hooks" in parts[:-1]:
         unsafe = True
@@ -96,6 +105,9 @@ for norm, obj_type, mode, obj_sha in manifests_to_check:
     for key in manifest_forbidden_keys:
         if mdata.get(key):
             unsafe = True
+    pi_meta = mdata.get("pi")
+    if isinstance(pi_meta, dict) and pi_meta.get("extensions"):
+        unsafe = True
 
 if unsafe:
     sys.exit(1)
