@@ -15,7 +15,7 @@ Backs up all old agent context to one zip, then wipes it so INSTALL.md starts cl
 Drop any path breaking a rule and tell the human why.
 
 - **Absolute, under `$HOME`, never `$HOME` itself.** Expand `~` to `$HOME`, strip trailing `/`, and drop paths with `.` or `..` segments so restore stays exact.
-- **`$OWO_HOME` keep-list (`backups`, `machine.env`, `extensions`, `global`, and `buddy` if present) survives** - backups, settings, personal skills/hooks/rules, and OwO v2 runtime (`owod.sock`, `owo.db`, `releases/current/bin/owo`). Wipe `$OWO_HOME` around them; `extensions` still goes in the backup (skip live sockets in `global/run/*`). If `$OWO_HOME` is a link, stop and ask.
+- **`$OWO_HOME` keep-list (`backups`, `machine.env`, `extensions`, `global`, and `buddy` if present) survives** - backups, settings, personal skills/hooks/rules, and OwO v2 runtime (`owod.sock`, `owo.db`, `releases/current/bin/owo`). Every path sits outside them; wipe `$OWO_HOME` around them. `extensions` still goes in the backup (`backups/*`, `global/*`, and `buddy/*` stay out of the zip). If `$OWO_HOME` is a link, stop and ask.
 - **Tool folder only.** Take `~/.config/<tool>`, never `~/.config` or a nested `skills/`; skip folders holding non-agent data.
 - **Clone and cwd outside every path.** Running from a wiped folder (e.g. `$OWO_HOME/harness`)? Re-clone to `/tmp/harness-install` (INSTALL.md step 0) and restart. Cwd inside one? `cd ~` first.
 - **Ask, back up, then delete.** Delete nothing until the human says yes to the final list and the zip verifies; any zip error stops the wipe.
@@ -24,7 +24,7 @@ Drop any path breaking a rule and tell the human why.
 
 No questions - just look. First resolve `$OWO_HOME` (`source <clone>/tools/lib/owo-home.sh`).
 
-**Live daemons.** Run `owo daemon status` (or if `owo` is absent, check `$OWO_HOME/global/run/owod.sock` and `pgrep -l -x owod`) to surface live OwO daemons explicitly before wiping `$OWO_HOME`.
+**Live daemons.** Run `owo daemon status` (via `owo_bin` from `owo-home.sh`; if absent or failing, check `$OWO_HOME/global/run/owod.sock` and `pgrep -l -x owod`) to surface live OwO daemons explicitly before wiping `$OWO_HOME`.
 
 **Open sessions.** Write every open agent session (yours included) to `$OWO_HOME/backups/open-sessions-$(date +%Y-%m-%d).md` as a conversation-free handoff Markdown table (`Idle/Busy` from the harness's own status where available - background shells mislead; `Log path` relative to `$HOME` via Session logs):
 
@@ -60,12 +60,12 @@ Nothing may write mid-zip: re-check each other open session's status (quit or id
 - Commands work in bash and zsh; keep loop variable names (in zsh, looping over `path` wipes `PATH`).
 - If your shell drops vars between commands, re-source `<clone>/tools/lib/owo-home.sh` and re-set `paths`/`backup_zip` in steps 3–4 (empty `paths` hides misses; unset `OWO_HOME` bypasses the keep branch, so step 4 guards it).
 
-Set `paths` to the final list (kept `$OWO_HOME` items included) and zip from `~` (`-y` preserves links; `-x` skips old `backups/*` and live sockets in `global/run/*`):
+Set `paths` to the final list (kept `$OWO_HOME` items included) and zip from `~` (`-y` preserves links; `-x` skips `backups/*`, `global/*`, and `buddy/*`):
 
     source <clone>/tools/lib/owo-home.sh
     paths=(<path>...)
     backup_zip="$OWO_HOME/backups/$(date +%Y-%m-%d).zip"; [ -e "$backup_zip" ] && backup_zip="$OWO_HOME/backups/$(date +%Y-%m-%d-%H%M%S).zip"
-    mkdir -p "$OWO_HOME/backups" && cd ~ && zip -r -q -y "$backup_zip" "${paths[@]#"$HOME"/}" -x "$(owo_home_rel_to_home)/backups/*" "$(owo_home_rel_to_home)/global/run/*"; echo "zip exit $?"
+    mkdir -p "$OWO_HOME/backups" && cd ~ && zip -r -q -y "$backup_zip" "${paths[@]#"$HOME"/}" -x "$(owo_home_rel_to_home)/backups/*" "$(owo_home_rel_to_home)/global/*" "$(owo_home_rel_to_home)/buddy/*"; echo "zip exit $?"
 
 Verify the zip is whole and holds every path:
 
@@ -83,7 +83,7 @@ Re-check every path against Rules, run the daemon pre-flight (`owo daemon status
 
     source <clone>/tools/lib/owo-home.sh
     [ -n "${OWO_HOME:-}" ] || { echo "wipe-agent-context: OWO_HOME is unset" >&2; exit 1; }
-    if command -v owo >/dev/null 2>&1; then owo daemon status || true; else ls -la "$OWO_HOME/global/run/owod.sock" 2>/dev/null || true; pgrep -l -x owod || true; fi
+    owo_cli="$(owo_bin 2>/dev/null || true)"; { [ -n "$owo_cli" ] && "$owo_cli" daemon status; } || { ls -la "$OWO_HOME/global/run/owod.sock" 2>/dev/null || true; pgrep -l -x owod || true; }
     for wipe_path in "${paths[@]}"; do
       case "$wipe_path" in
         <your own home's paths, as "$HOME/..." joined with |>) ;;
