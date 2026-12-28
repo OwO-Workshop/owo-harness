@@ -320,6 +320,18 @@ set -e
 check "--allow-zero-tests matching label exits 0" [ "$allow_rc" -eq 0 ]
 check "--allow-zero-tests matching label renders PASS" file_contains "$allow_html" "PASS"
 
+mention_html="$scratch/mention-zero.html"
+set +e
+run_proof \
+    --title "mention-zero" \
+    --run "suite=printf 'ok    pytest collected 0 items exits non-zero\nall checks passed\n'" \
+    --out "$mention_html" \
+    --no-open >/dev/null
+mention_rc=$?
+set -e
+check "marker substring inside a passing transcript still exits 0" [ "$mention_rc" -eq 0 ]
+check "marker substring inside a passing transcript renders PASS" file_contains "$mention_html" "PASS"
+
 # 6c. --expect-match requires the named check output to match
 match_ok_html="$scratch/match-ok.html"
 set +e

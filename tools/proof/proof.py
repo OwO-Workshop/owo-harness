@@ -41,15 +41,15 @@ _TOKEN_PREFIX_PAIRS = (
     ("AK", "IA"),
 )
 _ZERO_TEST_MARKERS = (
-    re.compile(r"running 0 tests", re.IGNORECASE),
-    re.compile(r"collected 0 items", re.IGNORECASE),
-    re.compile(r"0 passed,\s*0 failed", re.IGNORECASE),
-    re.compile(r"0 passed;\s*0 failed", re.IGNORECASE),
-    re.compile(r"Test Files\s+0", re.IGNORECASE),
-    re.compile(r"No tests found", re.IGNORECASE),
-    re.compile(r"0 examples,\s*0 failures", re.IGNORECASE),
-    re.compile(r"Executed 0 tests", re.IGNORECASE),
-    re.compile(r"\[no tests to run\]", re.IGNORECASE),
+    re.compile(r"(?m)^\s*running 0 tests\b", re.IGNORECASE),
+    re.compile(r"(?m)^\s*collected 0 items\b", re.IGNORECASE),
+    re.compile(r"(?m)^\s*0 passed,\s*0 failed\b", re.IGNORECASE),
+    re.compile(r"test result:.*\b0 passed;\s*0 failed\b", re.IGNORECASE),
+    re.compile(r"(?m)^\s*Test Files\s+0\b", re.IGNORECASE),
+    re.compile(r"(?im)^\s*No tests found\b"),
+    re.compile(r"(?m)^\s*0 examples,\s*0 failures\b", re.IGNORECASE),
+    re.compile(r"(?m)^\s*Executed 0 tests\b", re.IGNORECASE),
+    re.compile(r"\[no tests to run\]\s*$", re.MULTILINE),
 )
 
 _IMAGE_MIME = {
