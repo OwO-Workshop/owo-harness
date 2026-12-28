@@ -85,7 +85,7 @@ One repo ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code
 
 ### Why This Architecture
 
-- **< 4.2 KB always-on core (`rules/AGENTS.md`):** 23 turn-1 behavioral invariants (`4,186` bytes / `~1,050` tokens, `~66%` cut from `12.3 KB`, hard CI ceiling `< 4,200` bytes enforced by `scripts/test-context-diet.sh`), keeping `> 5 KB` permanent safety headroom below Claude Code's 10,000-char hook truncation limit.
+- **< 4.2 KB always-on core (`rules/AGENTS.md`):** 22 turn-1 behavioral invariants (`4,181` bytes / `~1,050` tokens, `~66%` cut from `12.3 KB`, hard CI ceiling `< 4,200` bytes enforced by `scripts/test-context-diet.sh`), keeping `> 5 KB` permanent safety headroom below Claude Code's 10,000-char hook truncation limit.
 - **Zero-token hooks (`scripts/`):** deterministic enforcement of secret-path guards (`RULE-036`), read-only reference repos (`RULE-039`), local drift & driver-only daily audit nudges (`RULE-021`), and native artifact auto-open (`RULE-047`) at 0 idle prompt tokens.
 - **Required SHA-pinned upstream packs:** `.claude-plugin/marketplace.json` pins exact `ref` + 40-char commit `sha` for `mattpocock/skills` and `DietrichGebert/ponytail`. `owo harness sync` (`libexec/owo-sync`) verifies every checked-out SHA against the manifest and applies the Antigravity `ponytail` `rules/AGENTS.md` compatibility shim automatically.
 - **Explicit operational CLI (`owo harness` / `libexec/owo-sync`):**
