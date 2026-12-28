@@ -243,9 +243,10 @@ def rust_confine_violations(
         pkg_norm = normalize_name(pkg_name)
         manifest_path = Path(pkg["manifest_path"]).resolve()
         try:
-            manifest_path.parent.relative_to(units_dir)
+            rel = manifest_path.parent.relative_to(units_dir)
         except ValueError:
             continue
+        dir_norm = normalize_name(rel.parts[0]) if rel.parts else pkg_norm
         display_manifest = format_display_path(manifest_path)
         for dep in pkg.get("dependencies", []):
             if dep.get("path"):
@@ -255,7 +256,7 @@ def rust_confine_violations(
             owners = confined.get(dep_norm)
             if owners is None:
                 continue
-            if pkg_norm in owners:
+            if pkg_norm in owners or dir_norm in owners:
                 continue
             line_no = find_toml_dependency_line(manifest_path, [dep_name, dep_name.replace("_", "-")])
             hint = confine_hint(dep_name, owners)

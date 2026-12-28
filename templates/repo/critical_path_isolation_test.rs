@@ -348,9 +348,38 @@ fn split_statements(code: &str) -> Vec<String> {
     statements
 }
 
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn token_present(code: &str, token: &str) -> bool {
+    let bytes = code.as_bytes();
+    let token_bytes = token.as_bytes();
+    if token_bytes.is_empty() || bytes.len() < token_bytes.len() {
+        return false;
+    }
+    let mut start = 0;
+    while start + token_bytes.len() <= bytes.len() {
+        if &bytes[start..start + token_bytes.len()] == token_bytes {
+            let before_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
+            let after = start + token_bytes.len();
+            let after_ok = token.ends_with("::")
+                || token.ends_with('!')
+                || token.ends_with(' ')
+                || after == bytes.len()
+                || !is_ident_byte(bytes[after]);
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+        start += 1;
+    }
+    false
+}
+
 fn record_forbidden(path: &Path, line_no: usize, code: &str, violations: &mut Vec<String>) {
     for (token, guidance) in FORBIDDEN_TOKENS {
-        if code.contains(token) {
+        if token_present(code, token) {
             violations.push(format!(
                 "{}:{}: forbidden `{}` in critical path; {}",
                 path.display(),

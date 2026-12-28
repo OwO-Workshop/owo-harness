@@ -170,6 +170,18 @@ pub fn ping() {}"
     write_iso_crate "$iso_tokio" "pub fn ping() { tokio::spawn(async {}); }"
     run_iso "$iso_tokio"
     check "isolation: tokio:: exits nonzero" [ "$rc" -ne 0 ]
+
+    iso_catalog="$scratch_dir/iso-catalog"
+    write_iso_crate "$iso_catalog" "use catalog::Item;
+pub fn ping() {}"
+    run_iso "$iso_catalog"
+    check "isolation: catalog:: import is disallowed without a false log:: hit" [ "$rc" -ne 0 ]
+    check "isolation: catalog:: output does not claim forbidden log::" contains "$out" "catalog::Item"
+    case "$out" in
+        *"forbidden \`log::\`"*) log_hit=0 ;;
+        *) log_hit=1 ;;
+    esac
+    check "isolation: catalog:: does not trip the log:: token" [ "$log_hit" -eq 1 ]
 fi
 
 # --- comment-ratchet.py ---
