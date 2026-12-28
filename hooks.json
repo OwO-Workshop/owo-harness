@@ -8,7 +8,12 @@
             "type": "command",
             "command": "./scripts/secret-guard.sh agy",
             "timeout": 10
-          },
+          }
+        ]
+      },
+      {
+        "matcher": "run_command",
+        "hooks": [
           {
             "type": "command",
             "command": "./scripts/git-guard.sh agy",

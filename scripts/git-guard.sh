@@ -1,6 +1,6 @@
 #!/bin/bash
 # PreToolUse guard enforcing RULE-033 (<handle>/<slug> branches), RULE-035 (no direct commit/push to main/master),
-# and ticket-close.sh for runbook:* issues. Supports Claude Code ("claude") and Antigravity ("agy") payloads.
+# ticket-close.sh for runbook:* issues, and Refs #<n> for PR autoclose keywords. Supports Claude Code ("claude") and Antigravity ("agy") payloads.
 # Fails closed on malformed JSON or errors; exits 0 with zero stdout when allowed (zero-token hot path).
 set -euo pipefail
 
@@ -28,4 +28,5 @@ if [ -f "$default_root/tools/lib/owo-home.sh" ]; then
     . "$default_root/tools/lib/owo-home.sh" || OWO_HOME="${OWO_HOME:-}"
 fi
 
-exec python3 "$script_dir/lib/git_guard.py" "$explicit_mode" "${OWO_HOME:-}"
+export PYTHONDONTWRITEBYTECODE=1
+exec python3 -B "$script_dir/lib/git_guard.py" "$explicit_mode" "${OWO_HOME:-}"

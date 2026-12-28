@@ -54,10 +54,16 @@ APPLY_PATCH_LINE_RE = re.compile(
 RULE_036_HINT = "RULE-036 — use a scoped script; see tools/secret-access/README.md"
 
 
+def format_deny(what, cause, fix):
+    return f"What: {what} Cause: {cause} Fix: {fix}"
 
 
 def rule_036_reason(detail):
-    return f"{detail} ({RULE_036_HINT})"
+    return format_deny(
+        f"{detail}.",
+        "RULE-036 forbids seeing credential values.",
+        "use a scoped script; see tools/secret-access/README.md",
+    )
 
 
 def emit_allow(mode):
@@ -307,16 +313,16 @@ def readonly_target_kind(raw_path, cwd, ctx):
 def check_readonly_write(raw_path, cwd, ctx):
     kind = readonly_target_kind(raw_path, cwd, ctx)
     if kind == "repo":
-        return (
-            f"Blocked write to read-only reference repo {raw_path!r} "
-            f"(RULE-039 — read-only inspection is allowed, or update with: "
-            f"git -C \"$OWO_HOME/repos/<repo>\" pull -q --ff-only)"
+        return format_deny(
+            f"blocked write to read-only reference repo {raw_path!r}.",
+            "RULE-039 keeps $OWO_HOME/repos read-only.",
+            'git -C "$OWO_HOME/repos/<repo>" pull -q --ff-only',
         )
     if kind == "plugin":
-        return (
-            f"Blocked write to immutable plugin root {raw_path!r} "
-            f"(RULE-039 — read-only inspection is allowed; "
-            f"edit the source checkout and run owo-sync instead)"
+        return format_deny(
+            f"blocked write to immutable plugin root {raw_path!r}.",
+            "RULE-039 keeps the plugin root immutable.",
+            "edit the source checkout and run owo-sync instead",
         )
     return None
 
@@ -1155,7 +1161,14 @@ def main():
         effective_cwd = cmd_cwd if isinstance(cmd_cwd, str) and cmd_cwd else cwd
         command_text = tool_args.get("command") or tool_args.get("CommandLine") or ""
         if not isinstance(command_text, str):
-            emit_deny(mode, "secret-guard: shell command must be a string (fail-closed)")
+            emit_deny(
+                mode,
+                format_deny(
+                    "blocked shell command.",
+                    "secret-guard requires a string command (fail-closed).",
+                    "retry with a string command payload.",
+                ),
+            )
         for token in extract_shell_tokens(command_text):
             if token.startswith("-"):
                 if len(token) > 2 and token[1].isalpha():
