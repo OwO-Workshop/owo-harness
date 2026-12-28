@@ -553,6 +553,77 @@ fi
 # Explicit --repo overrides local-md directory check to target GitHub explicitly
 expect_in "$tmp/local-md" "explicit --repo overrides local-md check" 0 "claimed #78" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
 
+# 16. Structured --json output on claim, handoff, renew, verify, release (agent + human indefinite TTL)
+reset_fixture
+claim_json=$(cd "$tmp/work" && bash "$here/ticket.sh" claim 78 --actor "wrk-j@host/00000001" --driver "drv-j@host/00000001" --ttl 30 --json --repo o/r)
+python3 - "$claim_json" <<'PY' || { echo "FAIL claim --json contract"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["action"] == "claim" and d["status"] == "claimed", d
+assert d["issue"] == 78 and d["actor"] == "wrk-j@host/00000001", d
+assert d["actor_type"] == "agent" and d["driver"] == "drv-j@host/00000001", d
+assert d["lease_epoch"] == 1 and isinstance(d["expires_at"], str) and d["expires_at"].endswith("Z"), d
+assert d["branch"] == "main" and d["gh_user"] == "me", d
+PY
+
+verify_json=$(cd "$tmp/work" && bash "$here/ticket.sh" verify 78 --actor "wrk-j@host/00000001" --json --repo o/r)
+python3 - "$verify_json" <<'PY' || { echo "FAIL verify --json contract"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["action"] == "verify" and d["status"] == "ok", d
+assert d["issue"] == 78 and d["actor"] == "wrk-j@host/00000001", d
+assert d["actor_type"] == "agent" and d["driver"] == "drv-j@host/00000001", d
+assert d["lease_epoch"] == 1 and isinstance(d["expires_at"], str) and d["expires_at"].endswith("Z"), d
+assert d["branch"] == "main", d
+PY
+
+renew_json=$(cd "$tmp/work" && bash "$here/ticket.sh" renew 78 --actor "wrk-j@host/00000001" --ttl 90 --json --repo o/r)
+python3 - "$renew_json" "$claim_json" <<'PY' || { echo "FAIL renew --json contract"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+prev = json.loads(sys.argv[2])
+assert d["action"] == "renew" and d["status"] == "renewed", d
+assert d["issue"] == 78 and d["actor"] == "wrk-j@host/00000001", d
+assert d["lease_epoch"] == 1 and isinstance(d["expires_at"], str) and d["expires_at"].endswith("Z"), d
+assert d["expires_at"] != prev["expires_at"], (d["expires_at"], prev["expires_at"])
+PY
+
+handoff_json=$(cd "$tmp/work" && bash "$here/ticket.sh" handoff 78 --driver "drv-j@host/00000001" --to "drv-j@host/00000001" --reason "Mode 2 merge train" --ttl 60 --json --repo o/r)
+python3 - "$handoff_json" <<'PY' || { echo "FAIL handoff --json contract"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["action"] == "handoff" and d["status"] == "handed_off", d
+assert d["issue"] == 78 and d["actor"] == "drv-j@host/00000001", d
+assert d["from_actor"] == "wrk-j@host/00000001" and d["to_actor"] == "drv-j@host/00000001", d
+assert d["actor_type"] == "agent" and d["driver"] == "drv-j@host/00000001", d
+assert d["lease_epoch"] == 2 and isinstance(d["expires_at"], str) and d["expires_at"].endswith("Z"), d
+assert d["branch"] == "main", d
+PY
+
+release_json=$(cd "$tmp/work" && bash "$here/ticket.sh" release 78 --actor "drv-j@host/00000001" --json --repo o/r)
+python3 - "$release_json" <<'PY' || { echo "FAIL release --json contract"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["action"] == "release" and d["status"] == "released", d
+assert d["issue"] == 78 and d["actor"] == "drv-j@host/00000001", d
+assert d["lease_epoch"] == 2 and isinstance(d["expires_at"], str) and d["expires_at"].endswith("Z"), d
+assert d["branch"] == "main", d
+PY
+
+# Human indefinite lease emits expires_at: null on claim/renew/verify/release --json
+human_claim_json=$(cd "$tmp/work" && bash "$here/ticket.sh" claim 78 --human --actor "alice@mbp/hum00002" --json --repo o/r)
+human_renew_json=$(cd "$tmp/work" && bash "$here/ticket.sh" renew 78 --actor "alice@mbp/hum00002" --json --repo o/r)
+human_verify_json=$(cd "$tmp/work" && bash "$here/ticket.sh" verify 78 --actor "alice@mbp/hum00002" --json --repo o/r)
+human_release_json=$(cd "$tmp/work" && bash "$here/ticket.sh" release 78 --actor "alice@mbp/hum00002" --json --repo o/r)
+python3 - "$human_claim_json" "$human_renew_json" "$human_verify_json" "$human_release_json" <<'PY' || { echo "FAIL human --json contract"; failures=$((failures + 1)); }
+import json, sys
+for raw, expected_action in zip(sys.argv[1:], ("claim", "renew", "verify", "release")):
+    d = json.loads(raw)
+    assert d["action"] == expected_action, d
+    assert d["issue"] == 78 and d["actor"] == "alice@mbp/hum00002", d
+    assert d["actor_type"] == "human" and d["lease_epoch"] == 1 and d["expires_at"] is None, d
+PY
+
 if [ "$failures" = 0 ]; then
   echo "all checks passed"
 else

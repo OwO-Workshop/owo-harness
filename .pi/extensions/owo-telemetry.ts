@@ -5,10 +5,16 @@
 
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  CONTROL_OR_BIDI_RE,
+  isExecutableFile,
+  resolveOwoHome,
+  runBoundedCommand,
+  safeHomedir,
+  terminateProcessGroup,
+} from '../../scripts/lib/js/runtime-helpers.mjs';
 
 interface PiModel {
   provider?: unknown;
@@ -100,9 +106,8 @@ const TELEMETRY_TIMEOUT_MS = 3000;
 const SHUTDOWN_TIMEOUT_MS = 2000;
 const COMMAND_TIMEOUT_MS = 30000;
 const MAX_COMMAND_OUTPUT_BYTES = 16384;
-// Matches owo-ctl open_protocol::is_safe_token and is_control_or_bidi_char.
+// Matches owo-ctl open_protocol::is_safe_token.
 const SAFE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-const CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
 const ALLOWED_SYNC_FLAGS = new Set(['--offline', '--dry-run']);
 
 function logErr(context: string, error: unknown): void {
@@ -144,80 +149,23 @@ function isSubagent(): boolean {
   return process.env.OWO_PI_SUBAGENT === '1';
 }
 
-function safeHomedir(): string {
-  if (process.env.HOME && process.env.HOME.length > 0) {
-    return process.env.HOME;
-  }
-  try {
-    return os.homedir();
-  } catch (error) {
-    logErr('failed to resolve home directory', error);
-    return '';
-  }
-}
-
-function pathExists(targetPath: string): boolean {
-  try {
-    fs.lstatSync(targetPath);
-    return true;
-  } catch (error) {
-    if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-      return false;
-    }
-    logErr(`failed to stat ${targetPath}`, error);
-    return false;
-  }
-}
-
-function isExecutableFile(targetPath: string): boolean {
-  try {
-    if (!fs.statSync(targetPath).isFile()) return false;
-    fs.accessSync(targetPath, fs.constants.X_OK);
-    return true;
-  } catch (error) {
-    if (
-      error &&
-      typeof error === 'object' &&
-      'code' in error &&
-      (error.code === 'ENOENT' || error.code === 'EACCES' || error.code === 'ENOTDIR')
-    ) {
-      return false;
-    }
-    logErr(`failed to check executable ${targetPath}`, error);
-    return false;
-  }
-}
-
-function resolveOwoHome(): string | null {
-  if (process.env.OWO_HOME && process.env.OWO_HOME.length > 0) {
-    return process.env.OWO_HOME;
-  }
-  const homeDir = safeHomedir();
-  if (!homeDir) return null;
-  const dotOwo = path.join(homeDir, '.owo');
-  if (pathExists(dotOwo)) return dotOwo;
-  const legacyContext = path.join(homeDir, 'context');
-  if (pathExists(legacyContext)) return legacyContext;
-  return dotOwo;
-}
-
 function resolveOwoCliBin(): string | null {
   if (process.env.OWO_BIN !== undefined) {
     const explicit = process.env.OWO_BIN.trim();
     if (!explicit) return null;
-    return isExecutableFile(explicit) ? explicit : null;
+    return isExecutableFile(explicit, logErr) ? explicit : null;
   }
-  const owoHome = resolveOwoHome();
+  const owoHome = resolveOwoHome(process.env, logErr);
   if (owoHome) {
     for (const rel of ['global/releases/current/bin/owo', 'global/releases/current/owo']) {
       const candidate = path.join(owoHome, rel);
-      if (isExecutableFile(candidate)) return candidate;
+      if (isExecutableFile(candidate, logErr)) return candidate;
     }
   }
-  const homeDir = safeHomedir();
+  const homeDir = safeHomedir(process.env, logErr);
   if (homeDir) {
     const localBin = path.join(homeDir, '.local', 'bin', 'owo');
-    if (isExecutableFile(localBin)) return localBin;
+    if (isExecutableFile(localBin, logErr)) return localBin;
   }
   return 'owo';
 }
@@ -241,100 +189,34 @@ function readResumeId(ctx?: PiContext): string | undefined {
   return safeResumeToken(mgr.sessionId);
 }
 
-function killChild(child: ChildProcess, processGroup = false): void {
-  // Guard pid > 0: signaling an ENOENT ChildProcess (pid 0) kills the current process group.
-  if (
-    typeof child.pid !== 'number' ||
-    child.pid <= 0 ||
-    child.killed ||
-    child.exitCode !== null ||
-    child.signalCode !== null
-  ) {
-    return;
-  }
-  if (processGroup) {
-    try {
-      process.kill(-child.pid, 'SIGKILL');
-      return;
-    } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'ESRCH') {
-        return;
-      }
-    }
-  }
-  try {
-    child.kill('SIGKILL');
-  } catch (error) {
-    if (!error || typeof error !== 'object' || !('code' in error) || error.code !== 'ESRCH') {
-      logErr('failed to kill child process', error);
-    }
-  }
-}
-
-function runOwoSyncCommand(
+async function runOwoSyncCommand(
   args: string[],
 ): Promise<{ code: number | null; output: string; error?: string }> {
-  return new Promise((resolve) => {
-    let settled = false;
-    let totalBytes = 0;
-    const chunks: Buffer[] = [];
-
-    const finish = (result: { code: number | null; output: string; error?: string }): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(result);
-    };
-
-    let child: ChildProcess;
-    try {
-      child = spawn('bash', [owoSyncPath, ...args], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        detached: true,
-      });
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      resolve({ code: null, output: '', error: `failed to run owo-sync: ${detail}` });
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      killChild(child, true);
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-      finish({
-        code: null,
-        output: Buffer.concat(chunks).toString('utf8').trim(),
-        error: `owo-sync timed out after ${COMMAND_TIMEOUT_MS}ms`,
-      });
-    }, COMMAND_TIMEOUT_MS);
-
-    const onChunk = (chunk: Buffer): void => {
-      if (totalBytes >= MAX_COMMAND_OUTPUT_BYTES) return;
-      const remaining = MAX_COMMAND_OUTPUT_BYTES - totalBytes;
-      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
-      chunks.push(slice);
-      totalBytes += slice.length;
-    };
-
-    child.stdout?.on('data', onChunk);
-    child.stderr?.on('data', onChunk);
-
-    child.on('error', (error: Error) => {
-      finish({
-        code: null,
-        output: '',
-        error: `failed to run owo-sync: ${error.message}`,
-      });
-    });
-
-    child.on('close', (code) => {
-      finish({
-        code,
-        output: Buffer.concat(chunks).toString('utf8').trim(),
-      });
-    });
+  const res = await runBoundedCommand('bash', [owoSyncPath, ...args], {
+    timeoutMs: COMMAND_TIMEOUT_MS,
+    maxOutputBytes: MAX_COMMAND_OUTPUT_BYTES,
+    detached: true,
+    combineStreams: true,
+    logErr,
   });
+  if (res.timedOut) {
+    return {
+      code: null,
+      output: res.combined.trim(),
+      error: `owo-sync timed out after ${COMMAND_TIMEOUT_MS}ms`,
+    };
+  }
+  if (res.error) {
+    return {
+      code: null,
+      output: '',
+      error: `failed to run owo-sync: ${res.error}`,
+    };
+  }
+  return {
+    code: res.code,
+    output: res.combined.trim(),
+  };
 }
 
 function formatCommandNotice(
@@ -594,7 +476,7 @@ class TelemetryDispatcher {
     if (this.inFlight) {
       const stale = this.inFlight;
       this.inFlight = null;
-      killChild(stale, false);
+      terminateProcessGroup(stale, 'SIGKILL', { processGroup: false, logErr });
     }
     return this.dispatch(payloadJson, SHUTDOWN_TIMEOUT_MS, true);
   }
@@ -649,7 +531,7 @@ class TelemetryDispatcher {
       };
 
       const timer = setTimeout(() => {
-        killChild(child, false);
+        terminateProcessGroup(child, 'SIGKILL', { processGroup: false, logErr });
         finish(true);
       }, timeoutMs);
       if (!waitForExit) {
