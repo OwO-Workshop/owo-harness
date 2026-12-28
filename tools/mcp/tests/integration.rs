@@ -12,6 +12,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
 use owo_harness_mcp::ctl::build_ability_manifest;
 use owo_harness_mcp::error::HarnessError;
 use owo_harness_mcp::security::{
@@ -951,8 +953,11 @@ fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_pan
     let mut states = Vec::new();
     for h in handles {
         let res = h.join().map_err(|_| "toggle worker panicked")??;
-        let out: Value = serde_json::from_str(&res.content[0].text)?;
-        states.push(out["configured_enabled"].as_bool().ok_or("missing bool")?);
+        states.push(
+            res.get("configured_enabled")
+                .and_then(Value::as_bool)
+                .ok_or("missing bool")?,
+        );
     }
     states.sort();
     assert_eq!(states, vec![false, true]);
