@@ -181,6 +181,8 @@ assert codex["hooks"] == "./hooks/claude-codex-hooks.json", codex
 am = load_json(".agents/plugins/marketplace.json")
 assert am["name"] == "owo-harness", am
 assert any(p.get("name") == "owo-harness" for p in am.get("plugins", [])), am
+owo_codex = next(p for p in am["plugins"] if p.get("name") == "owo-harness")
+assert owo_codex.get("source") == {"source": "local", "path": "./"}, owo_codex
 
 # Root package.json (Pi native package, zero dependencies, zero lockfile)
 pkg = load_json("package.json")
@@ -1037,6 +1039,16 @@ sc_noclaude_home="$scratch_dir/sc-noclaude-home"
 mkdir -p "$sc_noclaude_home"
 out_noclaude="$(printf '{"cwd":"%s"}' "$sc_repo" | env -u CLAUDE_CONFIG_DIR -u CODEX_PLUGIN_ROOT -u PLUGIN_DATA HOME="$sc_noclaude_home" OWO_HOME="$sc_owo" PLUGIN_ROOT="$sc_plugin" bash "$checks_script" claude)"
 check "session-checks skips personal rules drift when ~/.claude does not exist" [ "$out_noclaude" = "{}" ]
+
+# Codex mode honors CODEX_HOME and stays silent when personal rules match.
+sc_codex_home="$scratch_dir/sc-codex-home"
+mkdir -p "$sc_codex_home"
+printf '# drifted codex\n' > "$sc_codex_home/AGENTS.md"
+out_codex_mode="$(printf '{"cwd":"%s"}' "$sc_repo" | env HOME="$sc_home" CODEX_HOME="$sc_codex_home" OWO_HOME="$sc_owo" PLUGIN_ROOT="$sc_plugin" bash "$checks_script" codex)"
+check "session-checks codex mode flags drifted CODEX_HOME/AGENTS.md" contains "$out_codex_mode" "rules.md"
+cp "$sc_owo/extensions/rules.md" "$sc_codex_home/AGENTS.md"
+out_codex_clean="$(printf '{"cwd":"%s"}' "$sc_repo" | env HOME="$sc_home" CODEX_HOME="$sc_codex_home" OWO_HOME="$sc_owo" PLUGIN_ROOT="$sc_plugin" bash "$checks_script" codex)"
+check "session-checks codex mode emits {} when CODEX_HOME/AGENTS.md matches" [ "$out_codex_clean" = "{}" ]
 
 # ---------------------------------------------------------------------------
 # 8. /owo Helper skill (pure agentskills.io frontmatter, MCP wiring & Pillar 5)

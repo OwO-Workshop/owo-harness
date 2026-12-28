@@ -22,7 +22,13 @@ register_cleanup() {
     CLEANUP_PATHS[${#CLEANUP_PATHS[@]}]="$1"
 }
 
+JSON_MODE=0
+JSON_FD=1
+
 die() {
+    if [ "${JSON_MODE:-0}" -eq 1 ] && [ -n "${OWO_SYNC_LIB:-}" ] && [ -f "${OWO_SYNC_LIB}/sync_hosts.py" ]; then
+        python3 "$OWO_SYNC_LIB/sync_hosts.py" json-error "OWO_SYNC_FAILED" "$*" "$*" "Re-run without --json for the full human error, then fix the named cause." >&${JSON_FD:-1}
+    fi
     printf 'owo-sync: error: %s\n' "$*" >&2
     exit 1
 }
@@ -32,7 +38,11 @@ warn() {
 }
 
 info() {
-    printf 'owo-sync: %s\n' "$*"
+    if [ "${JSON_MODE:-0}" -eq 1 ]; then
+        printf 'owo-sync: %s\n' "$*" >&2
+    else
+        printf 'owo-sync: %s\n' "$*"
+    fi
 }
 
 resolve_self_repo_root() {
@@ -76,6 +86,107 @@ refuse_symlink() {
 
 pi_is_present() {
     command -v pi >/dev/null 2>&1 || [ -d "$HOME/.pi" ] || [ -L "$HOME/.pi" ]
+}
+
+codex_home_dir() {
+    printf '%s\n' "${CODEX_HOME:-$HOME/.codex}"
+}
+
+codex_is_present() {
+    command -v codex >/dev/null 2>&1 || [ -d "$(codex_home_dir)" ] || [ -L "$(codex_home_dir)" ]
+}
+
+refuse_untracked_plugin_files() {
+    local repo_dir="$1"
+    local allow_dirty="$2"
+    if [ "$allow_dirty" -eq 1 ]; then
+        return 0
+    fi
+    python3 "$OWO_SYNC_LIB/sync_hosts.py" untracked "$repo_dir"
+}
+
+sync_host_plugin() {
+    local host="$1"
+    local repo_dir="$2"
+    local offline="$3"
+    local dry_run="$4"
+
+    if [ "$host" = "claude" ]; then
+        command -v claude >/dev/null 2>&1 || return 0
+    elif [ "$host" = "codex" ]; then
+        if ! codex_is_present; then
+            return 0
+        fi
+        if ! command -v codex >/dev/null 2>&1; then
+            return 0
+        fi
+    else
+        die "unsupported host plugin sync: $host"
+    fi
+
+    if [ "$dry_run" -eq 1 ]; then
+        info "[dry-run] $host plugin marketplace ownership check and owo-harness plugin refresh"
+        return 0
+    fi
+    if [ "$offline" -eq 1 ]; then
+        info "skipping $host plugin update (--offline)"
+        return 0
+    fi
+
+    local mkt_status=""
+    local mkt_rc=0
+    set +e
+    mkt_status="$(python3 "$OWO_SYNC_LIB/sync_hosts.py" marketplace-status --host "$host" --repo "$repo_dir")"
+    mkt_rc=$?
+    set -e
+    if [ "$mkt_rc" -eq 3 ]; then
+        die "$host marketplace owo-harness is owned by a different path ($mkt_status); refusing to retarget"
+    elif [ "$mkt_rc" -ne 0 ]; then
+        die "$host marketplace ownership check failed"
+    fi
+
+    if [ "$mkt_status" = "missing" ]; then
+        info "$host marketplace owo-harness missing; adding $repo_dir..."
+        if [ "$host" = "claude" ]; then
+            claude plugin marketplace add "$repo_dir" || die "claude plugin marketplace add failed"
+        else
+            codex plugin marketplace add "$repo_dir" || die "codex plugin marketplace add failed"
+        fi
+    elif [ "$host" = "claude" ]; then
+        claude plugin marketplace update owo-harness || die "claude plugin marketplace update owo-harness failed"
+    fi
+
+    local installed enabled
+    installed="$(python3 "$OWO_SYNC_LIB/sync_hosts.py" plugin-field --host "$host" --field installed)" \
+        || die "$host plugin list --json failed"
+    enabled="$(python3 "$OWO_SYNC_LIB/sync_hosts.py" plugin-field --host "$host" --field enabled)" \
+        || die "$host plugin list --json failed"
+
+    if [ "$installed" = "1" ] && [ "$enabled" = "0" ]; then
+        info "$host plugin owo-harness is disabled; preserving disabled state"
+        python3 "$OWO_SYNC_LIB/sync_hosts.py" read-back --host "$host" --expect-enabled false \
+            || die "$host disabled plugin read-back failed"
+        return 0
+    fi
+
+    if [ "$host" = "claude" ]; then
+        if [ "$installed" = "1" ]; then
+            claude plugin update owo-harness@owo-harness || {
+                info "claude plugin update owo-harness@owo-harness failed; attempting install..."
+                claude plugin install owo-harness@owo-harness || die "claude plugin install owo-harness@owo-harness failed"
+            }
+        else
+            claude plugin install owo-harness@owo-harness || die "claude plugin install owo-harness@owo-harness failed"
+        fi
+    else
+        codex plugin add owo-harness@owo-harness || die "codex plugin add owo-harness@owo-harness failed"
+    fi
+
+    local expect_version=""
+    expect_version="$(python3 "$OWO_SYNC_LIB/sync_hosts.py" plugin-version --host "$host" --repo "$repo_dir")" \
+        || die "failed to read expected $host plugin version"
+    python3 "$OWO_SYNC_LIB/sync_hosts.py" read-back --host "$host" --expect-enabled true --expect-version "$expect_version" \
+        || die "$host post-install read-back failed"
 }
 
 refuse_pi_symlinks() {
@@ -255,7 +366,11 @@ stage_agy_plugin() {
     register_cleanup "$stage_root"
 
     local staged="$stage_root/$plugin_name"
-    python3 "$OWO_SYNC_LIB/stage_agy_plugin_copy.py" "$src_dir" "$staged"
+    if [ "${ALLOW_DIRTY:-0}" -eq 1 ]; then
+        python3 "$OWO_SYNC_LIB/stage_agy_plugin_copy.py" --allow-dirty "$src_dir" "$staged"
+    else
+        python3 "$OWO_SYNC_LIB/stage_agy_plugin_copy.py" "$src_dir" "$staged"
+    fi
 
     if [ "$plugin_name" = "owo-harness" ]; then
         if [ -n "$installed_sha" ]; then
@@ -470,9 +585,16 @@ cmd_sync() {
                 refuse_symlink "$HOME/.claude"
                 refuse_symlink "$HOME/.claude/CLAUDE.md"
             fi
+            if codex_is_present; then
+                refuse_symlink "$(codex_home_dir)"
+                refuse_symlink "$(codex_home_dir)/AGENTS.md"
+            fi
             local gfile
-            for gfile in "$HOME/.gemini/AGENTS.md" "$HOME/.claude/CLAUDE.md" "$HOME/.pi/agent/AGENTS.md"; do
+            for gfile in "$HOME/.gemini/AGENTS.md" "$HOME/.claude/CLAUDE.md" "$HOME/.pi/agent/AGENTS.md" "$(codex_home_dir)/AGENTS.md"; do
                 if [ "$gfile" = "$HOME/.pi/agent/AGENTS.md" ] && ! pi_is_present; then
+                    continue
+                fi
+                if [ "$gfile" = "$(codex_home_dir)/AGENTS.md" ] && ! codex_is_present; then
                     continue
                 fi
                 if [ -f "$gfile" ]; then
@@ -493,6 +615,8 @@ cmd_sync() {
             refuse_symlink "$HOME/.gemini/config/plugins/owo-harness"
         fi
     fi
+
+    refuse_untracked_plugin_files "$repo_dir" "${ALLOW_DIRTY:-0}"
 
     # 1. Fetch/checkout & verify all external packs BEFORE staging anything (fail closed).
     local pack_names=()
@@ -547,31 +671,9 @@ EOF
         fi
     fi
 
-    # 3. Update Claude Code marketplace & plugin if claude is on PATH.
-    if command -v claude >/dev/null 2>&1; then
-        if [ "$dry_run" -eq 1 ]; then
-            info "[dry-run] claude plugin marketplace update owo-harness && claude plugin update owo-harness@owo-harness"
-        elif [ "$offline" -eq 1 ]; then
-            info "skipping claude plugin update (--offline)"
-        else
-            local mkt_ready=1
-            if ! claude plugin marketplace update owo-harness; then
-                info "marketplace owo-harness missing or update failed; adding $repo_dir..."
-                if ! claude plugin marketplace add "$repo_dir"; then
-                    warn "claude plugin marketplace add failed; skipping Claude plugin update and continuing sync"
-                    mkt_ready=0
-                fi
-            fi
-            if [ "$mkt_ready" -eq 1 ]; then
-                if ! claude plugin update owo-harness@owo-harness; then
-                    warn "claude plugin update owo-harness@owo-harness failed (plugin may not be installed yet); attempting install..."
-                    if ! claude plugin install owo-harness@owo-harness; then
-                        warn "claude plugin install owo-harness@owo-harness failed; continuing sync to mirror personal rules"
-                    fi
-                fi
-            fi
-        fi
-    fi
+    # 3. Update Claude Code and Codex marketplace & plugin with fail-closed guards.
+    sync_host_plugin "claude" "$repo_dir" "$offline" "$dry_run"
+    sync_host_plugin "codex" "$repo_dir" "$offline" "$dry_run"
 
     # 3b. Register Pi package, pinned skill packs, and owo MCP server if pi / ~/.pi exists.
     if pi_is_present; then
@@ -605,6 +707,17 @@ EOF
                 info "[dry-run] mirror $personal_rules -> $HOME/.pi/agent/AGENTS.md"
             else
                 atomic_write_file "$personal_rules" "$HOME/.pi/agent/AGENTS.md" 0644
+            fi
+        fi
+        if codex_is_present; then
+            local codex_rules
+            codex_rules="$(codex_home_dir)/AGENTS.md"
+            if [ "$dry_run" -eq 1 ]; then
+                info "[dry-run] mirror $personal_rules -> $codex_rules"
+            else
+                refuse_symlink "$(codex_home_dir)"
+                refuse_symlink "$codex_rules"
+                atomic_write_file "$personal_rules" "$codex_rules" 0644
             fi
         fi
     fi
@@ -688,6 +801,12 @@ cmd_migrate() {
     if pi_is_present; then
         has_pi=1
     fi
+    local codex_rules
+    codex_rules="$(codex_home_dir)/AGENTS.md"
+    local has_codex=0
+    if codex_is_present; then
+        has_codex=1
+    fi
 
     # 1. Safety gate FIRST (before any backup or mutation).
     if [ "$accept_personal" -eq 1 ]; then
@@ -701,6 +820,10 @@ cmd_migrate() {
             refuse_symlink "$HOME/.pi/agent"
             refuse_symlink "$pi_rules"
         fi
+        if [ "$has_codex" -eq 1 ]; then
+            refuse_symlink "$(codex_home_dir)"
+            refuse_symlink "$codex_rules"
+        fi
         info "--accept-personal: accepting $personal_rules as authoritative (backing up existing global rules first)"
     else
         check_rules_file_safety_gate "$gemini_rules" "$personal_rules" "$harness_rules"
@@ -710,11 +833,16 @@ cmd_migrate() {
             refuse_symlink "$HOME/.pi/agent"
             check_rules_file_safety_gate "$pi_rules" "$personal_rules" "$harness_rules"
         fi
+        if [ "$has_codex" -eq 1 ]; then
+            refuse_symlink "$(codex_home_dir)"
+            check_rules_file_safety_gate "$codex_rules" "$personal_rules" "$harness_rules"
+        fi
     fi
 
     local gemini_needs_mig=0
     local claude_needs_mig=0
     local pi_needs_mig=0
+    local codex_needs_mig=0
     if rules_file_needs_migration "$gemini_rules" "$personal_rules"; then
         gemini_needs_mig=1
     fi
@@ -724,8 +852,11 @@ cmd_migrate() {
     if [ "$has_pi" -eq 1 ] && rules_file_needs_migration "$pi_rules" "$personal_rules"; then
         pi_needs_mig=1
     fi
+    if [ "$has_codex" -eq 1 ] && rules_file_needs_migration "$codex_rules" "$personal_rules"; then
+        codex_needs_mig=1
+    fi
     local rules_need_mig=0
-    if [ "$gemini_needs_mig" -eq 1 ] || [ "$claude_needs_mig" -eq 1 ] || [ "$pi_needs_mig" -eq 1 ]; then
+    if [ "$gemini_needs_mig" -eq 1 ] || [ "$claude_needs_mig" -eq 1 ] || [ "$pi_needs_mig" -eq 1 ] || [ "$codex_needs_mig" -eq 1 ]; then
         rules_need_mig=1
     fi
 
@@ -772,6 +903,10 @@ cmd_migrate() {
                 if [ "$has_pi" -eq 1 ] && [ -f "$pi_rules" ]; then
                     cp -- "$pi_rules" "$backup_dir/pi-AGENTS.md"
                 fi
+                if [ "$has_codex" -eq 1 ] && [ -f "$codex_rules" ]; then
+                    cp -- "$codex_rules" "$backup_dir/codex-AGENTS.md"
+                    chmod -- 0700 "$backup_dir/codex-AGENTS.md"
+                fi
                 info "backed up global rules to $backup_dir"
             fi
             pruned_tsv="$backup_dir/pruned-symlinks.tsv"
@@ -782,8 +917,11 @@ cmd_migrate() {
 
     # 3. Strip duplicated harness rules by writing ONLY $OWO_HOME/extensions/rules.md atomically.
     local rules_target
-    for rules_target in "$gemini_rules" "$claude_rules" "$pi_rules"; do
+    for rules_target in "$gemini_rules" "$claude_rules" "$pi_rules" "$codex_rules"; do
         if [ "$rules_target" = "$pi_rules" ] && [ "$has_pi" -ne 1 ]; then
+            continue
+        fi
+        if [ "$rules_target" = "$codex_rules" ] && [ "$has_codex" -ne 1 ]; then
             continue
         fi
         [ -f "$rules_target" ] || continue
@@ -1104,15 +1242,47 @@ EOF
         printf 'OK    no leftover legacy harness skill symlinks\n'
     fi
 
-    # 2. Check for duplicate harness prose inside ~/.gemini/AGENTS.md and ~/.claude/CLAUDE.md.
+    # 2. Check for duplicate harness prose inside host global rules files.
     local gfile
-    for gfile in "$HOME/.gemini/AGENTS.md" "$HOME/.claude/CLAUDE.md"; do
+    for gfile in "$HOME/.gemini/AGENTS.md" "$HOME/.claude/CLAUDE.md" "$(codex_home_dir)/AGENTS.md"; do
+        if [ "$gfile" = "$(codex_home_dir)/AGENTS.md" ] && ! codex_is_present; then
+            continue
+        fi
         [ -f "$gfile" ] || continue
         if grep -qE '^# Master context$|RULE-001' -- "$gfile"; then
             printf 'FAIL  duplicate harness rules found in %s (run owo-sync --migrate)\n' "$gfile"
             problems=$((problems + 1))
         else
             printf 'OK    no duplicate harness rules in %s\n' "$gfile"
+        fi
+    done
+
+    # 2b. Claude/Codex marketplace ownership and plugin read-back (read-only).
+    local host
+    for host in claude codex; do
+        if [ "$host" = "claude" ] && ! command -v claude >/dev/null 2>&1; then
+            continue
+        fi
+        if [ "$host" = "codex" ] && { ! codex_is_present || ! command -v codex >/dev/null 2>&1; }; then
+            continue
+        fi
+        local host_mkt=""
+        local host_mkt_rc=0
+        set +e
+        host_mkt="$(python3 "$OWO_SYNC_LIB/sync_hosts.py" marketplace-status --host "$host" --repo "$repo_dir" 2>&1)"
+        host_mkt_rc=$?
+        set -e
+        if [ "$host_mkt_rc" -eq 3 ]; then
+            printf 'FAIL  %s marketplace owo-harness path conflict: %s\n' "$host" "$host_mkt"
+            problems=$((problems + 1))
+        elif [ "$host_mkt_rc" -ne 0 ]; then
+            printf 'FAIL  %s marketplace ownership check failed: %s\n' "$host" "$host_mkt"
+            problems=$((problems + 1))
+        elif [ "$host_mkt" = "missing" ]; then
+            printf 'FAIL  %s marketplace owo-harness missing (run owo-sync)\n' "$host"
+            problems=$((problems + 1))
+        else
+            printf 'OK    %s marketplace owo-harness owned by %s\n' "$host" "$repo_dir"
         fi
     done
 
@@ -1312,6 +1482,17 @@ cmd_uninstall() {
                 info "restored $HOME/.pi/agent/AGENTS.md from $latest_backup"
             fi
         fi
+        if [ -f "$latest_backup/codex-AGENTS.md" ]; then
+            local restore_codex
+            restore_codex="$(codex_home_dir)/AGENTS.md"
+            if [ "$dry_run" -eq 1 ]; then
+                info "[dry-run] would restore $restore_codex from $latest_backup/codex-AGENTS.md"
+            else
+                refuse_symlink "$(codex_home_dir)"
+                atomic_write_file "$latest_backup/codex-AGENTS.md" "$restore_codex" 0644
+                info "restored $restore_codex from $latest_backup"
+            fi
+        fi
         local pruned_tsv="$latest_backup/pruned-symlinks.tsv"
         if [ -e "$pruned_tsv" ] || [ -L "$pruned_tsv" ]; then
             refuse_symlink "$pruned_tsv"
@@ -1375,11 +1556,11 @@ EOF
 usage() {
     cat <<'EOF'
 Usage:
-  owo-sync [--offline] [--dry-run] [--repo <path>]
-  owo-sync --migrate [--accept-personal] [--dry-run] [--repo <path>]
-  owo-sync bump [--auto-markdown] [--yes] [--dry-run] [--repo <path>]
-  owo-sync --doctor [--repo <path>]
-  owo-sync --uninstall [--dry-run] [--repo <path>]
+  owo-sync [--offline] [--dry-run] [--json] [--allow-dirty] [--repo <path>]
+  owo-sync --migrate [--accept-personal] [--dry-run] [--json] [--repo <path>]
+  owo-sync bump [--auto-markdown] [--yes] [--dry-run] [--json] [--repo <path>]
+  owo-sync --doctor [--json] [--repo <path>]
+  owo-sync --uninstall [--dry-run] [--json] [--repo <path>]
 
 Commands & flags:
   (default)          Sync harness repo, SHA-pinned upstream packs, Antigravity plugins,
@@ -1400,6 +1581,8 @@ Commands & flags:
                      staged owo-harness plugin and Pi harness/MCP entries while preserving $OWO_HOME.
   --offline          Use local repo and cached $OWO_HOME/packs clones with zero network.
   --dry-run          Print planned actions without mutating files.
+  --json             Emit one machine-readable JSON object on stdout.
+  --allow-dirty      Allow untracked plugin files and copy them during local staging.
   --repo <path>      Override harness repository path.
   -h, --help         Show this help text.
 EOF
@@ -1416,6 +1599,8 @@ main() {
     local assume_yes=0
     local accept_personal=0
     local explicit_repo=""
+    local allow_dirty=0
+    ALLOW_DIRTY=0
 
     set_mode() {
         local next_mode="$1"
@@ -1448,6 +1633,13 @@ main() {
             --dry-run)
                 dry_run=1
                 ;;
+            --json)
+                JSON_MODE=1
+                ;;
+            --allow-dirty)
+                allow_dirty=1
+                ALLOW_DIRTY=1
+                ;;
             --auto-markdown)
                 auto_markdown=1
                 ;;
@@ -1476,10 +1668,16 @@ main() {
     if [ -z "$mode" ]; then
         mode="sync"
     fi
+    if [ "$JSON_MODE" -eq 1 ]; then
+        exec 3>&1
+        exec >&2
+        JSON_FD=3
+    fi
 
     local repo_dir
     repo_dir="$(resolve_repo_dir "$explicit_repo")"
 
+    local cmd_rc=0
     case "$mode" in
         sync)
             cmd_sync "$repo_dir" "$offline" "$dry_run"
@@ -1491,7 +1689,10 @@ main() {
             cmd_bump "$repo_dir" "$auto_markdown" "$assume_yes" "$dry_run"
             ;;
         doctor)
+            set +e
             cmd_doctor "$repo_dir"
+            cmd_rc=$?
+            set -e
             ;;
         uninstall)
             cmd_uninstall "$repo_dir" "$dry_run"
@@ -1500,6 +1701,15 @@ main() {
             die "unsupported mode: $mode"
             ;;
     esac
+
+    if [ "$JSON_MODE" -eq 1 ]; then
+        if [ "$cmd_rc" -eq 0 ]; then
+            python3 "$OWO_SYNC_LIB/sync_hosts.py" json-ok "$mode" "owo-sync $mode complete" >&3
+        else
+            python3 "$OWO_SYNC_LIB/sync_hosts.py" json-error "OWO_SYNC_FAILED" "owo-sync $mode failed" "exit $cmd_rc" "Re-run without --json and inspect the human error output." >&3
+        fi
+    fi
+    return "$cmd_rc"
 }
 
 main "$@"
