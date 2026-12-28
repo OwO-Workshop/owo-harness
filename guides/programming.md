@@ -93,7 +93,7 @@ Persist a unique operation ID before any external call (PROG-104). After a timeo
 
 **PROG-013 - Read-only health**
 
-Health is read-only. The check runs outside the process and reads stored state, never live memory or the dependency it reports on. It answers `ok`, `disabled`, or a named failure state.
+Health is read-only. The check runs outside the process and reads stored state, never live memory or the dependency it reports on, so a hung process or slow dependency cannot hang the check. It answers `ok`, `disabled`, or a named failure state.
 
 **PROG-098 - A loop agent routes in code**
 
@@ -187,11 +187,9 @@ A unit - a crate, package or module - has one job. A few thousand lines at most,
 
 Seed greenfield work as one vertical path a person can use. Refactor when the contract fits. Replace when another implementation is easier to maintain. Reseed when the design blocks the next change or hides inspect/operate. Rehearse in isolation: shared fixture on old and new, plus a check per intended difference. Live comparison: only one version writes real effects. Disposable return-trip: write A v1, upgrade, read A and write B v2, rollback, read and update A and B on v1. Backup restore is not proof. A write the old version cannot represent needs human authorization and in-place repair. Prune a workaround only after isolated with-vs-without replay. Before deleting a dormant control, scan jobs, older clients, and runbooks.
 
-`templates/repo/`: `check-unit-graph.py`, `eslint-boundaries.mjs`, `critical_path_isolation_test.rs`, `clippy.toml`, `check-pins-and-lockfiles.py`, `comment-ratchet.sh`.
-
 **PROG-037 - Dependencies point one way**
 
-A unit depends on the shared core only - no siblings, no cycles. Units talk across a seam (an API, a table), so pulling one out breaks no build. Enforce this in CI with the unit-graph starters above; they go red on any sibling-unit import or cycle (ratchet per PROG-100).
+A unit depends on the shared core only - no siblings, no cycles. Units talk across a seam (an API, a table), so pulling one out breaks no build. Enforce this in CI with `templates/repo/check-unit-graph.py` or `eslint-boundaries.mjs`; they go red on any sibling-unit import or cycle (ratchet per PROG-100). Other starters: `critical_path_isolation_test.rs`, `clippy.toml`, `check-pins-and-lockfiles.py`, `comment-ratchet.sh`.
 
 **PROG-101 - Name directories by boundary**
 
@@ -301,7 +299,7 @@ The service heartbeats from the shared logging setup, and a no-data alert outsid
 
 **PROG-081 - The logger itself redacts secrets**
 
-The shared setup installs the redaction, so no call site can skip it. A field whose name is on the secret list (`key`, `token`, `password`, `authorization`) logs as `[redacted]`. Redact private user content and PII the same way. Bound telemetry retention and cost. A test logs each name and fails if the value shows. Verify secret rotation and revocation on both sides: the replacement works, and the retired credential has lost access.
+The shared setup installs the redaction, so no call site can skip it. A field whose name is on the secret list (`key`, `token`, `password`, `authorization`) logs as `[redacted]`. Redact private user content and PII the same way. Bound telemetry retention and cost. A test logs each name and fails if the value shows. Verify rotation and revocation on both sides.
 
 ## Comments and docstrings
 
