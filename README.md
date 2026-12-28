@@ -5,7 +5,7 @@
 [![Zero-Network Core](https://img.shields.io/badge/Zero--Network-Core-39C5CF?style=flat-square&labelColor=17191D)](.owo-spec/CHARTER.md)
 [![Security-to-a-Fault](https://img.shields.io/badge/Security-Fail_Closed-7C5CFF?style=flat-square&labelColor=17191D)](.owo-spec/policies/security.md)
 
-Agent-agnostic native plugin harness (~4.6 KB always-on core rules, zero-token guard hooks, on-demand programming/voice/workflow/audit guides, skills, SHA-pinned upstream packs), status line, and the native Apple Silicon Rust TUI dashboard (**OwO Monitor**) - Layer 0 of **[The OwO Line](https://owoworkshop.dev)**.
+Agent-agnostic native plugin harness (< 4.2 KB always-on core rules, zero-token guard hooks, on-demand programming/voice/workflow/audit guides, skills, SHA-pinned upstream packs), status line, and the native Apple Silicon Rust TUI dashboard (**OwO Monitor**) - Layer 0 of **[The OwO Line](https://owoworkshop.dev)**.
 
 > Works with any CLI or MCP coding agent - Claude Code, Codex, Antigravity, OpenCode, Pi, Goose, Cursor, Aider, or your own shell scripts. Free and open source forever, zero telemetry, zero vendor lock-in.
 
@@ -85,7 +85,7 @@ One repo ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code
 
 ### Why This Architecture
 
-- **~4.6 KB always-on core (`rules/AGENTS.md`):** 20 turn-1 behavioral invariants (`4,645` bytes / `~1,160` tokens, `~62%` cut from `12.3 KB`, hard CI ceiling `<= 5,000` bytes), keeping `~5 KB` permanent safety headroom below Claude Code's 10,000-char hook truncation limit.
+- **< 4.2 KB always-on core (`rules/AGENTS.md`):** 22 turn-1 behavioral invariants (`4,181` bytes / `~1,050` tokens, `~66%` cut from `12.3 KB`, hard CI ceiling `< 4,200` bytes enforced by `scripts/test-context-diet.sh`), keeping `> 5 KB` permanent safety headroom below Claude Code's 10,000-char hook truncation limit.
 - **Zero-token hooks (`scripts/`):** deterministic enforcement of secret-path guards (`RULE-036`), read-only reference repos (`RULE-039`), local drift & driver-only daily audit nudges (`RULE-021`), and native artifact auto-open (`RULE-047`) at 0 idle prompt tokens.
 - **Required SHA-pinned upstream packs:** `.claude-plugin/marketplace.json` pins exact `ref` + 40-char commit `sha` for `mattpocock/skills` and `DietrichGebert/ponytail`. `owo harness sync` (`libexec/owo-sync`) verifies every checked-out SHA against the manifest and applies the Antigravity `ponytail` `rules/AGENTS.md` compatibility shim automatically.
 - **Explicit operational CLI (`owo harness` / `libexec/owo-sync`):**
@@ -115,7 +115,7 @@ For architectural rationale and contracts, see [`docs/DESIGN-PLUGIN.md`](docs/DE
 - `assets/logo.svg` — canonical Figma OwO Harness product icon (synced from `.owo-spec/assets/product-icons/svg/owo-harness.svg`) for the plugin manifest.
 - `docs/DESIGN-PLUGIN.md` — plugin encapsulation architecture, retired rule IDs, and security design doc.
 - `INSTALL.md` — quickstart + full machine setup guide for all 8 harnesses.
-- `templates/` — minimal machine-local blanks (`credentials/`, `extensions/{rules,voice}.md`).
+- `templates/` — minimal machine-local blanks (`credentials/`, `extensions/{rules,voice}.md`) and starter repo templates (`repo/{project-brief,spec}.md` and stack guardrails).
 - `tools/` — companion tools kept untouched in-place for now:
   - `tools/monitor/` — **OwO Monitor**, the native Apple Silicon Rust TUI dashboard.
   - `tools/statusline/` — stdlib Python status-line writer feeding `$OWO_HOME/cache/usage.txt`.

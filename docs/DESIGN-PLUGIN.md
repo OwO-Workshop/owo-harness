@@ -9,17 +9,17 @@
 
 ## 1. Executive Summary & Firm Recommendation
 
-**Recommendation:** Encapsulate `OwO-Workshop/owo-harness` as **Hardened Prototype C** paired with a **~62% always-on context diet**:
+**Recommendation:** Encapsulate `OwO-Workshop/owo-harness` as **Hardened Prototype C** paired with a **~66% always-on context diet**:
 
 1. **Multi-Native Plugin Repo (5 Adapters) + Single SHA-Pinned Manifest:**
    - One repository (`OwO-Workshop/owo-harness`) ships native plugin adapters for **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex**, **OpenCode**, and **Pi (`pi`)** with zero file collisions.
    - `.claude-plugin/marketplace.json` is the **single source of truth** pinning exact `ref` + 40-char `sha` for both required upstream packs: `mattpocock/skills` and `DietrichGebert/ponytail`.
    - Claude Code natively resolves `"dependencies": ["mattpocock-skills", "ponytail"]` from that marketplace (`1` command install, native namespaces, untouched `ponytail` JS hooks).
    - An explicit, one-shot `libexec/owo-sync` script (invoked via `owo harness sync` / `owo harness doctor`) reads the **exact same** `marketplace.json` to stage Antigravity plugins (including a `ponytail` `rules/AGENTS.md` compatibility shim), trigger Claude's update when installed, mirror personal rules cleanly without concatenation, and handle migration (`--migrate`), diagnostics (`--doctor`), audited upstream bumps (`bump`), air-gap sync (`--offline`), and clean rollback (`--uninstall`).
-2. **~62% Always-On Context Diet (`12.3 KB -> ~4.6 KB / ~1,160 tokens`):**
-   - Keep only the **20 turn-1 behavioral invariants** in always-on `rules/AGENTS.md` (`4,645` bytes; hard CI ceiling: `<= 5,000` bytes).
+2. **~66% Always-On Context Diet (`12.3 KB -> < 4.2 KB / ~1,050 tokens`):**
+   - Keep only the **22 turn-1 behavioral invariants** in always-on `rules/AGENTS.md` (`4,181` bytes; hard CI ceiling: `< 4,200` bytes enforced by `scripts/test-context-diet.sh`).
    - Move **4 deterministic rules** (`RULE-036`, `RULE-039`, `RULE-021`, `RULE-047`) into **zero-token hooks**.
-   - Move **15 situational rules** into single-source-of-truth on-demand homes (`guides/workflow.md`, `guides/audits.md`, `guides/programming.md`, `guides/voice.md`, `skills/artifact/SKILL.md`).
+   - Move **17 situational rules** into single-source-of-truth on-demand homes (`guides/workflow.md`, `guides/audits.md`, `guides/programming.md`, `guides/voice.md`, `skills/artifact/SKILL.md`).
    - Retire **2 obsolete rules** (`RULE-002` pull-only clone note, `RULE-051` "User-invoked skills").
 3. **One-CLI Companion Tools (`libexec/`):**
    - `tools/monitor` (`libexec/owo-monitor`, invoked via `owo monitor`), `tools/mcp` (`owo mcp --service harness`), `tools/statusline`, and `tools/macros` stay off `$PATH` under `libexec/`.
@@ -32,7 +32,7 @@
 ### Three Live Landmines Discovered on Existing Machines
 1. **`ponytail` is silently broken in Antigravity today:** `agy plugin validate ~/.gemini/config/plugins/ponytail` reports `⚠ AGENTS.md: never loaded: plugins load rules only from rules/` (`rules 0 · hooks 0`). Because `ponytail` has a root `plugin.json`, Antigravity skips Claude extension staging and ignores root `AGENTS.md`.
 2. **Global rule drift is already happening:** Concatenated `~/.gemini/AGENTS.md` drifted behind both `$OWO_HOME/extensions/rules.md` and `owo-harness/rules/AGENTS.md`.
-3. **Claude Code 10,000-character silent hook truncation:** Any `SessionStart`/`SubagentStart` `additionalContext` over 10,000 chars is dumped to a file with only a 2,000-char preview and Claude is *not* told to read it. Even an 8.8 KB trim expands to ~9.3 KB once `__PLUGIN_ROOT__` expands to a Claude plugin cache path (~500 chars from breaking!). Trimming to ~4.6 KB (`4,645` bytes) guarantees ~5 KB permanent safety headroom below 10,000 chars even after `__PLUGIN_ROOT__` expansion.
+3. **Claude Code 10,000-character silent hook truncation:** Any `SessionStart`/`SubagentStart` `additionalContext` over 10,000 chars is dumped to a file with only a 2,000-char preview and Claude is *not* told to read it. Even an 8.8 KB trim expands to ~9.3 KB once `__PLUGIN_ROOT__` expands to a Claude plugin cache path (~500 chars from breaking!). Trimming to `< 4.2 KB` (`4,181` bytes; hard CI ceiling `< 4,200` bytes) guarantees `> 5 KB` permanent safety headroom below 10,000 chars even after `__PLUGIN_ROOT__` expansion.
 
 ---
 
@@ -72,14 +72,14 @@ OwO-Workshop/owo-harness/
 │   ├── test-plugin.sh                  # Full TDD & CI suite (JSON, char cap, hooks, OpenCode ESM, agy validate --strict)
 │   └── test-sync.sh                    # Offline TDD & CI suite for libexec/owo-sync
 ├── rules/
-│   └── AGENTS.md                       # ★ ~4.6 KB (4,645 B; 20 turn-1 core rules; hard CI ceiling <= 5,000 bytes)
+│   └── AGENTS.md                       # ★ < 4.2 KB (4,181 B; 22 turn-1 core rules; hard CI ceiling < 4,200 bytes)
 ├── guides/
 │   ├── programming.md                  # PROG-* + moved RULE-027..029
 │   ├── voice.md                        # VOICE-* + RULE-043
 │   ├── workflow.md                     # Moved RULE-004, 010, 013, 018, 034 + <scratchpad>
 │   └── audits.md                       # Moved RULE-020, 022, 023, 046 + RULE-021 fallback
 ├── skills/                             # Standard agentskills.io — discovered natively everywhere
-│   ├── artifact/SKILL.md               # NEW: absorbs RULE-045, RULE-047 fallback, RULE-049 (FigJam diagrams)
+│   ├── artifact/SKILL.md               # NEW: absorbs RULE-045, RULE-047 fallback, RULE-049 (FigJam diagrams), RULE-055
 │   ├── owo/SKILL.md                    # /owo OwO Helper: bootstraps all OwO MCPs, build verification, owo ui & default-open allow / opt-in Pillar 5 Micro-Approval Cards
 │   ├── ticket-runbook/SKILL.md
 │   ├── clean-slate-audit/SKILL.md
@@ -87,6 +87,7 @@ OwO-Workshop/owo-harness/
 │   ├── agent-fuzzing/{SKILL.md,DIALS.md}
 │   ├── harness-setup/SKILL.md
 │   ├── wipe-agent-context/SKILL.md
+│   ├── explainer-video/SKILL.md
 │   └── drive-to-clean-slate/SKILL.md
 └── tools/                              # Existing tools kept untouched (candidate for future OwO Mux integration)
     ├── lib/owo-home.sh
@@ -126,15 +127,21 @@ OwO-Workshop/owo-harness/
 - **OpenCode Adapter (`.opencode/plugins/`):** Loads `rules/AGENTS.md` (with `__PLUGIN_ROOT__` expanded) and `skills/` natively and provides deterministic `PreToolUse` hook parity via `ctx.tool.hook('execute.before', ...)` (V2) and `'tool.execute.before'` (V1), translating OpenCode tool calls on a shallow copy into the `claude` JSON schema and delegating fail-closed to `scripts/secret-guard.sh claude` and (for shell calls) `scripts/git-guard.sh claude` with zero prose fallback.
 - **Pi Adapter (`package.json` + `.pi/extensions/` — 5th Native Adapter):** Declares `"pi": { "extensions": ["./.pi/extensions"], "skills": ["./skills"] }` in root `package.json` with zero npm dependencies and zero JS lockfile. `libexec/owo-sync` registers `owo-harness` and pinned skill packs in `~/.pi/agent/settings.json`, mirrors personal rules to `~/.pi/agent/AGENTS.md`, and writes `~/.pi/agent/mcp.json` when `owo` is installed. `.pi/extensions/owo-guard.ts` enforces fail-closed `tool_call` guards (`secret-guard.sh claude` + `git-guard.sh claude`), injects expanded `rules/AGENTS.md` + `$OWO_HOME/packs/ponytail/AGENTS.md` on `before_agent_start` (stripping `## Workflow` when `OWO_PI_SUBAGENT=1`), and runs driver-only `scripts/session-checks.sh pi` on `session_start`. `.pi/extensions/owo-telemetry.ts` sets the `owo-guard` footer badge, registers `/owo-doctor` and `/owo-sync`, and bridges Pi session telemetry into `owo ptyd session_telemetry` when `OWO_SESSION_ID` is set (sending `clear: true` on `session_shutdown`, emitting zero duplicate OSC since Pi emits OSC 7501 & 7577 natively, and never touching `$OWO_HOME/cache/usage.txt`).
 
+### Optional Independent Plugins & `programmers-almanac` Disposition (`DEC-1`)
+
+- **Disposition (`DEC-1`):** `programmers-almanac` remains an independent optional plugin — never bundled into `owo-harness` and never pinned as a required dependency in `.claude-plugin/marketplace.json` or `.claude-plugin/plugin.json`.
+- **Direct mechanism ownership:** Its concrete mechanisms live directly in `owo-harness` guides, skills, hooks, templates (`templates/repo/project-brief.md`, `templates/repo/spec.md`), and tools so core workflows carry zero required third-party plugin coupling.
+- **Quantitative context-diet cap rationale:** `scripts/test-context-diet.sh` enforces `<= 160 B` per visible skill frontmatter `description:` and `<= 1,050 B` total across all visible skills (currently `1,003 B` across 8 visible skills, leaving `47 B` headroom). Bundling or requiring `programmers-almanac` (`205 B` baseline — `229 B` in v3 — exceeding the `<= 160 B` per-skill cap and pushing total visible skill descriptions over the `<= 1,050 B` cap) would breach both CI ceilings.
+
 ---
 
-## 3. Context-Overload Diet (All 41 Rules Accounted For)
+## 3. Context-Overload Diet (All 45 Rules Accounted For)
 
 | Bucket | Count | Rules | Destination & Runtime Cost |
 |---|---|---|---|
-| **1. Always-On Core** | **20** | `001, 003, 005, 006, 007, 009, 011, 012, 024, 025, 030, 033, 035, 037, 038, 041, 042, 044, 048, 050` | `rules/AGENTS.md` — **~4.6 KB (`4,645` B / ~1,160 tokens)** every turn & subagent (down from 12.3 KB / ~3,086 tokens = **-62%**). Hard CI cap `<= 5,000` bytes. |
+| **1. Always-On Core** | **22** | `001, 003, 005, 006, 007, 009, 011, 012, 024, 025, 030, 033, 035, 037, 038, 041, 042, 044, 048, 050, 052, 053` | `rules/AGENTS.md` — **`< 4.2 KB` (`4,181` B / `~1,050` tokens)** every turn & subagent (down from `12.3 KB` / `~3,086` tokens = **-66%**). Hard CI cap `< 4,200` bytes (`scripts/test-context-diet.sh`); `052`/`053` also expand in `guides/workflow.md`. |
 | **2. Zero-Token Hooks** | **4** | `021` (daily audit), `036` (secret guard), `039` (read-only ref repos), `047` (artifact open) | Enforced deterministically in `PreToolUse`, `PostToolUse`, and driver-only `SessionStart` scripts — **0 idle prompt tokens**. |
-| **3. On-Demand Guides & Skills** | **15** | `004, 010, 013, 018, 034` -> `guides/workflow.md`; `020, 022, 023, 046` -> `guides/audits.md`; `027, 028, 029` -> `guides/programming.md`; `043` -> `guides/voice.md`; `045, 049` -> `skills/artifact/SKILL.md` | **0 tokens** until the agent reads a guide or invokes a skill; eliminates duplicate policy prose across files. |
+| **3. On-Demand Guides & Skills** | **17** | `004, 010, 013, 018, 034` -> `guides/workflow.md`; `020, 022, 023, 046` -> `guides/audits.md`; `027, 028, 029` -> `guides/programming.md`; `043` -> `guides/voice.md`; `045, 049, 054, 055` -> `skills/artifact/SKILL.md` | **0 tokens** until the agent reads a guide or invokes a skill; eliminates duplicate policy prose across files. |
 | **4. Retired** | **2** | `002` (pull-only clone note), `051` (User-invoked skills) | Replaced natively by plugin-managed cache + `disable-model-invocation: true` in `SKILL.md` frontmatter. |
 
 *(Every permanent `RULE-NNN` ID is preserved in its new home; retired IDs `002` and `051` are never reused.)*
@@ -186,7 +193,7 @@ OwO-Workshop/owo-harness/
 
 ## 6. Execution Roadmap
 
-1. **`HARN-06a` — Context Diet & On-Demand Rule Homes:** Split `rules/AGENTS.md` (12.3 KB -> ~4.6 KB, 20 core rules, `<= 5,000` B CI cap); create `guides/workflow.md`, `guides/audits.md`, `skills/artifact/SKILL.md`; append `RULE-027..029` to `guides/programming.md`; update skill cross-references.
+1. **`HARN-06a` — Context Diet & On-Demand Rule Homes:** Split `rules/AGENTS.md` (12.3 KB -> `< 4.2 KB`, 22 active core rules, `< 4,200` B CI cap); create `guides/workflow.md`, `guides/audits.md`, `skills/artifact/SKILL.md`; append `RULE-027..029` to `guides/programming.md`; update skill cross-references.
 2. **`HARN-06b` — Dual-Native Plugin Manifests + Zero-Token Hooks:** Finalize `plugin.json`, `hooks.json`, `.claude-plugin/{plugin,marketplace}.json` (with SHA-pinned `mattpocock-skills` + `ponytail` + `"dependencies"`), `.codex-plugin/`, `.opencode/plugins/{owo-harness.mjs,index.js}`, `hooks/claude-codex-hooks.json`, `scripts/inject-rules.sh`, hardened `scripts/secret-guard.sh` (with `RULE-039` + `$OWO_HOME/extensions/secret-deny.txt`), `scripts/session-checks.sh`, and `scripts/test-plugin.sh` in CI.
 3. **`HARN-06c` — `libexec/owo-sync` (`owo harness sync`, `--migrate`, `--doctor`, `bump`, `--offline`, `--uninstall`) + `ponytail` Agy Shim:** Full TDD suite (`scripts/test-sync.sh`), atomic staging, SHA verification, and safe migration on existing machines.
 4. **`HARN-06d` — Live Machine Migration & Smoke Verification:** Run `owo harness sync --migrate` and `owo harness doctor` on existing machines; verify `agy plugin validate` (`--strict` on `owo-harness`, non-strict fallback on upstream packs, confirming `ponytail` now loads `rules/AGENTS.md`) and smoke-test Claude Code marketplace dependency install.
