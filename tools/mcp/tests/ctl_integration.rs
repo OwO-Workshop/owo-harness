@@ -115,6 +115,33 @@ fn setup_harness_fixture(
     Ok((owo_home, config_dir, approvals_dir))
 }
 
+fn write_bound_approval(
+    approvals_dir: &Path,
+    config_dir: &Path,
+    token: &str,
+    command: &str,
+    arguments: Value,
+    target: &str,
+) -> Result<(), Box<dyn Error>> {
+    let revision = owo_harness_mcp::security::current_config_revision(config_dir)?;
+    let path = approvals_dir.join(format!("{token}.json"));
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    fs::write(
+        &path,
+        serde_json::to_string(&json!({
+            "approved": true,
+            "service_id": "harness",
+            "command": command,
+            "arguments": arguments,
+            "target": target,
+            "revision": revision,
+            "expires_at_unix_ms": now_ms + 60_000
+        }))?,
+    )?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
 fn mock_peer(origin: CallerOrigin) -> VerifiedPeer {
     VerifiedPeer {
         euid: 501,
@@ -371,7 +398,7 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
         load_harness_mcp_policy(&config_dir).service_tier,
         McpPolicyTier::PromptUser
     );
-    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir, None));
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir.clone(), None));
     let mut state = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir.clone()));
 
     // 3a. Read-only harness.info routes directly.
@@ -504,18 +531,14 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
 
     // 3e. Mutating action with valid on-disk 0600 apr_*.json succeeds (still staging card; Zone B invariant holds).
     let token = "apr_0123456789abcdef0123";
-    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
-    let apr_path = approvals_dir.join(format!("{token}.json"));
-    fs::write(
-        &apr_path,
-        serde_json::to_string(&json!({
-            "approved": true,
-            "service_id": "harness",
-            "command": "harness.request_script_action",
-            "expires_at_unix_ms": now_ms + 60_000
-        }))?,
+    write_bound_approval(
+        &approvals_dir,
+        &config_dir,
+        token,
+        "harness.request_script_action",
+        json!({ "action": "sync", "args": ["--check"] }),
+        "sync",
     )?;
-    fs::set_permissions(&apr_path, fs::Permissions::from_mode(0o600))?;
 
     let approved_reply = state
         .handle_envelope(
@@ -590,20 +613,19 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
         other => return Err(format!("expected ApprovalRequired without approvals_dir, got {other:?}").into()),
     }
 
-    // 3f. Proposing workspace.auto_execute_in_zone_b = true is accepted with a valid token under prompt-user.
+    // 3f. workspace.auto_execute_in_zone_b is not MCP-editable.
     let zone_b_token = "apr_abcdef01234567891111";
-    let now_ms_zb = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
-    let zb_apr_path = approvals_dir.join(format!("{zone_b_token}.json"));
-    fs::write(
-        &zb_apr_path,
-        serde_json::to_string(&json!({
-            "approved": true,
-            "service_id": "harness",
-            "command": "harness.propose_config_edit",
-            "expires_at_unix_ms": now_ms_zb + 60_000,
-        }))?,
+    write_bound_approval(
+        &approvals_dir,
+        &config_dir,
+        zone_b_token,
+        "harness.propose_config_edit",
+        json!({
+            "key": "workspace.auto_execute_in_zone_b",
+            "value": true
+        }),
+        "workspace.auto_execute_in_zone_b",
     )?;
-    fs::set_permissions(&zb_apr_path, fs::Permissions::from_mode(0o600))?;
     let zone_b_reply = state
         .handle_envelope(
             Envelope::Req {
@@ -622,10 +644,12 @@ fn command_invoke_enforces_policy_rule036_pty_ancestry_and_pillar5_approvals()
         )
         .ok_or("missing zone b reply")?;
     match zone_b_reply {
-        Envelope::ResOk { .. } => {}
+        Envelope::ResErr { error, .. } => {
+            assert_eq!(error.code, ErrorCode::InvalidParams);
+        }
         other => {
             return Err(
-                format!("expected ResOk for workspace.auto_execute_in_zone_b = true, got {other:?}")
+                format!("expected InvalidParams for workspace.auto_execute_in_zone_b, got {other:?}")
                     .into(),
             );
         }
@@ -1201,18 +1225,14 @@ fn harness_sync_doctor_runs_directly_and_mutating_modes_require_approval()
 
     // 4. With valid single-use approval_token, mutating sync executes libexec/owo-sync.
     let apr_id = "apr_1170000000000001";
-    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
-    let apr_path = approvals_dir.join(format!("{apr_id}.json"));
-    fs::write(
-        &apr_path,
-        serde_json::to_string(&json!({
-            "approved": true,
-            "service_id": "harness",
-            "command": "harness.sync",
-            "expires_at_unix_ms": now_ms + 60_000,
-        }))?,
+    write_bound_approval(
+        &approvals_dir,
+        &config_dir,
+        apr_id,
+        "harness.sync",
+        json!({ "offline": true, "dry_run": true }),
+        "sync",
     )?;
-    fs::set_permissions(&apr_path, fs::Permissions::from_mode(0o600))?;
 
     let approved = state.handle_envelope(
         Envelope::Req {
@@ -2295,18 +2315,14 @@ fn sim_policy_toggles_across_owod_and_legacy_rpc_fixture() -> Result<(), Box<dyn
         other => return Err(format!("expected ApprovalRequired, got {other:?}").into()),
     }
     let apr_id = "apr_2222333344445555";
-    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
-    let apr_path = approvals_dir.join(format!("{apr_id}.json"));
-    fs::write(
-        &apr_path,
-        serde_json::to_string(&json!({
-            "approved": true,
-            "service_id": "harness",
-            "command": "harness.request_script_action",
-            "expires_at_unix_ms": now_ms + 60_000,
-        }))?,
+    write_bound_approval(
+        &approvals_dir,
+        &config_dir,
+        apr_id,
+        "harness.request_script_action",
+        json!({ "action": "sync" }),
+        "sync",
     )?;
-    fs::set_permissions(&apr_path, fs::Permissions::from_mode(0o600))?;
     assert!(matches!(
         invoke_ctl(3, "harness.request_script_action", json!({ "action": "sync" }), Some(apr_id))?,
         Envelope::ResOk { .. }
@@ -2838,7 +2854,7 @@ fn forwarded_requests_reject_invalid_routes_expired_deadlines_and_denied_mutatio
     let config_path = config.join("harness.toml");
     let before = fs::read(&config_path)?;
     let request = json!({
-        "service_id":"harness","action":"keep_awake", "arguments":{"action":"toggle"},
+        "service_id":"harness","action":"keep_awake", "arguments":{"action":"disable"},
         "call_stack":["harness"], "timeout_ms":30000,
         "deadline_unix_ms":SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis()+30000
     });
@@ -3106,5 +3122,47 @@ fn hub_loop_stays_responsive_while_snapshot_worker_runs_and_reports_monitor_fail
     let published = state.build_state_publish()?;
     assert_eq!(published.key, STATE_KEY_SUMMARY);
     assert_eq!(published.summary_state, Some(SummaryState::Alert));
+    Ok(())
+}
+
+#[test]
+fn bound_approval_rejects_substituted_config_key_without_mutating_disk()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("bound-apr")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(
+        tmp.path(),
+        Some("schema_version = 1\n[services.harness]\nmode = \"prompt-user\"\n"),
+    )?;
+    let before = fs::read(config_dir.join("harness.toml"))?;
+    let ctx = Arc::new(HarnessContext::new(owo_home, config_dir.clone(), None));
+    let mut state = HarnessCtlState::new(Arc::clone(&ctx), Some(approvals_dir.clone()));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+    write_bound_approval(
+        &approvals_dir,
+        &config_dir,
+        "apr_bbbbccccddddeeee0001",
+        "harness.propose_config_edit",
+        json!({ "key": "monitor.no_color", "value": true }),
+        "monitor.no_color",
+    )?;
+    let reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 1,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.propose_config_edit",
+                    "arguments": { "key": "monitor.keep_awake", "value": false },
+                    "approval_token": "apr_bbbbccccddddeeee0001"
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing substitution reply")?;
+    match reply {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::ApprovalRequired),
+        other => return Err(format!("expected ApprovalRequired on substitution, got {other:?}").into()),
+    }
+    assert_eq!(fs::read(config_dir.join("harness.toml"))?, before);
     Ok(())
 }

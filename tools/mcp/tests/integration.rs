@@ -130,6 +130,20 @@ fn tool_schemas_follow_pillar5_naming_and_reject_extra_args() -> Result<(), Box<
             def.input_schema.get("additionalProperties"),
             Some(&Value::Bool(false))
         );
+        let action = def.name.strip_prefix("owo_harness_").unwrap_or(&def.name);
+        assert!(action.len() <= 28, "action '{action}' exceeds 28 chars");
+        assert!(!action.contains("__"), "action '{action}' contains '__'");
+        assert!(
+            format!("mcp__owo__{}", def.name).len() <= 64,
+            "MCP tool name for {} exceeds 64 chars",
+            def.name
+        );
+        assert!(
+            def.description.len() <= 160,
+            "description for {} is {} B, max 160",
+            def.name,
+            def.description.len()
+        );
     }
 
     let tmp = TempDir::new("schema")?;
@@ -365,7 +379,7 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
     }
     assert_eq!(fs::read_to_string(&toml_path)?, before);
 
-    // Proposing workspace.auto_execute_in_zone_b = true is accepted (boolean); non-boolean is rejected.
+    // workspace.auto_execute_in_zone_b is schema-pinned false and is not MCP-editable.
     let zone_b_ok = ctx.execute_tool(
         "owo_harness_propose_config_edit",
         &json!({
@@ -373,7 +387,7 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
             "value": true
         }),
     );
-    assert!(matches!(zone_b_ok, Err(HarnessError::ApprovalRequired { .. })));
+    assert!(zone_b_ok.is_err());
     let zone_b_bad = ctx.execute_tool(
         "owo_harness_propose_config_edit",
         &json!({
@@ -519,8 +533,11 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
         }),
     )?;
     let cfg_json = Value::Object(cfg_res);
-    assert_eq!(cfg_json["status"], json!("applied"));
-    assert_eq!(cfg_json["applied"], json!(true));
+    assert_eq!(cfg_json["status"], json!("saved"));
+    assert_eq!(cfg_json["saved_on_disk"], json!(true));
+    assert_eq!(cfg_json["applied_running"], json!(false));
+    assert_eq!(cfg_json["reload_required"], json!(true));
+    assert_eq!(cfg_json["applied_state"], json!("restart_required"));
     let toml_path = config_dir.join("harness.toml");
     let toml_mode = fs::symlink_metadata(&toml_path)?.permissions().mode() & 0o777;
     assert_eq!(toml_mode, 0o600);
@@ -528,20 +545,25 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
     assert!(toml_text.contains("project_markers = [\".git\", \"Cargo.toml\", \"AGENTS.md\"]"));
     assert!(inspect_harness_toml(&config_dir).valid);
 
-    // 2. Real keep_awake query + disable + toggle.
+    // 2. Real keep_awake query + disable + enable. toggle is rejected.
     let ka_status = ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "status" }))?;
     let ka_json = Value::Object(ka_status);
     assert_eq!(ka_json["configured_enabled"], json!(true));
 
     let ka_off = ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "disable" }))?;
     let ka_off_json = Value::Object(ka_off);
-    assert_eq!(ka_off_json["applied"], json!(true));
+    assert_eq!(ka_off_json["saved_on_disk"], json!(true));
+    assert_eq!(ka_off_json["applied_running"], json!(false));
     assert_eq!(ka_off_json["keep_awake"], json!("Inactive"));
     assert_eq!(ka_off_json["configured_enabled"], json!(false));
 
-    let ka_tog = ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "toggle" }))?;
-    let ka_tog_json = Value::Object(ka_tog);
-    assert_eq!(ka_tog_json["configured_enabled"], json!(true));
+    assert!(
+        ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "toggle" }))
+            .is_err()
+    );
+    let ka_on = ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "enable" }))?;
+    let ka_on_json = Value::Object(ka_on);
+    assert_eq!(ka_on_json["configured_enabled"], json!(true));
 
     // 3. Real request_script_action across all 5 allowlisted actions.
     for (act, args) in [
@@ -924,7 +946,7 @@ fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_pan
     assert!(!updated_ml.contains("\"docs\""));
     assert!(updated_ml.contains("keep_awake = true"));
 
-    // 8. Truncated < 6-column usage TSV fails closed (None) and concurrent keep_awake toggles serialize under flock.
+    // 8. Truncated < 6-column usage TSV fails closed (None) and concurrent keep_awake disables serialize under flock.
     assert_eq!(
         owo_harness_mcp::state::parse_usage_summary("1700000000\t25\t2h\n", 1_700_000_600),
         None
@@ -947,21 +969,17 @@ fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_pan
         let b = Arc::clone(&barrier);
         handles.push(thread::spawn(move || {
             b.wait();
-            c.execute_tool("owo_harness_keep_awake", &json!({ "action": "toggle" }))
+            c.execute_tool("owo_harness_keep_awake", &json!({ "action": "disable" }))
         }));
     }
-    let mut states = Vec::new();
     for h in handles {
-        let res = h.join().map_err(|_| "toggle worker panicked")??;
-        states.push(
-            res.get("configured_enabled")
-                .and_then(Value::as_bool)
-                .ok_or("missing bool")?,
+        let res = h.join().map_err(|_| "disable worker panicked")??;
+        assert_eq!(
+            res.get("configured_enabled").and_then(Value::as_bool),
+            Some(false)
         );
     }
-    states.sort();
-    assert_eq!(states, vec![false, true]);
-    assert_eq!(inspect_harness_toml(&toggle_dir).keep_awake, Some(true));
+    assert_eq!(inspect_harness_toml(&toggle_dir).keep_awake, Some(false));
 
     Ok(())
 }
@@ -1132,5 +1150,147 @@ fn print_tools_and_ability_manifest_share_sixteen_action_registry() -> Result<()
                 .any(|c| c.name == format!("harness.{}", spec.action))
         );
     }
+    Ok(())
+}
+
+fn write_bound_approval(
+    approvals_dir: &Path,
+    config_dir: &Path,
+    token: &str,
+    command: &str,
+    arguments: &Value,
+    target: &str,
+) -> Result<(), Box<dyn Error>> {
+    fs::create_dir_all(approvals_dir)?;
+    fs::set_permissions(approvals_dir, fs::Permissions::from_mode(0o700))?;
+    let revision = owo_harness_mcp::security::current_config_revision(config_dir)?;
+    let path = approvals_dir.join(format!("{token}.json"));
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis() as u64;
+    fs::write(
+        &path,
+        serde_json::to_string(&json!({
+            "approved": true,
+            "service_id": "harness",
+            "command": command,
+            "arguments": arguments,
+            "target": target,
+            "revision": revision,
+            "expires_at_unix_ms": now_ms + 60_000
+        }))?,
+    )?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[test]
+fn approval_token_rejects_substituted_arguments_and_stale_revision() -> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("approval-bind")?;
+    let (owo_home, config_dir) = setup_fixture(tmp.path())?;
+    write_policy(&config_dir, "prompt-user")?;
+    let approvals_dir = tmp.path().join("approvals");
+    let ctx = HarnessContext::new(owo_home, config_dir.clone(), None);
+    let toml_path = config_dir.join("harness.toml");
+    let before = fs::read(&toml_path)?;
+
+    let approved_args = json!({ "key": "monitor.no_color", "value": true });
+    write_bound_approval(
+        &approvals_dir,
+        &config_dir,
+        "apr_aaaabbbbccccdddd0001",
+        "harness.propose_config_edit",
+        &approved_args,
+        "monitor.no_color",
+    )?;
+    let substituted = ctx.authorize_and_dispatch(
+        "propose_config_edit",
+        &json!({ "key": "monitor.keep_awake", "value": false }),
+        Some("apr_aaaabbbbccccdddd0001"),
+        Some(&approvals_dir),
+    );
+    assert!(matches!(
+        substituted,
+        Err(HarnessError::ApprovalRequired { .. })
+    ));
+    assert_eq!(fs::read(&toml_path)?, before);
+    assert!(approvals_dir.join("apr_aaaabbbbccccdddd0001.json").exists());
+
+    let stale_token = "apr_aaaabbbbccccdddd0002";
+    write_bound_approval(
+        &approvals_dir,
+        &config_dir,
+        stale_token,
+        "harness.propose_config_edit",
+        &approved_args,
+        "monitor.no_color",
+    )?;
+    fs::write(
+        &toml_path,
+        "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = false\n[monitor]\nno_color = false\n",
+    )?;
+    fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o600))?;
+    let after_external = fs::read(&toml_path)?;
+    let stale = ctx.authorize_and_dispatch(
+        "propose_config_edit",
+        &approved_args,
+        Some(stale_token),
+        Some(&approvals_dir),
+    );
+    assert!(matches!(stale, Err(HarnessError::ApprovalRequired { .. })));
+    assert_eq!(fs::read(&toml_path)?, after_external);
+    Ok(())
+}
+
+#[test]
+fn config_edit_cas_conflict_leaves_disk_unchanged_and_reports_saved_vs_applied()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("cas")?;
+    let (owo_home, config_dir) = setup_fixture(tmp.path())?;
+    let ctx = HarnessContext::new(owo_home, config_dir.clone(), None);
+    let toml_path = config_dir.join("harness.toml");
+    let before = fs::read(&toml_path)?;
+    let stale = "0".repeat(64);
+    let conflict = ctx.execute_tool(
+        "owo_harness_propose_config_edit",
+        &json!({
+            "key": "monitor.no_color",
+            "value": true,
+            "expected_rev": stale
+        }),
+    );
+    match conflict {
+        Err(HarnessError::InvalidParams { message }) => {
+            assert!(message.contains("CONFIG_CONFLICT"), "{message}");
+        }
+        other => {
+            return Err(format!("expected CONFIG_CONFLICT, got {other:?}").into());
+        }
+    }
+    assert_eq!(fs::read(&toml_path)?, before);
+
+    let rev = owo_harness_mcp::security::current_config_revision(&config_dir)?;
+    let saved = ctx.execute_tool(
+        "owo_harness_propose_config_edit",
+        &json!({
+            "key": "monitor.no_color",
+            "value": true,
+            "expected_rev": rev
+        }),
+    )?;
+    assert_eq!(saved.get("saved_on_disk"), Some(&Value::Bool(true)));
+    assert_eq!(saved.get("applied_running"), Some(&Value::Bool(false)));
+    assert_eq!(saved.get("reload_required"), Some(&Value::Bool(true)));
+    assert_eq!(
+        saved.get("applied_state"),
+        Some(&Value::String("restart_required".to_string()))
+    );
+
+    let again = ctx.execute_tool("owo_harness_keep_awake", &json!({ "action": "enable" }))?;
+    assert_eq!(
+        again.get("status"),
+        Some(&Value::String("already_in_target_state".to_string()))
+    );
+    assert_eq!(again.get("changed"), Some(&Value::Bool(false)));
     Ok(())
 }

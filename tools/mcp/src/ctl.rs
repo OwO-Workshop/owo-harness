@@ -294,7 +294,7 @@ pub fn build_ability_manifest() -> AbilityManifest {
                 risk_tier,
                 requires_approval,
                 async_job: false,
-                idempotent: def.read_only,
+                idempotent: def.read_only || action == "keep_awake",
                 deprecated: false,
                 since_version: None,
             }
@@ -1400,7 +1400,11 @@ fn output_schema_for_action(action: &str) -> Map<String, Value> {
             "type": "object",
             "properties": {
                 "status": { "type": "string" },
-                "applied": { "type": "boolean" },
+                "saved_on_disk": { "type": "boolean" },
+                "applied_running": { "type": "boolean" },
+                "reload_required": { "type": "boolean" },
+                "applied_state": { "type": "string" },
+                "revision": { "type": "string" },
                 "target_file": { "type": "string" },
                 "key": { "type": "string" },
                 "value": {},

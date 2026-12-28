@@ -4,7 +4,7 @@
 //!   and `owo-monitor --snapshot` while enforcing `RULE-036` secret-path refusal.
 //! - Privileged Zone A mutations go through `authorize_and_dispatch`. Under opt-in
 //!   `prompt-user` the gate returns `ApprovalRequired` with an `apr_*` id until a
-//!   verified `approval_token` is supplied.
+//!   verified `approval_token` bound to canonical arguments, target, and revision is supplied.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -19,14 +19,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::HarnessError;
 use crate::runner::{
-    command_request, Clock, CommandOutput, CommandRunner, MonitorSnapshotRecord, OsCommandRunner,
-    SystemClock, COMMAND_TIMEOUT, MONITOR_SNAPSHOT_TIMEOUT,
+    COMMAND_TIMEOUT, Clock, CommandOutput, CommandRunner, MONITOR_SNAPSHOT_TIMEOUT,
+    MonitorSnapshotRecord, OsCommandRunner, SystemClock, command_request,
 };
 use crate::security::{
-    MAX_DOC_BYTES, McpPolicyTier, contains_secret_payload, inspect_harness_toml,
-    inspect_owo_toml, is_secret_path, list_non_secret_machine_env_keys, load_harness_mcp_policy,
-    read_safe_doc, mutate_harness_toml_atomic, update_harness_toml_atomic,
-    verify_standalone_approval_token,
+    ApprovalBinding, MAX_DOC_BYTES, McpPolicyTier, canonical_json, contains_secret_payload,
+    current_config_revision, inspect_harness_toml, inspect_owo_toml, is_secret_path,
+    list_non_secret_machine_env_keys, load_harness_mcp_policy, mutate_harness_toml_atomic,
+    read_safe_doc, update_harness_toml_atomic_checked, verify_standalone_approval_token,
 };
 use crate::state::{read_usage_summary, resolve_usage_tsv_path};
 
@@ -144,16 +144,11 @@ pub(crate) fn is_privileged_action(
     args: &Map<String, Value>,
 ) -> Result<bool, String> {
     match action {
-        "propose_config_edit"
-        | "request_script_action"
-        | "proof"
-        | "new_ticket"
-        | "new_chat" => Ok(true),
+        "propose_config_edit" | "request_script_action" | "proof" | "new_ticket" | "new_chat" => {
+            Ok(true)
+        }
         "ticket" => {
-            let sub = args
-                .get("subcommand")
-                .and_then(Value::as_str)
-                .unwrap_or("");
+            let sub = args.get("subcommand").and_then(Value::as_str).unwrap_or("");
             match sub {
                 "survey" | "verify" => Ok(false),
                 "who" => Ok(args.get("gc").and_then(Value::as_bool).unwrap_or(false)),
@@ -278,7 +273,6 @@ const ALLOWED_CONFIG_KEYS: &[&str] = &[
     "workspace.branch_handle",
     "workspace.default_merge_level",
     "workspace.pull_only_harness",
-    "workspace.auto_execute_in_zone_b",
     "monitor.refresh_interval_ms",
     "monitor.disk_scan_interval_mins",
     "monitor.session_scan_interval_secs",
@@ -368,7 +362,10 @@ impl HarnessContext {
     /// Returns the cached monitor snapshot record, if the background worker has stored one.
     #[must_use]
     pub fn cached_snapshot_record(&self) -> Option<MonitorSnapshotRecord> {
-        self.snapshot_cache.lock().ok().and_then(|guard| guard.clone())
+        self.snapshot_cache
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
     }
 
     /// Stores a collected snapshot for non-blocking hub publishes.
@@ -513,6 +510,12 @@ impl HarnessContext {
                             "type": "string",
                             "maxLength": 256,
                             "description": "Short human-readable rationale shown on the Micro-Approval Card."
+                        },
+                        "expected_rev": {
+                            "type": "string",
+                            "minLength": 64,
+                            "maxLength": 64,
+                            "description": "Optional SHA-256 revision of harness.toml for optimistic CAS."
                         }
                     },
                     "required": ["key", "value"],
@@ -623,21 +626,27 @@ impl HarnessContext {
             },
             ServiceToolDef {
                 name: "owo_harness_keep_awake".to_string(),
-                description: "Query or toggle OwO Monitor keep-awake configuration (status is read-only; enable/disable/toggle updates harness.toml).".to_string(),
+                description: "Query or set OwO Monitor keep-awake (status is read-only; enable/disable updates harness.toml).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["status", "enable", "disable", "toggle"],
+                            "enum": ["status", "enable", "disable"],
                             "default": "status",
-                            "description": "Keep-awake action: status (read-only), enable, disable, or toggle."
+                            "description": "Keep-awake action: status (read-only), enable, or disable."
                         },
                         "reason": {
                             "type": "string",
                             "maxLength": 256,
                             "description": "Optional rationale for mutating keep-awake actions."
+                        },
+                        "expected_rev": {
+                            "type": "string",
+                            "minLength": 64,
+                            "maxLength": 64,
+                            "description": "Optional SHA-256 revision of harness.toml for optimistic CAS."
                         }
                     },
                     "additionalProperties": false
@@ -647,7 +656,7 @@ impl HarnessContext {
             },
             ServiceToolDef {
                 name: "owo_harness_ticket".to_string(),
-                description: "Run mechanical ticket-runbook operations via tools/ticket/ticket.sh (survey, claim, handoff, renew, release, verify, who, step, tick, block, needs-human, ensure-labels).".to_string(),
+                description: "Run ticket.sh operations (survey, claim, handoff, renew, release, verify, who, step, tick, block, needs-human, ensure-labels).".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
@@ -777,7 +786,7 @@ impl HarnessContext {
             },
             ServiceToolDef {
                 name: "owo_harness_proof".to_string(),
-                description: "Generate a strict-CSP HTML Proof Artifact via tools/proof/proof.py (--title, --run, --expect-fail, --attach).".to_string(),
+                description: "Generate a strict-CSP HTML Proof Artifact via tools/proof/proof.py.".to_string(),
                 input_schema: json!({
                     "$schema": DRAFT_2020_12_SCHEMA,
                     "type": "object",
@@ -806,6 +815,27 @@ impl HarnessContext {
                             "maxItems": 16,
                             "default": [],
                             "description": "Commands expected to exit non-zero as LABEL=CMD (--expect-fail)."
+                        },
+                        "expect_fail_status": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 3, "maxLength": 512 },
+                            "maxItems": 16,
+                            "default": [],
+                            "description": "Expected --expect-fail exit codes as LABEL=CODE (--expect-fail-status)."
+                        },
+                        "expect_match": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 3, "maxLength": 512 },
+                            "maxItems": 16,
+                            "default": [],
+                            "description": "Output regexes as LABEL=REGEX (--expect-match)."
+                        },
+                        "allow_zero_tests": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 1, "maxLength": 128 },
+                            "maxItems": 16,
+                            "default": [],
+                            "description": "Check labels allowed to run zero tests (--allow-zero-tests)."
                         },
                         "attach": {
                             "type": "array",
@@ -967,7 +997,11 @@ impl HarnessContext {
 
     /// Dispatches a tool call by either full wire name (`owo_harness_<action>`) or short `<action>`,
     /// deriving execution authorization from the local `mcp-policy.toml`.
-    pub fn execute_tool(&self, name: &str, arguments: &Value) -> Result<ActionOutput, HarnessError> {
+    pub fn execute_tool(
+        &self,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<ActionOutput, HarnessError> {
         self.authorize_and_dispatch(name, arguments, None, None)
     }
 
@@ -1009,16 +1043,14 @@ impl HarnessContext {
 
         if effective == McpPolicyTier::PromptUser {
             let command = format!("{SERVICE_NAME}.{action}");
+            let preview = approval_preview(action, args_obj, &self.config_dir)?;
             match approval_token {
                 None => {
-                    let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
-                    return Err(HarnessError::ApprovalRequired {
-                        message: "Pillar 5 Micro-Approval Card required before privileged harness action"
-                            .to_string(),
-                        approval_id: mint_approval_id(),
+                    return Err(preview.into_required(
+                        "Pillar 5 Micro-Approval Card required before privileged harness action",
+                        mint_approval_id(),
                         command,
-                        auto_execute_in_zone_b: auto_exec,
-                    });
+                    ));
                 }
                 Some(token) => {
                     if !owo_ctl::is_valid_approval_id(token) {
@@ -1027,23 +1059,20 @@ impl HarnessContext {
                         )));
                     }
                     let Some(dir) = approvals_dir else {
-                        return Err(HarnessError::ApprovalRequired {
-                            message: "approval verification unavailable (approvals directory not configured)"
-                                .to_string(),
-                            approval_id: mint_approval_id(),
+                        return Err(preview.into_required(
+                            "approval verification unavailable (approvals directory not configured)",
+                            mint_approval_id(),
                             command,
-                            auto_execute_in_zone_b: inspect_harness_toml(&self.config_dir)
-                                .auto_execute_in_zone_b,
-                        });
+                        ));
                     };
-                    verify_standalone_approval_token(dir, token, &command).map_err(|reason| {
-                        HarnessError::ApprovalRequired {
-                            message: reason,
-                            approval_id: token.to_string(),
-                            command: command.clone(),
-                            auto_execute_in_zone_b: inspect_harness_toml(&self.config_dir)
-                                .auto_execute_in_zone_b,
-                        }
+                    let binding = ApprovalBinding {
+                        command: &command,
+                        arguments,
+                        target: &preview.target,
+                        revision: &preview.revision,
+                    };
+                    verify_standalone_approval_token(dir, token, &binding).map_err(|reason| {
+                        preview.into_required(&reason, token.to_string(), command.clone())
                     })?;
                 }
             }
@@ -1063,8 +1092,8 @@ impl HarnessContext {
     ) -> Result<ActionOutput, String> {
         let action = name.strip_prefix("owo_harness_").unwrap_or(name);
         let args_obj = expect_object_args(arguments)?;
-        let spec = action_spec(action)
-            .ok_or_else(|| format!("unknown owo_harness tool '{action}'"))?;
+        let spec =
+            action_spec(action).ok_or_else(|| format!("unknown owo_harness tool '{action}'"))?;
         reject_extra_keys(args_obj, spec.allowed_keys)?;
 
         match action {
@@ -1131,6 +1160,7 @@ impl HarnessContext {
             "effective_theme": effective_theme,
             "machine_env_non_secret_keys": machine_env_keys,
             "auto_execute_in_zone_b": harness_toml.auto_execute_in_zone_b,
+            "revision": current_config_revision(&self.config_dir).ok(),
         });
         json_ok(&payload)
     }
@@ -1374,10 +1404,9 @@ impl HarnessContext {
         let value = args
             .get("value")
             .ok_or_else(|| "missing required argument 'value'".to_string())?;
-        let reason = validate_optional_reason(
-            args,
-            "Agent proposed harness.toml configuration update",
-        )?;
+        let reason =
+            validate_optional_reason(args, "Agent proposed harness.toml configuration update")?;
+        let expected_rev = parse_optional_expected_rev(args)?;
 
         if !ALLOWED_CONFIG_KEYS.contains(&key) {
             return Err(format!(
@@ -1388,19 +1417,25 @@ impl HarnessContext {
         validate_config_edit_value(key, value)?;
 
         if authorized {
-            let target_file = update_harness_toml_atomic(&self.config_dir, key, value)?;
-            return json_ok(&json!({
-                "status": "applied",
-                "applied": true,
-                "target_file": target_file,
-                "key": key,
-                "value": value,
-                "reason": reason,
-            }));
+            let (target_file, new_rev) = update_harness_toml_atomic_checked(
+                &self.config_dir,
+                key,
+                value,
+                expected_rev.as_deref(),
+            )
+            .map_err(config_edit_error_message)?;
+            return json_ok(&saved_config_payload(
+                key,
+                value,
+                reason,
+                &target_file,
+                &new_rev,
+            ));
         }
 
         let auto_exec = inspect_harness_toml(&self.config_dir).auto_execute_in_zone_b;
         let approval_id = next_approval_id("harness-cfg");
+        let revision = current_config_revision(&self.config_dir)?;
         let card = json!({
             "id": approval_id,
             "service": SERVICE_NAME,
@@ -1410,7 +1445,14 @@ impl HarnessContext {
             "proposed_value": value,
             "reason": reason,
             "auto_execute_in_zone_b": auto_exec,
-            "applied": false,
+            "saved_on_disk": false,
+            "applied_running": false,
+            "reload_required": true,
+            "cancelable": true,
+            "persists_across_restart": true,
+            "canonical_args": canonical_json(&Value::Object(args.clone())),
+            "target": key,
+            "target_revision": revision,
         });
 
         stage_prompt_user_reply(&approval_id, auto_exec, card)
@@ -1447,16 +1489,16 @@ impl HarnessContext {
                     return Err("argument contains forbidden shell control characters or exceeds length cap".to_string());
                 }
                 if s.contains("..") || is_secret_path(Path::new(s)) {
-                    return Err("argument rejected by traversal/RULE-036 secret-path guard".to_string());
+                    return Err(
+                        "argument rejected by traversal/RULE-036 secret-path guard".to_string()
+                    );
                 }
                 validated_args.push(s.to_string());
             }
         }
 
-        let reason = validate_optional_reason(
-            args,
-            "Agent requested Zone A harness script execution",
-        )?;
+        let reason =
+            validate_optional_reason(args, "Agent requested Zone A harness script execution")?;
 
         if authorized {
             let (program, argv) = self.resolve_script_action_command(action, &validated_args)?;
@@ -1497,10 +1539,8 @@ impl HarnessContext {
         authorized: bool,
     ) -> Result<ActionOutput, String> {
         let req = parse_sync_request(args)?;
-        let reason = validate_optional_reason(
-            args,
-            "Agent requested mutating OwO Harness sync operation",
-        )?;
+        let reason =
+            validate_optional_reason(args, "Agent requested mutating OwO Harness sync operation")?;
         let sync_bin = self.resolve_sync_bin();
 
         if req.is_read_only() || authorized {
@@ -1550,12 +1590,13 @@ impl HarnessContext {
                 .as_str()
                 .ok_or_else(|| "'action' must be a string".to_string())?,
         };
-        if !matches!(action, "status" | "enable" | "disable" | "toggle") {
+        if !matches!(action, "status" | "enable" | "disable") {
             return Err(format!(
-                "invalid keep_awake action '{action}' (expected status, enable, disable, or toggle)"
+                "invalid keep_awake action '{action}' (expected status, enable, or disable)"
             ));
         }
         let reason = validate_optional_reason(args, "Agent updated monitor.keep_awake")?;
+        let expected_rev = parse_optional_expected_rev(args)?;
         let summary = inspect_harness_toml(&self.config_dir);
         let current_enabled = summary.keep_awake.unwrap_or(true);
         let skip_in_mux = summary.skip_keep_awake_in_mux.unwrap_or(true);
@@ -1570,54 +1611,79 @@ impl HarnessContext {
             }));
         }
 
+        let next_enabled = action == "enable";
         if authorized {
-            let (target_file, _new_hash, (next_enabled, skip_in_mux)) =
-                mutate_harness_toml_atomic(&self.config_dir, None, |cfg| {
-                    let current = cfg.monitor.keep_awake;
-                    let next = match action {
-                        "enable" => true,
-                        "disable" => false,
-                        "toggle" => !current,
-                        _ => current,
-                    };
+            if let Some(expected) = expected_rev.as_deref() {
+                let actual = current_config_revision(&self.config_dir)?;
+                if expected != actual {
+                    return Err(format!(
+                        "CONFIG_CONFLICT: harness.toml conflict: expected hash {expected}, found {actual}"
+                    ));
+                }
+            }
+            if current_enabled == next_enabled {
+                let state = effective_keep_awake_label(current_enabled, skip_in_mux);
+                return json_ok(&json!({
+                    "status": "already_in_target_state",
+                    "changed": false,
+                    "configured_enabled": current_enabled,
+                    "keep_awake": state,
+                    "skip_keep_awake_in_mux": skip_in_mux,
+                    "saved_on_disk": false,
+                    "applied_running": false,
+                    "reload_required": true,
+                    "applied_state": "restart_required",
+                    "action": action,
+                    "reason": reason,
+                }));
+            }
+            let (target_file, new_hash, (written_enabled, skip_in_mux)) =
+                mutate_harness_toml_atomic(&self.config_dir, expected_rev.as_deref(), |cfg| {
+                    let next = action == "enable";
                     Ok((
                         "monitor.keep_awake".to_string(),
                         Value::Bool(next),
                         (next, cfg.monitor.skip_keep_awake_in_mux),
                     ))
                 })
-                .map_err(|err| err.to_string())?;
-            let state = effective_keep_awake_label(next_enabled, skip_in_mux);
+                .map_err(config_edit_error_message)?;
+            let state = effective_keep_awake_label(written_enabled, skip_in_mux);
             return json_ok(&json!({
-                "status": "applied",
-                "applied": true,
+                "status": "saved",
+                "saved_on_disk": true,
+                "applied_running": false,
+                "reload_required": true,
+                "applied_state": "restart_required",
+                "changed": true,
                 "action": action,
                 "keep_awake": state,
-                "configured_enabled": next_enabled,
+                "configured_enabled": written_enabled,
                 "skip_keep_awake_in_mux": skip_in_mux,
                 "target_file": target_file,
+                "revision": new_hash,
                 "reason": reason,
             }));
         }
 
-        let next_enabled = match action {
-            "enable" => true,
-            "disable" => false,
-            "toggle" => !current_enabled,
-            _ => current_enabled,
-        };
-
         let auto_exec = summary.auto_execute_in_zone_b;
         let approval_id = next_approval_id("harness-awake");
+        let revision = current_config_revision(&self.config_dir)?;
         let card = json!({
             "id": approval_id,
             "service": SERVICE_NAME,
-            "kind": "keep_awake_toggle",
+            "kind": "keep_awake_set",
             "action": action,
             "proposed_enabled": next_enabled,
             "reason": reason,
             "auto_execute_in_zone_b": auto_exec,
-            "applied": false,
+            "saved_on_disk": false,
+            "applied_running": false,
+            "reload_required": true,
+            "cancelable": true,
+            "persists_across_restart": true,
+            "canonical_args": canonical_json(&Value::Object(args.clone())),
+            "target": "monitor.keep_awake",
+            "target_revision": revision,
         });
         stage_prompt_user_reply(&approval_id, auto_exec, card)
     }
@@ -1745,8 +1811,9 @@ impl HarnessContext {
                     .ok_or_else(|| "'driver' is required for ticket handoff".to_string())?;
                 let to = parse_actor_opt("to")?
                     .ok_or_else(|| "'to' is required for ticket handoff".to_string())?;
-                let why = parse_cli_reason()?
-                    .ok_or_else(|| "'force_reason' or 'reason' is required for ticket handoff".to_string())?;
+                let why = parse_cli_reason()?.ok_or_else(|| {
+                    "'force_reason' or 'reason' is required for ticket handoff".to_string()
+                })?;
                 cli_args.push(issue.to_string());
                 cli_args.push("--driver".to_string());
                 cli_args.push(driver);
@@ -1979,6 +2046,8 @@ impl HarnessContext {
         for (field, flag, is_attach) in [
             ("run", "--run", false),
             ("expect_fail", "--expect-fail", false),
+            ("expect_fail_status", "--expect-fail-status", false),
+            ("expect_match", "--expect-match", false),
             ("attach", "--attach", true),
         ] {
             if let Some(raw_arr) = args.get(field) {
@@ -1996,6 +2065,25 @@ impl HarnessContext {
                     cli_args.push(flag.to_string());
                     cli_args.push(s.to_string());
                 }
+            }
+        }
+
+        if let Some(raw_arr) = args.get("allow_zero_tests") {
+            let arr = raw_arr
+                .as_array()
+                .ok_or_else(|| "'allow_zero_tests' must be an array of strings".to_string())?;
+            if arr.len() > 16 {
+                return Err("'allow_zero_tests' exceeds maximum of 16 items".to_string());
+            }
+            for item in arr {
+                let s = item.as_str().ok_or_else(|| {
+                    "every entry in 'allow_zero_tests' must be a string".to_string()
+                })?;
+                if s.is_empty() || s.len() > 128 || s.contains('\0') {
+                    return Err("'allow_zero_tests' labels must be 1..=128 bytes".to_string());
+                }
+                cli_args.push("--allow-zero-tests".to_string());
+                cli_args.push(s.to_string());
             }
         }
 
@@ -2510,7 +2598,6 @@ fn validate_config_edit_value(key: &str, value: &Value) -> Result<(), String> {
 
     match key {
         "workspace.pull_only_harness"
-        | "workspace.auto_execute_in_zone_b"
         | "monitor.keep_awake"
         | "monitor.skip_keep_awake_in_mux"
         | "monitor.no_color"
@@ -2562,7 +2649,9 @@ fn validate_config_edit_value(key: &str, value: &Value) -> Result<(), String> {
                 .as_str()
                 .ok_or_else(|| format!("'{key}' must be a string"))?;
             if s.len() > MAX_CONFIG_PATH_LEN || s.chars().any(|c| matches!(c, '\0' | '\n' | '\r')) {
-                return Err(format!("'{key}' exceeds length cap or contains control characters"));
+                return Err(format!(
+                    "'{key}' exceeds length cap or contains control characters"
+                ));
             }
             if key == "workspace.default_merge_level"
                 && !matches!(s, "restrictive" | "branch-dominion" | "free-rein")
@@ -2592,9 +2681,7 @@ fn validate_safe_text_arg(field: &str, value: &str, max_len: usize) -> Result<()
         ));
     }
     if is_secret_path(Path::new(value)) {
-        return Err(format!(
-            "'{field}' rejected by RULE-036 secret-path guard"
-        ));
+        return Err(format!("'{field}' rejected by RULE-036 secret-path guard"));
     }
     Ok(())
 }
@@ -2613,9 +2700,7 @@ fn validate_safe_path_arg(field: &str, value: &str) -> Result<(), String> {
     }
     let path = Path::new(value);
     if is_secret_path(path) {
-        return Err(format!(
-            "'{field}' rejected by RULE-036 secret-path guard"
-        ));
+        return Err(format!("'{field}' rejected by RULE-036 secret-path guard"));
     }
     if !value.starts_with("http://") && !value.starts_with("https://") {
         if let Ok(meta) = fs::symlink_metadata(path) {
@@ -2627,9 +2712,7 @@ fn validate_safe_path_arg(field: &str, value: &str) -> Result<(), String> {
             if let Ok(canon) = fs::canonicalize(path)
                 && is_secret_path(&canon)
             {
-                return Err(format!(
-                    "'{field}' rejected by RULE-036 secret-path guard"
-                ));
+                return Err(format!("'{field}' rejected by RULE-036 secret-path guard"));
             }
         } else if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -2643,9 +2726,7 @@ fn validate_safe_path_arg(field: &str, value: &str) -> Result<(), String> {
             if let Ok(canon) = fs::canonicalize(parent)
                 && is_secret_path(&canon)
             {
-                return Err(format!(
-                    "'{field}' rejected by RULE-036 secret-path guard"
-                ));
+                return Err(format!("'{field}' rejected by RULE-036 secret-path guard"));
             }
         }
     }
@@ -2792,15 +2873,163 @@ fn stage_prompt_user_reply(
     auto_execute_in_zone_b: bool,
     card: Value,
 ) -> Result<ActionOutput, String> {
+    let cancelable = card
+        .get("cancelable")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let persists = card
+        .get("persists_across_restart")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let payload = json!({
         "status": "prompt_user_required",
         "approval_id": approval_id,
         "ui_surface": "approve",
         "ui_command": "owo ui approve",
         "auto_execute_in_zone_b": auto_execute_in_zone_b,
+        "cancelable": cancelable,
+        "persists_across_restart": persists,
         "card": card,
     });
     json_ok(&payload)
+}
+
+struct ApprovalPreview {
+    auto_execute_in_zone_b: bool,
+    cancelable: bool,
+    persists_across_restart: bool,
+    canonical_args: String,
+    target: String,
+    revision: String,
+}
+
+impl ApprovalPreview {
+    fn into_required(self, message: &str, approval_id: String, command: String) -> HarnessError {
+        HarnessError::ApprovalRequired {
+            message: message.to_string(),
+            approval_id,
+            command,
+            auto_execute_in_zone_b: self.auto_execute_in_zone_b,
+            preview: Box::new(crate::error::ApprovalRequiredPreview {
+                cancelable: self.cancelable,
+                persists_across_restart: self.persists_across_restart,
+                canonical_args: self.canonical_args,
+                target: self.target,
+                revision: self.revision,
+            }),
+        }
+    }
+}
+
+fn approval_target(action: &str, args: &Map<String, Value>) -> String {
+    match action {
+        "propose_config_edit" => args
+            .get("key")
+            .and_then(Value::as_str)
+            .unwrap_or("harness.toml")
+            .to_string(),
+        "keep_awake" => "monitor.keep_awake".to_string(),
+        "request_script_action" => args
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("request_script_action")
+            .to_string(),
+        "read_doc" => args
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("read_doc")
+            .to_string(),
+        "ticket" => args
+            .get("subcommand")
+            .and_then(Value::as_str)
+            .unwrap_or("ticket")
+            .to_string(),
+        "sync" => "sync".to_string(),
+        "proof" => args
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("proof")
+            .to_string(),
+        "artifact" => args
+            .get("subcommand")
+            .and_then(Value::as_str)
+            .unwrap_or("artifact")
+            .to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn approval_preview(
+    action: &str,
+    args: &Map<String, Value>,
+    config_dir: &Path,
+) -> Result<ApprovalPreview, HarnessError> {
+    let persists = matches!(action, "propose_config_edit" | "keep_awake");
+    Ok(ApprovalPreview {
+        auto_execute_in_zone_b: inspect_harness_toml(config_dir).auto_execute_in_zone_b,
+        cancelable: true,
+        persists_across_restart: persists,
+        canonical_args: canonical_json(&Value::Object(args.clone())),
+        target: approval_target(action, args),
+        revision: current_config_revision(config_dir).map_err(HarnessError::from)?,
+    })
+}
+
+fn parse_optional_expected_rev(args: &Map<String, Value>) -> Result<Option<String>, String> {
+    match args.get("expected_rev") {
+        None => Ok(None),
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| "'expected_rev' must be a string".to_string())?;
+            if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(
+                    "'expected_rev' must be a 64-character hex SHA-256 revision".to_string()
+                );
+            }
+            Ok(Some(s.to_ascii_lowercase()))
+        }
+    }
+}
+
+fn config_edit_error_message(err: harness_core::config_edit::ConfigEditError) -> String {
+    match err {
+        harness_core::config_edit::ConfigEditError::Conflict { expected, actual } => {
+            format!(
+                "CONFIG_CONFLICT: harness.toml conflict: expected hash {expected}, found {actual}"
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+fn saved_config_payload(
+    key: &str,
+    value: &Value,
+    reason: &str,
+    target_file: &Path,
+    revision: &str,
+) -> Value {
+    let mut payload = json!({
+        "status": "saved",
+        "saved_on_disk": true,
+        "applied_running": false,
+        "reload_required": true,
+        "target_file": target_file,
+        "key": key,
+        "value": value,
+        "reason": reason,
+        "revision": revision,
+    });
+    if key.starts_with("monitor.")
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(
+            "applied_state".to_string(),
+            Value::String("restart_required".to_string()),
+        );
+    }
+    payload
 }
 
 fn next_approval_id(prefix: &str) -> String {
@@ -2871,11 +3100,9 @@ pub fn resolve_monitor_bin_with(
     if let Some(found) = find_sibling_libexec("owo-monitor", current_exe, path_var) {
         return Some(found);
     }
-    if let Some(found) = find_homebrew_libexec(
-        "owo-monitor",
-        &["owo", "owo-monitor"],
-        homebrew_prefix,
-    ) {
+    if let Some(found) =
+        find_homebrew_libexec("owo-monitor", &["owo", "owo-monitor"], homebrew_prefix)
+    {
         return Some(found);
     }
     for rel in [
@@ -2971,7 +3198,11 @@ fn find_homebrew_libexec(
     };
     for prefix in prefixes {
         for formula in formula_names {
-            let candidate = prefix.join("opt").join(formula).join("libexec").join(binary);
+            let candidate = prefix
+                .join("opt")
+                .join(formula)
+                .join("libexec")
+                .join(binary);
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -2999,15 +3230,42 @@ pub struct ActionSpec {
 }
 
 const ACTION_SPECS: &[ActionSpec] = &[
-    ActionSpec { action: "info", allowed_keys: &[] },
-    ActionSpec { action: "list_skills", allowed_keys: &[] },
-    ActionSpec { action: "list_docs", allowed_keys: &[] },
-    ActionSpec { action: "read_doc", allowed_keys: &["path"] },
-    ActionSpec { action: "list_audits", allowed_keys: &[] },
-    ActionSpec { action: "list_artifacts", allowed_keys: &["limit"] },
-    ActionSpec { action: "monitor_snapshot", allowed_keys: &[] },
-    ActionSpec { action: "propose_config_edit", allowed_keys: &["key", "value", "reason"] },
-    ActionSpec { action: "request_script_action", allowed_keys: &["action", "args", "reason"] },
+    ActionSpec {
+        action: "info",
+        allowed_keys: &[],
+    },
+    ActionSpec {
+        action: "list_skills",
+        allowed_keys: &[],
+    },
+    ActionSpec {
+        action: "list_docs",
+        allowed_keys: &[],
+    },
+    ActionSpec {
+        action: "read_doc",
+        allowed_keys: &["path"],
+    },
+    ActionSpec {
+        action: "list_audits",
+        allowed_keys: &[],
+    },
+    ActionSpec {
+        action: "list_artifacts",
+        allowed_keys: &["limit"],
+    },
+    ActionSpec {
+        action: "monitor_snapshot",
+        allowed_keys: &[],
+    },
+    ActionSpec {
+        action: "propose_config_edit",
+        allowed_keys: &["key", "value", "reason", "expected_rev"],
+    },
+    ActionSpec {
+        action: "request_script_action",
+        allowed_keys: &["action", "args", "reason"],
+    },
     ActionSpec {
         action: "sync",
         allowed_keys: &[
@@ -3024,7 +3282,10 @@ const ACTION_SPECS: &[ActionSpec] = &[
             "reason",
         ],
     },
-    ActionSpec { action: "keep_awake", allowed_keys: &["action", "reason"] },
+    ActionSpec {
+        action: "keep_awake",
+        allowed_keys: &["action", "reason", "expected_rev"],
+    },
     ActionSpec {
         action: "ticket",
         allowed_keys: &[
@@ -3058,6 +3319,9 @@ const ACTION_SPECS: &[ActionSpec] = &[
             "summary",
             "run",
             "expect_fail",
+            "expect_fail_status",
+            "expect_match",
+            "allow_zero_tests",
             "attach",
             "out",
             "no_open",
