@@ -1,9 +1,10 @@
 # ticket-close
 
-Closes a ticket at step 13 of `ticket-runbook`, the one checked way to close it. It reads all comments via paginated `gh api --paginate --slurp`, refuses while any Rollout step from 1 to 12 is unticked or ticked with no `step N:` log comment (`- [-]` n/a steps need no log), harvests unique `ratchet-candidate:` and `step 6: back to step 3` lines into `## Ratchet queue` in `$OWO_HOME/audits/<project>.md`, verifies the active Git ref claim (`refs/owo/claims/<N>`), closes the issue, removes its `runbook:` labels, and always releases the claim ref (even if label removal partially fails). Other labels stay. Rollout validation and ratchet harvest run through `tools/ticket/rollout.py`. See [ticket ownership](../ticket/README.md) for handoff, renewal, or recovery.
+Deprecated compatibility shim for Step 13. `ticket-close.sh` execs `tools/ticket/ticket.sh close`, which owns Rollout validation, ratchet and `live-verify: open` harvest, `runbook:*` label cleanup, and fail-safe `refs/owo/claims/<N>` release. See [ticket](../ticket/README.md).
 
 ```sh
 "$OWO_HOME/harness/tools/ticket-close/ticket-close.sh" <issue> [--actor <id>] [--repo <owner/repo>] [--dry-run]
+"$OWO_HOME/harness/tools/ticket/ticket.sh" close <issue> [--actor <id>] [--repo <owner/repo>] [--dry-run]
 ```
 
 - `--repo` names the repo when you run it outside a clone, as after step 11's teardown.
