@@ -353,7 +353,13 @@ fn zone_a_mutations_stage_prompt_user_cards_and_never_auto_execute() -> Result<(
         Err(HarnessError::ApprovalRequired { approval_id, .. }) => {
             assert!(approval_id.starts_with("apr_"), "expected apr_* id, got {approval_id}");
         }
-        other => return Err(format!("expected ApprovalRequired, got {other:?}").into()),
+        other => {
+            return Err(format!(
+                "expected ApprovalRequired, got {}",
+                tool_result_kind(&other)
+            )
+            .into())
+        }
     }
     assert_eq!(fs::read_to_string(&toml_path)?, before);
 
@@ -919,6 +925,22 @@ fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_pan
     Ok(())
 }
 
+fn tool_result_kind(
+    result: &Result<owo_harness_mcp::tools::ActionOutput, HarnessError>,
+) -> &'static str {
+    match result {
+        Ok(_) => "Ok",
+        Err(HarnessError::SecretRejected { .. }) => "SecretRejected",
+        Err(HarnessError::PolicyDenied { .. }) => "PolicyDenied",
+        Err(HarnessError::ApprovalRequired { .. }) => "ApprovalRequired",
+        Err(HarnessError::MethodNotFound { .. }) => "MethodNotFound",
+        Err(HarnessError::InvalidParams { .. }) => "InvalidParams",
+        Err(HarnessError::Unavailable { .. }) => "Unavailable",
+        Err(HarnessError::Timeout { .. }) => "Timeout",
+        Err(HarnessError::Internal { .. }) => "Internal",
+    }
+}
+
 fn write_policy(config_dir: &Path, mode: &str) -> Result<(), Box<dyn Error>> {
     let policy_path = config_dir.join("mcp-policy.toml");
     fs::write(
@@ -990,7 +1012,13 @@ fn unified_gate_read_only_deny_and_prompt_user_match_across_entry_points()
         Err(HarnessError::ApprovalRequired { approval_id, .. }) => {
             assert!(approval_id.starts_with("apr_"));
         }
-        other => return Err(format!("expected ApprovalRequired, got {other:?}").into()),
+        other => {
+            return Err(format!(
+                "expected ApprovalRequired, got {}",
+                tool_result_kind(&other)
+            )
+            .into())
+        }
     }
     assert_eq!(fs::read(&toml_path)?, before);
     Ok(())
