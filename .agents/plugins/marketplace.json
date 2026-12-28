@@ -7,9 +7,8 @@
     {
       "name": "owo-harness",
       "source": {
-        "source": "url",
-        "url": "https://github.com/OwO-Workshop/owo-harness.git",
-        "ref": "main"
+        "source": "local",
+        "path": "./"
       },
       "policy": {
         "installation": "AVAILABLE",

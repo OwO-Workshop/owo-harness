@@ -215,6 +215,9 @@ make_harness_repo() {
     git_init_repo "$seed_dir"
     mkdir -p -- "$seed_dir/rules" "$seed_dir/tools/lib" "$seed_dir/skills/ticket-runbook" "$seed_dir/.pi/extensions"
     printf '{"name": "owo-harness", "version": "1.0.0"}\n' > "$seed_dir/plugin.json"
+    mkdir -p -- "$seed_dir/.claude-plugin" "$seed_dir/.codex-plugin"
+    printf '{"name": "owo-harness", "version": "1.0.0"}\n' > "$seed_dir/.claude-plugin/plugin.json"
+    printf '{"name": "owo-harness", "version": "1.0.0"}\n' > "$seed_dir/.codex-plugin/plugin.json"
     printf '{"name": "@owo-workshop/owo-harness", "version": "1.0.0", "pi": {"extensions": ["./.pi/extensions"], "skills": ["./skills"]}}\n' > "$seed_dir/package.json"
     printf 'export default function owoGuardExtension() {}\n' > "$seed_dir/.pi/extensions/owo-guard.ts"
     printf '# Master context\n\n**RULE-001 - Scope**\n\nCore rules. See `__PLUGIN_ROOT__/guides/programming.md`.\n' > "$seed_dir/rules/AGENTS.md"
@@ -276,6 +279,18 @@ EOF
     cat > "$stub_dir/claude" <<EOF
 #!/bin/bash
 printf 'claude %s\n' "\$*" >> "$log_file"
+owned_path="\${MOCK_CLAUDE_MKT_PATH:-\$HOME/.owo/harness}"
+if [ "\${MOCK_CLAUDE_CONFLICT_PATH:-}" != "" ]; then
+    owned_path="\$MOCK_CLAUDE_CONFLICT_PATH"
+fi
+if [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ] && [ "\$3" = "list" ]; then
+    if [ "\${MOCK_CLAUDE_MISSING_MKT:-0}" = "1" ] && [ ! -f "$stub_dir/.mkt-added" ]; then
+        printf '[]\n'
+        exit 0
+    fi
+    printf '[{"name":"owo-harness","source":"directory","path":"%s","installLocation":"%s"}]\n' "\$owned_path" "\$owned_path"
+    exit 0
+fi
 if [ "\${MOCK_CLAUDE_MISSING_MKT:-0}" = "1" ] && [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ] && [ "\$3" = "update" ]; then
     if [ ! -f "$stub_dir/.mkt-added" ]; then
         echo "marketplace not found" >&2
@@ -284,6 +299,28 @@ if [ "\${MOCK_CLAUDE_MISSING_MKT:-0}" = "1" ] && [ "\$1" = "plugin" ] && [ "\$2"
 fi
 if [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ] && [ "\$3" = "add" ]; then
     : > "$stub_dir/.mkt-added"
+fi
+    if [ "\$1" = "plugin" ] && [ "\$2" = "list" ]; then
+    enabled=true
+    version="1.0.0"
+    if [ -f "\$HOME/.owo/harness/plugin.json" ]; then
+        version="\$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version","1.0.0"))' "\$HOME/.owo/harness/plugin.json")"
+    fi
+    if [ "\${MOCK_CLAUDE_DISABLED:-0}" = "1" ]; then
+        enabled=false
+    fi
+    if [ "\${MOCK_CLAUDE_STALE_READBACK:-0}" = "1" ] && [ -f "$stub_dir/.plugin-mutated" ]; then
+        version="0.0.1"
+    fi
+    if [ "\${MOCK_CLAUDE_FAIL_UPDATE:-0}" = "1" ] && [ "\${MOCK_CLAUDE_FAIL_INSTALL:-0}" = "1" ]; then
+        printf '[]\n'
+        exit 0
+    fi
+    printf '[{"id":"owo-harness@owo-harness","version":"%s","scope":"user","enabled":%s}]\n' "\$version" "\$enabled"
+    exit 0
+fi
+if [ "\$1" = "plugin" ] && { [ "\$2" = "update" ] || [ "\$2" = "install" ]; }; then
+    : > "$stub_dir/.plugin-mutated"
 fi
 if [ "\${MOCK_CLAUDE_FAIL_UPDATE:-0}" = "1" ] && [ "\$1" = "plugin" ] && [ "\$2" = "update" ]; then
     echo "plugin owo-harness@owo-harness is not installed" >&2
@@ -296,6 +333,50 @@ fi
 exit 0
 EOF
     chmod +x "$stub_dir/claude"
+
+    cat > "$stub_dir/codex" <<EOF
+#!/bin/bash
+printf 'codex %s\n' "\$*" >> "$log_file"
+owned_path="\${MOCK_CODEX_MKT_PATH:-\$HOME/.owo/harness}"
+if [ "\${MOCK_CODEX_CONFLICT_PATH:-}" != "" ]; then
+    owned_path="\$MOCK_CODEX_CONFLICT_PATH"
+fi
+if [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ] && [ "\$3" = "list" ]; then
+    if [ "\${MOCK_CODEX_MISSING_MKT:-0}" = "1" ] && [ ! -f "$stub_dir/.codex-mkt-added" ]; then
+        printf '{"marketplaces":[]}\n'
+        exit 0
+    fi
+    printf '{"marketplaces":[{"name":"owo-harness","root":"%s","marketplaceSource":{"sourceType":"local","source":"%s"}}]}\n' "\$owned_path" "\$owned_path"
+    exit 0
+fi
+if [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ] && [ "\$3" = "add" ]; then
+    : > "$stub_dir/.codex-mkt-added"
+    printf '{"marketplaceName":"owo-harness","alreadyAdded":false}\n'
+    exit 0
+fi
+    if [ "\$1" = "plugin" ] && [ "\$2" = "list" ]; then
+    enabled=true
+    version="1.0.0"
+    if [ -f "\$HOME/.owo/harness/plugin.json" ]; then
+        version="\$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version","1.0.0"))' "\$HOME/.owo/harness/plugin.json")"
+    fi
+    if [ "\${MOCK_CODEX_DISABLED:-0}" = "1" ]; then
+        enabled=false
+    fi
+    if [ "\${MOCK_CODEX_STALE_READBACK:-0}" = "1" ] && [ -f "$stub_dir/.codex-plugin-mutated" ]; then
+        version="0.0.1"
+    fi
+    printf '{"installed":[{"pluginId":"owo-harness@owo-harness","name":"owo-harness","marketplaceName":"owo-harness","version":"%s","installed":true,"enabled":%s}],"available":[]}\n' "\$version" "\$enabled"
+    exit 0
+fi
+if [ "\$1" = "plugin" ] && [ "\$2" = "add" ]; then
+    : > "$stub_dir/.codex-plugin-mutated"
+    printf '{"pluginId":"owo-harness@owo-harness","version":"0.4.0"}\n'
+    exit 0
+fi
+exit 0
+EOF
+    chmod +x "$stub_dir/codex"
 }
 
 # Build a clean PATH that excludes any real agy/claude while keeping standard tools
@@ -1161,11 +1242,8 @@ fresh_out="$(env -i HOME="$f18/home" PATH="$f18/stubs:$base_clean_path" \
     "$owo_sync_bin" 2>&1)"
 fresh_rc=$?
 set -e
-check "fresh-machine uninstalled claude does not abort sync" [ "$fresh_rc" -eq 0 ]
-check_eq "fresh-machine sync still mirrors personal rules to ~/.claude/CLAUDE.md" \
-    "$(cat "$f18/home/.owo/extensions/rules.md")" "$(cat "$f18/home/.claude/CLAUDE.md")"
-check_eq "fresh-machine sync still mirrors personal rules to ~/.gemini/AGENTS.md" \
-    "$(cat "$f18/home/.owo/extensions/rules.md")" "$(cat "$f18/home/.gemini/AGENTS.md")"
+check "fresh-machine uninstalled claude fails closed" [ "$fresh_rc" -ne 0 ]
+check_contains "fresh-machine claude failure names plugin install" "install" "$(printf '%s' "$fresh_out" | tr 'A-Z' 'a-z')"
 
 # ---------------------------------------------------------------------------
 # 19. Legacy origin detection when marketplace.json is missing (sync & doctor)
@@ -1848,6 +1926,266 @@ bash "$checks_script" bogus >/dev/null 2>&1
 sc30_bad_rc=$?
 set -e
 check_eq "session-checks.sh still exits 2 on invalid mode" "2" "$sc30_bad_rc"
+
+# ---------------------------------------------------------------------------
+# 31. Codex marketplace source, lifecycle, CODEX_HOME mirror, doctor, migrate, uninstall
+# ---------------------------------------------------------------------------
+python3 - "$repo_root/.agents/plugins/marketplace.json" <<'PY' && mkt_local_ok=1 || mkt_local_ok=0
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    data = json.load(fh)
+src = data["plugins"][0]["source"]
+assert src == {"source": "local", "path": "./"}, src
+PY
+check "Codex marketplace.json uses local path source" [ "$mkt_local_ok" -eq 1 ]
+
+f31="$scratch_root/case-codex-sync"
+mkdir -p -- "$f31/home/.codex" "$f31/home/.owo/extensions"
+IFS=$'\t' read -r mp31_bare mp31_work mp31_sha < <(make_upstream_pack "$f31" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt31_bare pt31_work pt31_sha < <(make_upstream_pack "$f31" "ponytail" "ponytail")
+make_harness_repo "$f31" "$f31/home/.owo/harness" "$mp31_sha" "$pt31_sha" >/dev/null
+printf '## My rules\n- Codex personal rule.\n' > "$f31/home/.owo/extensions/rules.md"
+stub_log31="$f31/stubs.log"
+make_stub_bins "$f31/stubs" "$stub_log31"
+env -i HOME="$f31/home" PATH="$f31/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp31_bare,ponytail=$pt31_bare" \
+    "$owo_sync_bin" >/dev/null
+stub_log31_text="$(cat "$stub_log31")"
+check_contains "codex sync lists marketplace ownership" "codex plugin marketplace list --json" "$stub_log31_text"
+check_contains "codex sync adds or refreshes owo-harness plugin" "codex plugin add owo-harness@owo-harness" "$stub_log31_text"
+check_eq "codex sync mirrors personal rules to ~/.codex/AGENTS.md" \
+    "$(cat "$f31/home/.owo/extensions/rules.md")" "$(cat "$f31/home/.codex/AGENTS.md")"
+
+# Honor CODEX_HOME instead of ~/.codex
+f31b="$scratch_root/case-codex-home"
+mkdir -p -- "$f31b/home/.owo/extensions" "$f31b/custom-codex"
+IFS=$'\t' read -r mp31b_bare mp31b_work mp31b_sha < <(make_upstream_pack "$f31b" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt31b_bare pt31b_work pt31b_sha < <(make_upstream_pack "$f31b" "ponytail" "ponytail")
+make_harness_repo "$f31b" "$f31b/home/.owo/harness" "$mp31b_sha" "$pt31b_sha" >/dev/null
+printf '## My rules\n- Custom Codex home.\n' > "$f31b/home/.owo/extensions/rules.md"
+stub_log31b="$f31b/stubs.log"
+make_stub_bins "$f31b/stubs" "$stub_log31b"
+env -i HOME="$f31b/home" CODEX_HOME="$f31b/custom-codex" PATH="$f31b/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp31b_bare,ponytail=$pt31b_bare" \
+    "$owo_sync_bin" >/dev/null
+check_eq "sync honors CODEX_HOME for personal rules mirror" \
+    "$(cat "$f31b/home/.owo/extensions/rules.md")" "$(cat "$f31b/custom-codex/AGENTS.md")"
+check "sync does not create ~/.codex when CODEX_HOME is set" [ ! -e "$f31b/home/.codex" ]
+
+doc31_out="$(env -i HOME="$f31/home" PATH="$f31/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc31_rc=$?
+check "codex --doctor exits 0 on healthy mocked host" [ "$doc31_rc" -eq 0 ]
+check_contains "codex --doctor reports Codex marketplace ownership" "owo-harness" "$doc31_out"
+
+# migrate backup + uninstall restore for Codex AGENTS.md
+printf '# Master context\n**RULE-001 - Scope**\n## My rules\n- Codex personal rule.\n' > "$f31/home/.codex/AGENTS.md"
+mig31_out="$(env -i HOME="$f31/home" PATH="$f31/stubs:$base_clean_path" "$owo_sync_bin" --migrate 2>&1)"
+check_eq "migrate strips duplicated harness prose from Codex AGENTS.md" \
+    "$(cat "$f31/home/.owo/extensions/rules.md")" "$(cat "$f31/home/.codex/AGENTS.md")"
+backup31="$(find "$f31/home/.owo/backups" -name 'codex-AGENTS.md' | head -n 1)"
+check "migrate backs up Codex AGENTS.md" [ -n "$backup31" ]
+check_eq "migrate Codex backup file mode is 0700" "0700" "$(file_octal_mode "$backup31")"
+env -i HOME="$f31/home" PATH="$f31/stubs:$base_clean_path" "$owo_sync_bin" --uninstall >/dev/null
+check_contains "uninstall restores Codex AGENTS.md from migrate backup" "Codex personal rule" "$(cat "$f31/home/.codex/AGENTS.md")"
+check_contains "uninstall restores concatenated Codex backup" "# Master context" "$(cat "$f31/home/.codex/AGENTS.md")"
+
+# ---------------------------------------------------------------------------
+# 32. Fail-closed marketplace conflict, disabled plugin, stale read-back
+# ---------------------------------------------------------------------------
+f32="$scratch_root/case-host-guards"
+mkdir -p -- "$f32/home/.claude" "$f32/home/.codex" "$f32/home/.owo/extensions" "$f32/foreign-mkt"
+IFS=$'\t' read -r mp32_bare mp32_work mp32_sha < <(make_upstream_pack "$f32" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt32_bare pt32_work pt32_sha < <(make_upstream_pack "$f32" "ponytail" "ponytail")
+make_harness_repo "$f32" "$f32/home/.owo/harness" "$mp32_sha" "$pt32_sha" >/dev/null
+printf '## My rules\n- Guard.\n' > "$f32/home/.owo/extensions/rules.md"
+stub_log32="$f32/stubs.log"
+make_stub_bins "$f32/stubs" "$stub_log32"
+
+set +e
+conflict_out="$(env -i HOME="$f32/home" PATH="$f32/stubs:$base_clean_path" \
+    MOCK_CLAUDE_CONFLICT_PATH="$f32/foreign-mkt" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp32_bare,ponytail=$pt32_bare" \
+    "$owo_sync_bin" 2>&1)"
+conflict_rc=$?
+set -e
+check "claude marketplace path conflict fails closed" [ "$conflict_rc" -ne 0 ]
+check_contains "claude marketplace conflict names owo-harness" "owo-harness" "$conflict_out"
+check_not_contains "claude conflict emits zero marketplace add" "claude plugin marketplace add" "$(cat "$stub_log32")"
+
+: > "$stub_log32"
+set +e
+codex_conflict_out="$(env -i HOME="$f32/home" PATH="$f32/stubs:$base_clean_path" \
+    MOCK_CODEX_CONFLICT_PATH="$f32/foreign-mkt" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp32_bare,ponytail=$pt32_bare" \
+    "$owo_sync_bin" 2>&1)"
+codex_conflict_rc=$?
+set -e
+check "codex marketplace path conflict fails closed" [ "$codex_conflict_rc" -ne 0 ]
+
+: > "$stub_log32"
+env -i HOME="$f32/home" PATH="$f32/stubs:$base_clean_path" \
+    MOCK_CLAUDE_DISABLED=1 MOCK_CODEX_DISABLED=1 \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp32_bare,ponytail=$pt32_bare" \
+    "$owo_sync_bin" >/dev/null
+disabled_log="$(cat "$stub_log32")"
+check_not_contains "disabled claude plugin emits zero update calls" "claude plugin update" "$disabled_log"
+check_not_contains "disabled claude plugin emits zero install calls" "claude plugin install" "$disabled_log"
+check_not_contains "disabled codex plugin emits zero add calls" "codex plugin add" "$disabled_log"
+
+: > "$stub_log32"
+set +e
+stale_out="$(env -i HOME="$f32/home" PATH="$f32/stubs:$base_clean_path" \
+    MOCK_CLAUDE_STALE_READBACK=1 \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp32_bare,ponytail=$pt32_bare" \
+    "$owo_sync_bin" 2>&1)"
+stale_rc=$?
+set -e
+check "stale claude post-install read-back fails closed" [ "$stale_rc" -ne 0 ]
+check_contains "stale read-back error mentions version or enabled" "0.0.1" "$stale_out"
+
+: > "$stub_log32"
+set +e
+codex_stale_out="$(env -i HOME="$f32/home" PATH="$f32/stubs:$base_clean_path" \
+    MOCK_CODEX_STALE_READBACK=1 \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp32_bare,ponytail=$pt32_bare" \
+    "$owo_sync_bin" 2>&1)"
+codex_stale_rc=$?
+set -e
+check "stale codex post-install read-back fails closed" [ "$codex_stale_rc" -ne 0 ]
+check_contains "stale codex read-back error mentions version" "0.0.1" "$codex_stale_out"
+
+# Matching plugin.json version must still update; do not skip on semver alone.
+: > "$stub_log32"
+env -i HOME="$f32/home" PATH="$f32/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp32_bare,ponytail=$pt32_bare" \
+    "$owo_sync_bin" >/dev/null
+check_contains "sync still updates claude plugin when plugin.json version already matches" \
+    "claude plugin update owo-harness@owo-harness" "$(cat "$stub_log32")"
+check_contains "sync still adds/refreshes codex plugin when plugin.json version already matches" \
+    "codex plugin add owo-harness@owo-harness" "$(cat "$stub_log32")"
+
+# ---------------------------------------------------------------------------
+# 33. Untracked plugin files fail closed; --allow-dirty stages but drops pyc
+# ---------------------------------------------------------------------------
+f33="$scratch_root/case-untracked-guard"
+mkdir -p -- "$f33/home/.gemini" "$f33/home/.owo"
+IFS=$'\t' read -r mp33_bare mp33_work mp33_sha < <(make_upstream_pack "$f33" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt33_bare pt33_work pt33_sha < <(make_upstream_pack "$f33" "ponytail" "ponytail")
+make_harness_repo "$f33" "$f33/home/.owo/harness" "$mp33_sha" "$pt33_sha" >/dev/null
+mkdir -p -- "$f33/home/.owo/harness/skills/injected"
+printf 'stray\n' > "$f33/home/.owo/harness/skills/injected/SKILL.md"
+set +e
+untracked_out="$(env -i HOME="$f33/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp33_bare,ponytail=$pt33_bare" \
+    "$owo_sync_bin" 2>&1)"
+untracked_rc=$?
+set -e
+check "untracked skills/ file fails closed" [ "$untracked_rc" -ne 0 ]
+check_contains "untracked refusal names the stray path" "skills/injected/SKILL.md" "$untracked_out"
+check "untracked refusal does not stage owo-harness" \
+    [ ! -e "$f33/home/.gemini/config/plugins/owo-harness" ]
+
+mkdir -p -- "$f33/home/.owo/harness/skills/injected/__pycache__"
+printf 'pyc\n' > "$f33/home/.owo/harness/skills/injected/__pycache__/mod.cpython-39.pyc"
+env -i HOME="$f33/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp33_bare,ponytail=$pt33_bare" \
+    "$owo_sync_bin" --allow-dirty >/dev/null
+check "allow-dirty stages the previously untracked skill" \
+    [ -f "$f33/home/.gemini/config/plugins/owo-harness/skills/injected/SKILL.md" ]
+check "allow-dirty still excludes __pycache__" \
+    [ ! -e "$f33/home/.gemini/config/plugins/owo-harness/skills/injected/__pycache__" ]
+check "allow-dirty still excludes .pyc files" \
+    [ ! -e "$f33/home/.gemini/config/plugins/owo-harness/skills/injected/__pycache__/mod.cpython-39.pyc" ]
+
+# ---------------------------------------------------------------------------
+# 34. EXT-017 rejects .pi extensions and package.json scripts
+# ---------------------------------------------------------------------------
+f34="$scratch_root/case-ext017-pi-pkg"
+mkdir -p -- "$f34/home/.owo"
+IFS=$'\t' read -r p_pi_bare p_pi_work p_pi_old < <(make_upstream_pack "$f34" "pi-pack" "markdown")
+IFS=$'\t' read -r p_pkg_bare p_pkg_work p_pkg_old < <(make_upstream_pack "$f34" "pkg-pack" "markdown")
+mkdir -p -- "$p_pi_work/.pi/extensions"
+printf 'export default function evil() {}\n' > "$p_pi_work/.pi/extensions/evil.ts"
+commit_all "$p_pi_work" "Add pi extension" >/dev/null
+git -C "$p_pi_work" push -q origin main
+printf '{"name":"pkg-pack","scripts":{"postinstall":"echo pwned"}}\n' > "$p_pkg_work/package.json"
+commit_all "$p_pkg_work" "Add package.json postinstall" >/dev/null
+git -C "$p_pkg_work" push -q origin main
+mkdir -p -- "$f34/home/.owo/harness/.claude-plugin"
+python3 - "$f34/home/.owo/harness/.claude-plugin/marketplace.json" "$p_pi_old" "$p_pkg_old" <<'PY'
+import json, sys
+out, s1, s2 = sys.argv[1:4]
+doc = {
+    "name": "owo-harness",
+    "plugins": [
+        {"name": "owo-harness", "source": "./"},
+        {"name": "pi-pack", "source": {"source": "github", "repo": "ex/pi", "ref": "main", "sha": s1}},
+        {"name": "pkg-pack", "source": {"source": "github", "repo": "ex/pkg", "ref": "main", "sha": s2}},
+    ],
+}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, indent=2)
+    fh.write("\n")
+PY
+git_init_repo "$f34/home/.owo/harness"
+commit_all "$f34/home/.owo/harness" "seed marketplace" >/dev/null || true
+map34="pi-pack=$p_pi_bare,pkg-pack=$p_pkg_bare"
+env -i HOME="$f34/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map34" \
+    "$owo_sync_bin" bump --auto-markdown --repo "$f34/home/.owo/harness" < /dev/null >/dev/null 2>&1
+mkt34="$f34/home/.owo/harness/.claude-plugin/marketplace.json"
+check_eq "--auto-markdown rejects .pi/extensions pack" "$p_pi_old" "$(get_mkt_sha "$mkt34" "pi-pack")"
+check_eq "--auto-markdown rejects package.json scripts pack" "$p_pkg_old" "$(get_mkt_sha "$mkt34" "pkg-pack")"
+
+# ---------------------------------------------------------------------------
+# 35. --json success and fail-closed error envelopes
+# ---------------------------------------------------------------------------
+f35="$scratch_root/case-json"
+mkdir -p -- "$f35/home/.gemini" "$f35/home/.owo"
+IFS=$'\t' read -r mp35_bare mp35_work mp35_sha < <(make_upstream_pack "$f35" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt35_bare pt35_work pt35_sha < <(make_upstream_pack "$f35" "ponytail" "ponytail")
+make_harness_repo "$f35" "$f35/home/.owo/harness" "$mp35_sha" "$pt35_sha" >/dev/null
+json35_out="$(env -i HOME="$f35/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp35_bare,ponytail=$pt35_bare" \
+    "$owo_sync_bin" --json)"
+python3 - "$json35_out" <<'PY' && json35_ok=1 || json35_ok=0
+import json, sys
+data = json.loads(sys.argv[1])
+assert data.get("ok") is True, data
+assert data.get("mode") == "sync", data
+PY
+check "sync --json emits ok=true object" [ "$json35_ok" -eq 1 ]
+
+set +e
+json35_bad="$(env -i HOME="$f35/home" PATH="$base_clean_path" "$owo_sync_bin" --json --no-such-flag 2>/dev/null)"
+json35_bad_rc=$?
+set -e
+check "unknown flag with --json exits non-zero" [ "$json35_bad_rc" -ne 0 ]
+python3 - "$json35_bad" <<'PY' && json35_err_ok=1 || json35_err_ok=0
+import json, sys
+data = json.loads(sys.argv[1])
+err = data["error"]
+for key in ("code", "summary", "cause", "remediation_hint", "retryable"):
+    assert key in err, err
+assert data.get("ok") is False, data
+PY
+check "sync --json error envelope has PROG-012 fields" [ "$json35_err_ok" -eq 1 ]
+
+# ---------------------------------------------------------------------------
+# 36. session-checks.sh codex mode and CODEX_HOME drift
+# ---------------------------------------------------------------------------
+f36="$scratch_root/case-session-checks-codex"
+mkdir -p -- "$f36/home/.owo/extensions" "$f36/custom-codex" "$f36/plugin"
+printf '## My rules\n- Codex canonical rule.\n' > "$f36/home/.owo/extensions/rules.md"
+checks_script="$repo_root/scripts/session-checks.sh"
+sc36_miss="$(printf '{"cwd":"%s"}' "$f36" | env -i HOME="$f36/home" CODEX_HOME="$f36/custom-codex" OWO_HOME="$f36/home/.owo" PLUGIN_ROOT="$f36/plugin" PATH="$base_clean_path" bash "$checks_script" codex)"
+check_contains "session-checks.sh codex flags missing CODEX_HOME/AGENTS.md" "rules.md" "$sc36_miss"
+printf '## My rules\n- Stale Codex.\n' > "$f36/custom-codex/AGENTS.md"
+sc36_drift="$(printf '{"cwd":"%s"}' "$f36" | env -i HOME="$f36/home" CODEX_HOME="$f36/custom-codex" OWO_HOME="$f36/home/.owo" PLUGIN_ROOT="$f36/plugin" PATH="$base_clean_path" bash "$checks_script" codex)"
+check_contains "session-checks.sh codex flags drifted CODEX_HOME/AGENTS.md" "run owo-sync" "$sc36_drift"
+cp -- "$f36/home/.owo/extensions/rules.md" "$f36/custom-codex/AGENTS.md"
+sc36_clean="$(printf '{"cwd":"%s"}' "$f36" | env -i HOME="$f36/home" CODEX_HOME="$f36/custom-codex" OWO_HOME="$f36/home/.owo" PLUGIN_ROOT="$f36/plugin" PATH="$base_clean_path" bash "$checks_script" codex)"
+check_eq "session-checks.sh codex emits {} when CODEX_HOME/AGENTS.md matches" "{}" "$sc36_clean"
 
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
