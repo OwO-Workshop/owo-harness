@@ -2662,6 +2662,8 @@ fn broker_only_daemon_reconnects_and_quits_after_ack() -> Result<(), Box<dyn Err
             ("OWO_HARNESS_SOCKET", &private),
         ])
         .env_remove("OWO_DISABLE_HUB")
+        .env_remove("TERM_PROGRAM")
+        .env_remove("OWO_MONITOR_BIN")
         .spawn()?;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
         || -> Result<(), Box<dyn Error>> {
