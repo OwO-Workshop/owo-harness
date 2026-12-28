@@ -29,7 +29,7 @@ use crate::security::{
 };
 use crate::state::{read_usage_summary, resolve_usage_tsv_path};
 
-/// OwO Service RPC SemVer 2.0.0 protocol version string.
+/// OwO Control protocol version string advertised with harness tools.
 pub const SERVICE_RPC_SEMVER: &str = owo_ctl::PROTOCOL_VERSION_STR;
 
 /// Tool definition advertised by `--print-tools` and the ability manifest.
@@ -48,7 +48,7 @@ pub struct ServiceToolDef {
 /// JSON object returned by a successful harness action.
 pub type ActionOutput = Map<String, Value>;
 
-/// Canonical service identifier advertised over Service RPC v1.
+/// Canonical service identifier advertised over OwO Control.
 pub const SERVICE_NAME: &str = "harness";
 
 /// JSON Schema Draft 2020-12 dialect URI declared on all `AbilityManifest` command schemas.
@@ -261,7 +261,7 @@ pub(crate) fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncReques
     })
 }
 
-/// Allowlisted Zone A harness actions that may be staged via `prompt-user` Micro-Approval Cards.
+/// Allowlisted Zone A harness actions executed after the unified authorization gate.
 const ALLOWED_SCRIPT_ACTIONS: &[&str] = &[
     "sync",
     "artifact_open",
