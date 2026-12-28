@@ -6,7 +6,7 @@ It holds the Mac awake while it runs via an unprivileged IOKit `IOPMAssertionCre
 
 ## Configuration (`~/.config/owo/harness.toml` & `machine.env`)
 
-OwO Monitor reads declarative settings from `~/.config/owo/harness.toml` (`schemas/v1/harness.schema.json`, `schema_version = 1`, failing closed on symlinked, group-/world-writable, or oversized files) and machine-specific settings from `$OWO_HOME/machine.env`:
+OwO Monitor reads declarative settings from `~/.config/owo/harness.toml` (`schemas/v1/harness.schema.json`, `schema_version = 1`, failing closed on symlinked, non-`0600`, foreign-owned, or oversized files) and machine-specific settings from `$OWO_HOME/machine.env`:
 
 - **`[workspace]`**: `owo_home` (overridden by `$OWO_HOME` env, before `~/.owo` -> `~/context` fallback), `projects_dir` (overridden by `OWO_PROJECTS_DIR`, overrides `machine.env` `PROJECT_ROOT`).
 - **`[monitor]`**: `refresh_interval_ms` (`250..=10000`, default `1000`), `disk_scan_interval_mins` (`5..=240`, default `30`), `session_scan_interval_secs` (`5..=300`, default `15`), `keep_awake` (default `true`), `skip_keep_awake_in_mux` (default `true`), `no_color` (default `false`), `usage_tsv_path` (default `${OWO_HOME}/cache/usage.txt`), `project_markers` (up to 16 entries, default `[".git", "AGENTS.md", "context", "docs"]`).

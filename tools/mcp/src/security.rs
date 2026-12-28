@@ -5,27 +5,27 @@
 //! Shared config, path, and concurrency-safe TOML logic lives in `harness_core`.
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use harness_core::fs_guard::{
+    MAX_CONFIG_BYTES, MODE_STRICT_PRIVATE_FORBIDDEN, read_bounded_regular_file,
+};
 use owo_ctl::{is_valid_approval_id, verify_socket_dir};
 use serde_json::Value;
 
 pub use harness_core::config::{
-    HarnessConfig, HarnessMcpPolicy, HarnessTomlSummary, McpPolicyTier, OwoTomlSummary,
-    inspect_harness_toml, inspect_owo_toml, list_non_secret_machine_env_keys,
-    load_harness_mcp_policy, parse_theme_preset, resolve_fallback_theme,
+    HarnessTomlSummary, McpPolicyTier, OwoTomlSummary, inspect_harness_toml, inspect_owo_toml,
+    list_non_secret_machine_env_keys, load_harness_mcp_policy, resolve_fallback_theme,
 };
 pub use harness_core::config_edit::{
-    ConfigEditError, apply_toml_key_update, content_hash, current_harness_toml_hash,
-    mutate_harness_toml_atomic, update_harness_toml_atomic, update_harness_toml_atomic_checked,
+    apply_toml_key_update, mutate_harness_toml_atomic, update_harness_toml_atomic,
 };
 pub use harness_core::fs_guard::MAX_DOC_BYTES;
 pub use harness_core::paths::{
     contains_secret_payload, default_approvals_dir, is_secret_path, read_safe_doc,
-    resolve_config_dir, resolve_owo_home_from_config, resolve_owo_home_from_home,
-    validate_safe_read_path,
+    resolve_config_dir,
 };
 
 /// Resolves `$OWO_HOME` honoring `OWO_HOME` env -> `harness.toml [workspace].owo_home` ->
@@ -55,25 +55,17 @@ pub fn verify_standalone_approval_token(
         .map_err(|e| format!("failed to stat approvals directory: {e}"))?;
 
     let path = approvals_dir.join(format!("{token}.json"));
-    let meta = fs::symlink_metadata(&path)
-        .map_err(|_| format!("approval token '{token}' not found"))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err("approval record must be a regular non-symlink file".to_string());
+    if fs::symlink_metadata(&path).is_err() {
+        return Err(format!("approval token '{token}' not found"));
     }
+    let Some((raw, meta)) =
+        read_bounded_regular_file(&path, MAX_CONFIG_BYTES, MODE_STRICT_PRIVATE_FORBIDDEN)
+    else {
+        return Err("approval record failed security, permission (0600), or size checks".to_string());
+    };
     if meta.uid() != dir_meta.uid() {
         return Err("approval record is not owned by current user".to_string());
     }
-    let mode = meta.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        return Err(format!(
-            "approval record has insecure mode {mode:04o}; expected 0600"
-        ));
-    }
-    if meta.len() > MAX_DOC_BYTES as u64 {
-        return Err("approval record exceeds size cap".to_string());
-    }
-    let raw = fs::read_to_string(&path)
-        .map_err(|e| format!("failed to read approval record: {e}"))?;
     let parsed: Value =
         serde_json::from_str(&raw).map_err(|e| format!("malformed approval record: {e}"))?;
 

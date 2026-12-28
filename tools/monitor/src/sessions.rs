@@ -2,11 +2,13 @@
 //! Replaces the Phase 1 `python3 -c` subprocess with bounded, symlink-refusing Rust I/O.
 
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use harness_core::fs_guard::{open_nofollow_readonly, same_unix_inode};
+use harness_core::usage::collapse_single_line;
 use serde_json::{Map, Value};
 
 /// Default relative glob for Pi v3 session transcripts scanned alongside `SESSION_LOGS_GLOB`.
@@ -377,43 +379,16 @@ fn match_char_class(rest: &[char], target: char) -> Option<(bool, usize)> {
     None
 }
 
-/// Opens `path` as a regular non-symlink file, verifying inode/device parity on Unix.
+/// Opens `path` as a regular non-symlink file via `harness_core::fs_guard`, verifying inode/device parity on Unix.
 fn open_regular_nofollow(path: &Path) -> Option<(File, fs::Metadata)> {
     let lstat = fs::symlink_metadata(path).ok()?;
     if lstat.file_type().is_symlink() || !lstat.file_type().is_file() {
         return None;
     }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // O_NOFOLLOW = 0x0100 on macOS; prevents TOCTOU symlink replacement on open().
-        opts.custom_flags(0x0100);
-    }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // O_NOFOLLOW = 0x20000 on Linux x86_64; prevents TOCTOU symlink replacement on open().
-        opts.custom_flags(0x20000);
-    }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // O_NOFOLLOW = 0x10000 on Linux aarch64; prevents TOCTOU symlink replacement on open().
-        opts.custom_flags(0x10000);
-    }
-    let file = opts.open(path).ok()?;
+    let file = open_nofollow_readonly(path).ok()?;
     let opened = file.metadata().ok()?;
-    if !opened.file_type().is_file() {
+    if !opened.file_type().is_file() || !same_unix_inode(&lstat, &opened) {
         return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if lstat.dev() != opened.dev() || lstat.ino() != opened.ino() {
-            return None;
-        }
     }
     Some((file, opened))
 }
@@ -670,9 +645,9 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>, max_bytes: u
     }
 }
 
-/// Collapses runs of Unicode whitespace into single ASCII spaces and trims ends.
+/// Collapses runs of control/whitespace characters into single ASCII spaces and trims ends.
 fn collapse_ws(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    collapse_single_line(s)
 }
 
 /// Looks up a string field in a parsed JSON object.

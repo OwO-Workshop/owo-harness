@@ -283,7 +283,11 @@ pub fn apply_toml_key_update(raw: &str, key: &str, value: &Value) -> Result<Stri
         ));
     };
     if let Some(existing) = section_tbl.get_mut(target_field) {
-        *existing = toml_edit::Item::Value(toml_val);
+        let mut replacement = toml_val;
+        if let Some(old_val) = existing.as_value() {
+            *replacement.decor_mut() = old_val.decor().clone();
+        }
+        *existing = toml_edit::Item::Value(replacement);
     } else {
         section_tbl.insert(target_field, toml_edit::Item::Value(toml_val));
     }
@@ -307,17 +311,20 @@ fn write_and_rename_private(
 ) -> Result<(), ConfigEditError> {
     let seq = NEXT_TOML_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = config_dir.join(format!(".harness.toml.tmp.{}.{seq}", std::process::id()));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp_path).map_err(|err| {
+        ConfigEditError::Io(format!("failed to create temporary harness.toml: {err}"))
+    })?;
     let mut guard = TempFileGuard::new(tmp_path.clone());
 
     let write_res = (|| -> io::Result<()> {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp_path)?;
         file.write_all(updated.as_bytes())?;
         file.sync_all()?;
         Ok(())
@@ -337,7 +344,8 @@ fn write_and_rename_private(
 }
 
 /// Atomically mutates `<config_dir>/harness.toml` under a single advisory `flock`, enforcing
-/// optional commit-time `expected_hash` CAS before invoking `mutator` and writing atomically.
+/// optional commit-time `expected_hash` CAS and fail-closed schema validation before invoking
+/// `mutator` and writing atomically.
 ///
 /// Returns `(target_path, new_content_hash, callback_result)`.
 pub fn mutate_harness_toml_atomic<F, T>(
@@ -346,7 +354,7 @@ pub fn mutate_harness_toml_atomic<F, T>(
     mutator: F,
 ) -> Result<(PathBuf, String, T), ConfigEditError>
 where
-    F: FnOnce(&HarnessConfig, &str) -> Result<(String, Value, T), String>,
+    F: FnOnce(&HarnessConfig) -> Result<(String, Value, T), String>,
 {
     ensure_private_dir(config_dir).map_err(ConfigEditError::Invalid)?;
     let _lock = FlockGuard::acquire(config_dir)?;
@@ -354,27 +362,29 @@ where
     let target_path = config_dir.join("harness.toml");
     let maybe_existing = read_private_toml(&target_path, "harness.toml")
         .map_err(ConfigEditError::Invalid)?;
-    let actual_hash = maybe_existing
-        .as_deref()
-        .map(|raw| content_hash(raw.as_bytes()))
-        .unwrap_or_else(|| content_hash(b""));
 
-    if let Some(expected) = expected_hash
-        && expected != actual_hash
-    {
-        return Err(ConfigEditError::Conflict {
-            expected: expected.to_string(),
-            actual: actual_hash,
-        });
+    if let Some(expected) = expected_hash {
+        let actual_hash = maybe_existing
+            .as_deref()
+            .map(|raw| content_hash(raw.as_bytes()))
+            .unwrap_or_else(|| content_hash(b""));
+        if expected != actual_hash {
+            return Err(ConfigEditError::Conflict {
+                expected: expected.to_string(),
+                actual: actual_hash,
+            });
+        }
     }
 
-    let existing = maybe_existing.unwrap_or_else(|| "schema_version = 1\n".to_string());
-    let parsed = decode_harness_toml(&existing)
-        .map(|d| d.config)
-        .unwrap_or_default();
+    let (existing, parsed) = match maybe_existing {
+        Some(raw) => {
+            let decoded = decode_harness_toml(&raw).map_err(ConfigEditError::Invalid)?;
+            (raw, decoded.config)
+        }
+        None => ("schema_version = 1\n".to_string(), HarnessConfig::default()),
+    };
 
-    let (key, value, extra) =
-        mutator(&parsed, &existing).map_err(ConfigEditError::Invalid)?;
+    let (key, value, extra) = mutator(&parsed).map_err(ConfigEditError::Invalid)?;
     let updated = apply_toml_key_update(&existing, &key, &value)
         .map_err(ConfigEditError::Invalid)?;
     write_and_rename_private(config_dir, &target_path, &updated)?;
@@ -393,7 +403,7 @@ pub fn update_harness_toml_atomic_checked(
     let key_owned = key.to_string();
     let val_owned = value.clone();
     let (path, new_hash, ()) =
-        mutate_harness_toml_atomic(config_dir, expected_hash, move |_, _| {
+        mutate_harness_toml_atomic(config_dir, expected_hash, move |_| {
             Ok((key_owned, val_owned, ()))
         })?;
     Ok((path, new_hash))
@@ -454,13 +464,40 @@ mod tests {
 
     #[test]
     fn apply_toml_key_update_preserves_comments_and_replaces_multiline_arrays() -> Result<(), Box<dyn std::error::Error>> {
-        let raw = "# Top comment\nschema_version = 1\n\n[monitor]\n# Keep this comment\nproject_markers = [\n  \".git\",\n  \"docs\",\n]\nkeep_awake = true\n";
+        let raw = "# Top comment\nschema_version = 1\n\n[monitor]\n# Keep this comment\nproject_markers = [\n  \".git\",\n  \"docs\",\n]\nkeep_awake = true # inline comment\n";
         let updated = apply_toml_key_update(raw, "monitor.project_markers", &json!([".git", "Cargo.toml"]))?;
         assert!(updated.contains("# Top comment"));
         assert!(updated.contains("# Keep this comment"));
         assert!(updated.contains("project_markers = [\".git\", \"Cargo.toml\"]"));
         assert!(!updated.contains("\"docs\""));
-        assert!(updated.contains("keep_awake = true"));
+        let toggled = apply_toml_key_update(&updated, "monitor.keep_awake", &Value::Bool(false))?;
+        assert!(toggled.contains("keep_awake = false # inline comment"));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mutate_fails_closed_on_schema_invalid_existing_harness_toml() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new("invalid-schema")?;
+        let cfg_dir = tmp.0.join("cfg");
+        fs::create_dir_all(&cfg_dir)?;
+        fs::set_permissions(&cfg_dir, fs::Permissions::from_mode(0o700))?;
+        let toml_path = cfg_dir.join("harness.toml");
+        let bad = "schema_version = 2\n[monitor]\nkeep_awake = false\n";
+        fs::write(&toml_path, bad)?;
+        fs::set_permissions(&toml_path, fs::Permissions::from_mode(0o600))?;
+
+        let err = mutate_harness_toml_atomic(&cfg_dir, None, |cfg| {
+            Ok((
+                "monitor.keep_awake".to_string(),
+                Value::Bool(!cfg.monitor.keep_awake),
+                (),
+            ))
+        });
+        assert!(matches!(err, Err(ConfigEditError::Invalid(_))));
+        assert_eq!(fs::read_to_string(&toml_path)?, bad);
         Ok(())
     }
 
@@ -511,7 +548,7 @@ mod tests {
             let b = Arc::clone(&barrier);
             handles.push(thread::spawn(move || {
                 b.wait();
-                mutate_harness_toml_atomic(&dir, None, |cfg, _| {
+                mutate_harness_toml_atomic(&dir, None, |cfg| {
                     let next = !cfg.monitor.keep_awake;
                     Ok((
                         "monitor.keep_awake".to_string(),

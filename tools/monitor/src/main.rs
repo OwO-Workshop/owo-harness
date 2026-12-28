@@ -162,15 +162,15 @@ fn main() -> std::io::Result<()> {
         .as_deref()
         .map(load_harness_config_from_dir)
         .unwrap_or_default();
-    let home = env_home.unwrap_or_else(|| PathBuf::from("/"));
+    let home = env_home.clone().unwrap_or_else(|| PathBuf::from("/"));
     let mut log_reloader = logging::LiveLoggingReloader::init(&home);
 
     let owo_home = resolve_owo_home(harness.workspace.owo_home.as_deref());
     let machine = load_machine_config(owo_home.as_deref());
-    let usage_tsv_path = resolve_usage_tsv_path(
+    let usage_tsv_path = harness_core::paths::resolve_usage_tsv_path(
         harness.monitor.usage_tsv_path.as_deref(),
         owo_home.as_deref(),
-        &home,
+        env_home.as_deref(),
     );
 
     let projects_override = env::var("OWO_PROJECTS_DIR").ok();
@@ -188,6 +188,7 @@ fn main() -> std::io::Result<()> {
     let _keep_awake_handle = init_keep_awake(
         harness.monitor.keep_awake,
         harness.monitor.skip_keep_awake_in_mux,
+        harness.workspace.owo_home.as_deref(),
     );
 
     let projects_display = display_root_label(&projects_dir, &home);
@@ -288,7 +289,11 @@ fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 
 /// Establishes keep-awake for this session, delegating to OwO Mux when already active.
-fn init_keep_awake(keep_awake: bool, skip_in_mux: bool) -> KeepAwakeHandle {
+fn init_keep_awake(
+    keep_awake: bool,
+    skip_in_mux: bool,
+    config_owo_home: Option<&str>,
+) -> KeepAwakeHandle {
     if !keep_awake {
         let _ = AWAKE.set(KeepAwakeState::Inactive);
         return KeepAwakeHandle {
@@ -304,7 +309,7 @@ fn init_keep_awake(keep_awake: bool, skip_in_mux: bool) -> KeepAwakeHandle {
         term_program.as_deref(),
         skip_in_mux,
         is_ssh,
-        probe_mux_keep_alive_active,
+        || probe_mux_keep_alive_active(config_owo_home),
     ) {
         let _ = AWAKE.set(KeepAwakeState::DelegatedToMux);
         KeepAwakeHandle {
@@ -331,8 +336,8 @@ where
 }
 
 /// Queries `owo mux status` over `owod.sock` and returns `true` only when Mux caffeine is active.
-pub(crate) fn probe_mux_keep_alive_active() -> bool {
-    let Some(owo_bin) = resolve_owo_cli_bin(None) else {
+pub(crate) fn probe_mux_keep_alive_active(config_owo_home: Option<&str>) -> bool {
+    let Some(owo_bin) = resolve_owo_cli_bin(config_owo_home) else {
         return false;
     };
     let Ok(output) = Command::new(owo_bin)

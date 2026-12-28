@@ -235,7 +235,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Runs all five ADR-0001 override governance ratchet checks."""
+    """Runs all three ADR-0001 override governance ratchet checks."""
     args = parse_args(sys.argv[1:] if argv is None else argv)
     repo_root = args.repo_root.resolve()
     config_path = (

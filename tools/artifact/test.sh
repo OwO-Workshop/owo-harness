@@ -594,6 +594,19 @@ zb_bad_rc=$?
 set -e
 check "non-boolean workspace.auto_execute_in_zone_b fails closed" [ "$zb_bad_rc" -ne 0 ]
 
+# OWO_CONFIG_DIR override is honored (parity with harness-core::paths::resolve_config_dir)
+alt_cfg_dir="$scratch_folder/alt-cfg"
+mkdir -p "$alt_cfg_dir"
+chmod 0700 "$alt_cfg_dir"
+cat > "$alt_cfg_dir/harness.toml" <<'EOF'
+schema_version = 1
+[artifact]
+history_dir = "~/from-owo-config-dir"
+EOF
+chmod 0600 "$alt_cfg_dir/harness.toml"
+env -i HOME="$cfg_home" OWO_CONFIG_DIR="$alt_cfg_dir" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Alt Cfg" "$scratch_folder/page.html" > /dev/null 2>&1
+check "OWO_CONFIG_DIR overrides ~/.config/owo for harness.toml" cmp -s "$scratch_folder/page.html" "$cfg_home/from-owo-config-dir/alt-cfg.html"
+
 cat > "$cfg_toml" <<'EOF'
 schema_version = 1
 [artifact]

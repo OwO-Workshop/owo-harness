@@ -32,6 +32,14 @@ pub fn open_nofollow_readonly(path: &Path) -> io::Result<File> {
     opts.open(path)
 }
 
+/// Returns the effective UID of the calling process on Unix.
+#[cfg(unix)]
+#[must_use]
+pub fn caller_euid() -> u32 {
+    // SAFETY: `libc::geteuid()` takes no pointers, cannot fail, and has no memory-safety preconditions.
+    unsafe { libc::geteuid() }
+}
+
 /// Checks Unix permission bits against `forbidden_bits`; returns `true` when disallowed bits are set.
 #[cfg(unix)]
 #[must_use]
@@ -47,7 +55,7 @@ pub fn has_forbidden_mode_bits(_meta: &Metadata, _forbidden_bits: u32) -> bool {
 }
 
 /// Returns `true` on Unix when `opened_meta` matches `lstat_meta`'s `(dev, ino)` and shares
-/// `owner_ref_meta`'s UID (preventing symlink swap and foreign-owner TOCTOU races).
+/// `owner_ref_meta`'s UID and the calling process's effective UID.
 #[cfg(unix)]
 #[must_use]
 pub fn same_unix_file_and_owner(
@@ -56,10 +64,12 @@ pub fn same_unix_file_and_owner(
     opened_meta: &Metadata,
 ) -> bool {
     use std::os::unix::fs::MetadataExt;
+    let euid = caller_euid();
     lstat_meta.dev() == opened_meta.dev()
         && lstat_meta.ino() == opened_meta.ino()
-        && owner_ref_meta.uid() == opened_meta.uid()
-        && lstat_meta.uid() == opened_meta.uid()
+        && owner_ref_meta.uid() == euid
+        && opened_meta.uid() == euid
+        && lstat_meta.uid() == euid
 }
 
 #[cfg(not(unix))]
@@ -86,30 +96,45 @@ pub fn same_unix_inode(_lstat_meta: &Metadata, _opened_meta: &Metadata) -> bool 
     true
 }
 
-/// Ensures `dir` exists as a real, non-symlink, non-group/world-writable directory (`0700` when created).
+/// Ensures `dir` exists as a real, caller-owned, non-symlink, non-group/world-writable directory (`0700` when created).
 pub fn ensure_private_dir(dir: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return Err("config directory must be a real directory, not a symlink".to_string());
-            }
-            if has_forbidden_mode_bits(&meta, MODE_NO_GROUP_WORLD_WRITE_FORBIDDEN) {
-                return Err(
-                    "config directory is group- or world-writable; expected 0700".to_string(),
-                );
-            }
-            Ok(())
+    let verify_existing = |meta: &Metadata| -> Result<(), String> {
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err("config directory must be a real directory, not a symlink".to_string());
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != caller_euid() {
+                return Err("config directory is not owned by current user".to_string());
+            }
+        }
+        if has_forbidden_mode_bits(meta, MODE_NO_GROUP_WORLD_WRITE_FORBIDDEN) {
+            return Err("config directory is group- or world-writable; expected 0700".to_string());
+        }
+        Ok(())
+    };
+
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => verify_existing(&meta),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(dir)
-                .map_err(|e| format!("failed to create config dir: {e}"))?;
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-                    .map_err(|e| format!("failed to chmod config dir 0700: {e}"))?;
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(dir)
+                    .map_err(|e| format!("failed to create config dir: {e}"))?;
             }
-            Ok(())
+            #[cfg(not(unix))]
+            {
+                fs::create_dir_all(dir)
+                    .map_err(|e| format!("failed to create config dir: {e}"))?;
+            }
+            let meta = fs::symlink_metadata(dir)
+                .map_err(|e| format!("failed to stat created config dir: {e}"))?;
+            verify_existing(&meta)
         }
         Err(err) => Err(format!("failed to stat config dir: {err}")),
     }
@@ -118,12 +143,13 @@ pub fn ensure_private_dir(dir: &Path) -> Result<(), String> {
 /// Fail-closed reader for a private `0600` regular non-symlink TOML config file under `~/.config/owo/`.
 ///
 /// Enforces:
-/// - Parent directory exists (if missing -> `Ok(None)`), is non-symlink, regular dir, and not
-///   group/world-writable (`mode & 0o022 == 0`).
+/// - Parent directory exists (if missing -> `Ok(None)`), is non-symlink, caller-owned, regular
+///   dir, and not group/world-writable (`mode & 0o022 == 0`).
 /// - Target file (if missing -> `Ok(None)`) is non-symlink regular file, strict `0600`
 ///   (`mode & 0o077 == 0`), and `<= MAX_DOC_BYTES`.
 /// - Post-open `O_NOFOLLOW` verification checks regular file, `(dev, ino, uid)` match against
-///   `lstat` and parent-dir owner, strict `0600` mode, and bounded UTF-8 read (`<= MAX_DOC_BYTES`).
+///   `lstat`, parent dir, and `geteuid()`, strict `0600` mode, and bounded UTF-8 read (`<= MAX_DOC_BYTES`).
+///   Retries once if a concurrent atomic `rename` swaps the inode between `lstat` and `open`.
 pub fn read_private_toml(path: &Path, label: &str) -> Result<Option<String>, String> {
     let parent = path
         .parent()
@@ -138,70 +164,85 @@ pub fn read_private_toml(path: &Path, label: &str) -> Result<Option<String>, Str
             "{label} parent directory must be a real non-symlink directory"
         ));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if dir_meta.uid() != caller_euid() {
+            return Err(format!(
+                "{label} parent directory is not owned by current user"
+            ));
+        }
+    }
     if has_forbidden_mode_bits(&dir_meta, MODE_NO_GROUP_WORLD_WRITE_FORBIDDEN) {
         return Err(format!(
             "{label} parent directory is group- or world-writable; expected 0700"
         ));
     }
 
-    let lmeta = match fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("failed to stat {label}: {err}")),
-    };
-    if lmeta.file_type().is_symlink() || !lmeta.is_file() {
-        return Err(format!("{label} must be a regular non-symlink file"));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = lmeta.permissions().mode() & 0o777;
-        if (mode & MODE_STRICT_PRIVATE_FORBIDDEN) != 0 {
-            return Err(format!(
-                "{label} has insecure mode {mode:04o}; expected 0600"
-            ));
+    for attempt in 0..2 {
+        let lmeta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(format!("failed to stat {label}: {err}")),
+        };
+        if lmeta.file_type().is_symlink() || !lmeta.is_file() {
+            return Err(format!("{label} must be a regular non-symlink file"));
         }
-    }
-    if lmeta.len() > MAX_CONFIG_BYTES {
-        return Err(format!("{label} exceeds {MAX_DOC_BYTES}-byte cap"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = lmeta.permissions().mode() & 0o777;
+            if (mode & MODE_STRICT_PRIVATE_FORBIDDEN) != 0 {
+                return Err(format!(
+                    "{label} has insecure mode {mode:04o}; expected 0600"
+                ));
+            }
+        }
+        if lmeta.len() > MAX_CONFIG_BYTES {
+            return Err(format!("{label} exceeds {MAX_DOC_BYTES}-byte cap"));
+        }
+
+        let file =
+            open_nofollow_readonly(path).map_err(|err| format!("failed to open {label}: {err}"))?;
+        let fmeta = file
+            .metadata()
+            .map_err(|err| format!("failed to stat open {label}: {err}"))?;
+        if !fmeta.is_file() {
+            return Err(format!("{label} must be a regular file"));
+        }
+        if !same_unix_inode(&lmeta, &fmeta) && attempt == 0 {
+            continue;
+        }
+        if !same_unix_file_and_owner(&dir_meta, &lmeta, &fmeta) {
+            return Err(format!("{label} failed TOCTOU inode/owner verification"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fmeta.permissions().mode() & 0o777;
+            if (mode & MODE_STRICT_PRIVATE_FORBIDDEN) != 0 {
+                return Err(format!(
+                    "{label} has insecure mode {mode:04o}; expected 0600"
+                ));
+            }
+        }
+        if fmeta.len() > MAX_CONFIG_BYTES {
+            return Err(format!("{label} exceeds {MAX_DOC_BYTES}-byte cap"));
+        }
+
+        let mut raw = Vec::new();
+        file.take(MAX_CONFIG_BYTES + 1)
+            .read_to_end(&mut raw)
+            .map_err(|err| format!("failed to read {label}: {err}"))?;
+        if raw.len() > MAX_DOC_BYTES {
+            return Err(format!("{label} exceeds {MAX_DOC_BYTES}-byte cap"));
+        }
+        return String::from_utf8(raw)
+            .map(Some)
+            .map_err(|err| format!("{label} is not valid UTF-8: {err}"));
     }
 
-    let file = open_nofollow_readonly(path).map_err(|err| format!("failed to open {label}: {err}"))?;
-    let fmeta = file
-        .metadata()
-        .map_err(|err| format!("failed to stat open {label}: {err}"))?;
-    if !fmeta.is_file() {
-        return Err(format!("{label} must be a regular file"));
-    }
-    if !same_unix_file_and_owner(&dir_meta, &lmeta, &fmeta) {
-        return Err(format!(
-            "{label} failed TOCTOU inode/owner verification"
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fmeta.permissions().mode() & 0o777;
-        if (mode & MODE_STRICT_PRIVATE_FORBIDDEN) != 0 {
-            return Err(format!(
-                "{label} has insecure mode {mode:04o}; expected 0600"
-            ));
-        }
-    }
-    if fmeta.len() > MAX_CONFIG_BYTES {
-        return Err(format!("{label} exceeds {MAX_DOC_BYTES}-byte cap"));
-    }
-
-    let mut raw = Vec::new();
-    file.take(MAX_CONFIG_BYTES + 1)
-        .read_to_end(&mut raw)
-        .map_err(|err| format!("failed to read {label}: {err}"))?;
-    if raw.len() > MAX_DOC_BYTES {
-        return Err(format!("{label} exceeds {MAX_DOC_BYTES}-byte cap"));
-    }
-    String::from_utf8(raw)
-        .map(Some)
-        .map_err(|err| format!("{label} is not valid UTF-8: {err}"))
+    Err(format!("{label} changed concurrently during read"))
 }
 
 /// Reads a regular, non-symlink file bounded by `max_bytes` whose Unix permissions have none of

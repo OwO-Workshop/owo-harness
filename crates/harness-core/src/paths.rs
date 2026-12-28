@@ -4,11 +4,12 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::fs_guard::MAX_DOC_BYTES;
+use crate::fs_guard::{MAX_DOC_BYTES, open_nofollow_readonly, same_unix_inode};
 
 /// Default harness home directory name under `$HOME` when `OWO_HOME` is unset.
 pub const DEFAULT_OWO_DIR_NAME: &str = ".owo";
@@ -247,6 +248,7 @@ pub fn resolve_owo_home_from_config(
             .components()
             .any(|c| matches!(c, Component::ParentDir))
         && let Some(expanded) = expand_config_path(configured, home_dir.as_deref())
+        && !is_secret_path(&expanded)
     {
         return Some(expanded);
     }
@@ -308,27 +310,9 @@ pub fn resolve_usage_tsv_path(
         raw.to_string()
     };
 
-    let candidate = if expanded == "~" {
-        match home {
-            Some(h) => normalize_path(h),
-            None => return default_path,
-        }
-    } else if let Some(rest) = expanded.strip_prefix("~/") {
-        match home {
-            Some(h) => normalize_path(&h.join(rest)),
-            None => return default_path,
-        }
-    } else {
-        let path = PathBuf::from(&expanded);
-        if path.is_absolute() {
-            normalize_path(&path)
-        } else if let Some(h) = home {
-            normalize_path(&h.join(path))
-        } else if let Some(root) = owo_home {
-            normalize_path(&root.join(path))
-        } else {
-            return default_path;
-        }
+    let base = home.or(owo_home);
+    let Some(candidate) = expand_config_path(&expanded, base) else {
+        return default_path;
     };
 
     if has_unsafe_path_component(&candidate) || is_secret_path(&candidate) {
@@ -421,14 +405,41 @@ pub fn validate_safe_read_path(root: &Path, rel: &str) -> Result<PathBuf, String
     if !canonical_file.starts_with(&canonical_root) {
         return Err("path escapes $OWO_HOME root".to_string());
     }
+    if is_secret_path(&canonical_file) {
+        return Err("refusing access to secret or credential path under RULE-036".to_string());
+    }
 
     Ok(canonical_file)
 }
 
-/// Reads a validated safe document inside `$OWO_HOME`.
+/// Reads a validated safe document inside `$OWO_HOME` with `O_NOFOLLOW`, post-open `(dev, ino)`
+/// verification, and a bounded `MAX_DOC_BYTES` read cap.
 pub fn read_safe_doc(root: &Path, rel: &str) -> Result<String, String> {
     let path = validate_safe_read_path(root, rel)?;
-    fs::read_to_string(&path).map_err(|e| format!("failed to read document: {e}"))
+    let lmeta =
+        fs::symlink_metadata(&path).map_err(|e| format!("file not accessible: {e}"))?;
+    if lmeta.file_type().is_symlink() || !lmeta.is_file() {
+        return Err("target must be a regular non-symlink file".to_string());
+    }
+    let file =
+        open_nofollow_readonly(&path).map_err(|e| format!("failed to open document: {e}"))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("failed to stat open document: {e}"))?;
+    if !fmeta.is_file() || !same_unix_inode(&lmeta, &fmeta) {
+        return Err("document failed TOCTOU inode verification".to_string());
+    }
+    if fmeta.len() > MAX_DOC_BYTES as u64 {
+        return Err(format!("document exceeds {MAX_DOC_BYTES}-byte read cap"));
+    }
+    let mut raw = Vec::new();
+    file.take((MAX_DOC_BYTES as u64) + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("failed to read document: {e}"))?;
+    if raw.len() > MAX_DOC_BYTES {
+        return Err(format!("document exceeds {MAX_DOC_BYTES}-byte read cap"));
+    }
+    String::from_utf8(raw).map_err(|e| format!("document is not valid UTF-8: {e}"))
 }
 
 /// Resolves the scanned projects directory in precedence order:

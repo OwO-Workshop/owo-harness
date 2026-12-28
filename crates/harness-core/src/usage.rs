@@ -73,11 +73,15 @@ pub fn sanitize_reset_label(raw: &str) -> Option<String> {
 }
 
 /// Reads and parses a 6-column usage TSV file fail-closed:
-/// refuses `..` traversal, `RULE-036` secret paths, symlinks, non-regular files,
-/// oversized files (`> 4096 B`), group/world-writable files, and TOCTOU swaps.
+/// refuses `..` traversal, `RULE-036` secret paths (including via intermediate directory symlinks),
+/// symlinks, non-regular files, oversized files (`> 4096 B`), group/world-writable files, and TOCTOU swaps.
 #[must_use]
 pub fn read_usage_summary(path: &Path, now_epoch: i64) -> Option<UsageSummary> {
     if has_unsafe_path_component(path) || is_secret_path(path) {
+        return None;
+    }
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if is_secret_path(&canonical) {
         return None;
     }
     let (raw, _) = read_bounded_regular_file(
@@ -202,6 +206,19 @@ mod tests {
             Some(owo.join("cache/usage.txt"))
         );
         assert_eq!(read_usage_summary(&secret_file, 1_700_000_100), None);
+
+        // Intermediate directory symlink pointing into credentials/ is also refused fail-closed.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            fs::set_permissions(&secret_file, fs::Permissions::from_mode(0o600))?;
+            let link_dir = owo.join("cache-link");
+            symlink(owo.join("credentials"), &link_dir)?;
+            assert_eq!(
+                read_usage_summary(&link_dir.join("usage.tsv"), 1_700_000_100),
+                None
+            );
+        }
         Ok(())
     }
 }

@@ -1,6 +1,8 @@
 //! Thin `owo-monitor` configuration facade delegating TOML/path/machine.env logic to `harness_core`.
 
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
 pub(crate) use harness_core::config::{
     HarnessConfig, MachineConfig, load_harness_config_from_dir, load_machine_config,
@@ -37,6 +39,7 @@ pub(crate) struct AppConfig {
 
 /// Resolves the agent usage TSV path from `[monitor].usage_tsv_path`, expanding `${OWO_HOME}` and `~`
 /// while refusing `..` traversal and `RULE-036` secret paths via `harness_core`.
+#[cfg(test)]
 pub(crate) fn resolve_usage_tsv_path(
     configured: Option<&str>,
     owo_home: Option<&Path>,

@@ -35,11 +35,11 @@ cargo build --manifest-path tools/mcp/Cargo.toml --release --locked
   ```
 - Start the outbound service. Remove any legacy `--serve-socket`, `--socket`, `OWO_HARNESS_SOCKET` or `OWO_DISABLE_HUB=1` overrides. The old path flags and disabled broker setting now fail at startup.
   ```bash
-  tools/mcp/target/release/owo-harness-mcp
+  target/release/owo-harness-mcp
   ```
 - Print tool definitions:
   ```bash
-  tools/mcp/target/release/owo-harness-mcp --print-tools
+  target/release/owo-harness-mcp --print-tools
   ```
 
 ## Security Invariants

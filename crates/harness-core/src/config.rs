@@ -2,7 +2,6 @@
 //! `owo-harness-mcp`, backed by the pinned `toml` crate and `fs_guard::read_private_toml`.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 use owo_ctl::ThemePreset;
@@ -13,8 +12,11 @@ use owo_ctl::logging::{
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 
-use crate::fs_guard::{MAX_DOC_BYTES, read_private_toml};
-use crate::paths::MAX_CONFIG_PATH_LEN;
+use crate::fs_guard::{
+    MAX_CONFIG_BYTES, MODE_NO_GROUP_WORLD_WRITE_FORBIDDEN, read_bounded_regular_file,
+    read_private_toml,
+};
+use crate::paths::{MAX_CONFIG_PATH_LEN, is_secret_path};
 
 /// Directory entries that identify a project root during the `DISK BY PROJECT` walk.
 pub const DEFAULT_PROJECT_MARKERS: [&str; 4] = [".git", "AGENTS.md", "context", "docs"];
@@ -227,6 +229,7 @@ fn validate_config_path_str(raw: &str) -> Option<String> {
         || Path::new(trimmed)
             .components()
             .any(|component| matches!(component, std::path::Component::ParentDir))
+        || is_secret_path(Path::new(trimmed))
     {
         return None;
     }
@@ -464,13 +467,7 @@ pub fn inspect_harness_toml(config_dir: &Path) -> HarnessTomlSummary {
 /// Parses a canonical `owo.schema.json` `[theme].preset` string into [`ThemePreset`].
 #[must_use]
 pub fn parse_theme_preset(raw: &str) -> Option<ThemePreset> {
-    let trimmed = raw.trim();
-    let unquoted = trimmed
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-        .unwrap_or(trimmed);
-    serde_json::from_value::<ThemePreset>(JsonValue::String(unquoted.to_string())).ok()
+    serde_json::from_value::<ThemePreset>(JsonValue::String(raw.to_string())).ok()
 }
 
 fn is_valid_hex_color(raw: &str) -> bool {
@@ -647,16 +644,10 @@ pub enum McpPolicyTier {
 }
 
 impl McpPolicyTier {
-    /// Parses a canonical `mcp-policy.toml` capability tier string.
+    /// Parses an already-decoded canonical `mcp-policy.toml` capability tier string strictly.
     #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        let unquoted = trimmed
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-            .unwrap_or(trimmed);
-        match unquoted {
+    pub fn parse_strict(raw: &str) -> Option<Self> {
+        match raw {
             "off" => Some(Self::Off),
             "deny" => Some(Self::Deny),
             "read-only" | "read_only" => Some(Self::ReadOnly),
@@ -666,10 +657,22 @@ impl McpPolicyTier {
         }
     }
 
-    /// Parses a per-action decision (`allow`, `prompt-user`, `deny`) per `mcp-policy.schema.json`.
+    /// Parses a canonical `mcp-policy.toml` capability tier string (accepting optional surrounding quotes).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let unquoted = trimmed
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .or_else(|| trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+            .unwrap_or(trimmed);
+        Self::parse_strict(unquoted)
+    }
+
+    /// Parses an already-decoded per-action decision (`allow`, `prompt-user`, `deny`) strictly.
     #[must_use]
     pub fn parse_action_decision(raw: &str) -> Option<Self> {
-        match Self::parse(raw)? {
+        match Self::parse_strict(raw)? {
             tier @ (Self::Allow | Self::PromptUser | Self::Deny) => Some(tier),
             Self::ReadOnly | Self::Off => None,
         }
@@ -817,7 +820,7 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
 
     let mut default_tier: Option<McpPolicyTier> = None;
     if let Some(def_val) = table.get("default_action") {
-        let Some(tier) = def_val.as_str().and_then(McpPolicyTier::parse) else {
+        let Some(tier) = def_val.as_str().and_then(McpPolicyTier::parse_strict) else {
             return HarnessMcpPolicy::fail_closed();
         };
         default_tier = Some(tier);
@@ -836,7 +839,7 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
         if let Some(harness_val) = services_tbl.get("harness") {
             match harness_val {
                 toml::Value::String(s) => {
-                    let Some(tier) = McpPolicyTier::parse(s) else {
+                    let Some(tier) = McpPolicyTier::parse_strict(s) else {
                         return HarnessMcpPolicy::fail_closed();
                     };
                     harness_tier = Some(tier);
@@ -844,10 +847,11 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
                 toml::Value::Table(h_tbl) => {
                     for tier_key in ["mode", "tier", "action"] {
                         if let Some(v) = h_tbl.get(tier_key) {
-                            let Some(tier) = v.as_str().and_then(McpPolicyTier::parse) else {
+                            let Some(tier) = v.as_str().and_then(McpPolicyTier::parse_strict) else {
                                 return HarnessMcpPolicy::fail_closed();
                             };
-                            harness_tier = Some(tier);
+                            harness_tier =
+                                Some(harness_tier.map_or(tier, |prev| prev.max(tier)));
                         }
                     }
                     if let Some(v) = h_tbl.get("allow_execution") {
@@ -905,7 +909,10 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
             else {
                 return HarnessMcpPolicy::fail_closed();
             };
-            if let Some(bare) = wire_tool.strip_prefix("owo_harness_") {
+            if let Some(bare) = wire_tool
+                .strip_prefix("owo_harness_")
+                .or_else(|| wire_tool.strip_prefix("harness."))
+            {
                 insert_stricter_rule(&mut action_rules, bare, tier);
             }
         }
@@ -921,20 +928,18 @@ pub fn load_harness_mcp_policy(config_dir: &Path) -> HarnessMcpPolicy {
     }
 }
 
-/// Loads `$OWO_HOME/machine.env`, falling back to defaults when the file is absent or unreadable.
+/// Loads `$OWO_HOME/machine.env` fail-closed via `fs_guard`, falling back to defaults when absent/unsafe.
 #[must_use]
 pub fn load_machine_config(owo_home: Option<&Path>) -> MachineConfig {
     let Some(home) = owo_home else {
         return MachineConfig::default();
     };
     let path = home.join("machine.env");
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return MachineConfig::default();
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_DOC_BYTES as u64 {
-        return MachineConfig::default();
-    }
-    let Ok(contents) = fs::read_to_string(&path) else {
+    let Some((contents, _)) = read_bounded_regular_file(
+        &path,
+        MAX_CONFIG_BYTES,
+        MODE_NO_GROUP_WORLD_WRITE_FORBIDDEN,
+    ) else {
         return MachineConfig::default();
     };
     parse_machine_env(&contents)
@@ -1012,13 +1017,11 @@ pub fn unquote_env_value(raw: &str) -> Option<String> {
 #[must_use]
 pub fn list_non_secret_machine_env_keys(owo_home: &Path) -> Vec<String> {
     let path = owo_home.join("machine.env");
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return Vec::new();
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_DOC_BYTES as u64 {
-        return Vec::new();
-    }
-    let Ok(raw) = fs::read_to_string(&path) else {
+    let Some((raw, _)) = read_bounded_regular_file(
+        &path,
+        MAX_CONFIG_BYTES,
+        MODE_NO_GROUP_WORLD_WRITE_FORBIDDEN,
+    ) else {
         return Vec::new();
     };
 
@@ -1051,6 +1054,7 @@ pub fn list_non_secret_machine_env_keys(owo_home: &Path) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::paths::{resolve_owo_home_from_config, resolve_usage_tsv_path};
+    use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 

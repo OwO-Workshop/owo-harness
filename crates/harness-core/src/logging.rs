@@ -69,12 +69,12 @@ pub fn emit_log(
     }
 }
 
-/// Live `[logging]` reloader checking `owo.toml` `(mtime, ino)` without following symlinks.
+/// Live `[logging]` reloader checking `owo.toml` `(mtime, ino, mode)` without following symlinks.
 pub struct LiveLoggingReloader {
     config_dir: PathBuf,
     target: &'static str,
     bin_label: &'static str,
-    last_stamp: Option<(SystemTime, u64)>,
+    last_stamp: Option<(SystemTime, u64, u32)>,
     last_level: LogLevel,
 }
 
@@ -146,20 +146,24 @@ impl LiveLoggingReloader {
 }
 
 #[cfg(unix)]
-fn config_stamp(config_dir: &Path) -> Option<(SystemTime, u64)> {
-    use std::os::unix::fs::MetadataExt;
+fn config_stamp(config_dir: &Path) -> Option<(SystemTime, u64, u32)> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let meta = fs::symlink_metadata(config_dir.join("owo.toml")).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return None;
     }
-    Some((meta.modified().ok()?, meta.ino()))
+    Some((
+        meta.modified().ok()?,
+        meta.ino(),
+        meta.permissions().mode() & 0o777,
+    ))
 }
 
 #[cfg(not(unix))]
-fn config_stamp(config_dir: &Path) -> Option<(SystemTime, u64)> {
+fn config_stamp(config_dir: &Path) -> Option<(SystemTime, u64, u32)> {
     let meta = fs::symlink_metadata(config_dir.join("owo.toml")).ok()?;
     if meta.file_type().is_symlink() || !meta.is_file() {
         return None;
     }
-    Some((meta.modified().ok()?, meta.len()))
+    Some((meta.modified().ok()?, meta.len(), 0))
 }

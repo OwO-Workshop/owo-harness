@@ -105,7 +105,11 @@ pub(crate) fn collect_snapshot_json(
     let memory_by_process = collect_memory_by_process(&sys);
     let disk_by_project = collect_disk_by_project_bounded(projects_dir, project_markers);
     let network = collect_network_snapshot(&sys, &net_rates, ai_keywords);
-    let keep_awake = detect_keep_awake_state(keep_awake_enabled, skip_keep_awake_in_mux);
+    let keep_awake = detect_keep_awake_state(
+        keep_awake_enabled,
+        skip_keep_awake_in_mux,
+        harness.workspace.owo_home.as_deref(),
+    );
 
     let disks = Disks::new_with_refreshed_list();
     let disk_entries: Vec<(String, u64, u64)> = disks
@@ -269,7 +273,11 @@ fn collect_disk_by_project_bounded(root: &Path, markers: &[String]) -> DirUsage 
     usage
 }
 
-fn detect_keep_awake_state(keep_awake_enabled: bool, skip_in_mux: bool) -> &'static str {
+fn detect_keep_awake_state(
+    keep_awake_enabled: bool,
+    skip_in_mux: bool,
+    config_owo_home: Option<&str>,
+) -> &'static str {
     if !keep_awake_enabled {
         return "Inactive";
     }
@@ -281,7 +289,7 @@ fn detect_keep_awake_state(keep_awake_enabled: bool, skip_in_mux: bool) -> &'sta
         term_program.as_deref(),
         skip_in_mux,
         is_ssh,
-        probe_mux_keep_alive_active,
+        || probe_mux_keep_alive_active(config_owo_home),
     ) {
         "Mux"
     } else if cfg!(target_os = "macos") {
@@ -297,7 +305,9 @@ fn round2_f32(val: f32) -> Option<f64> {
 }
 
 fn round2_f64(val: f64) -> Option<f64> {
-    val.is_finite().then(|| (val * 100.0).round() / 100.0)
+    val.is_finite()
+        .then(|| (val * 100.0).round() / 100.0)
+        .filter(|r| r.is_finite())
 }
 
 #[derive(Serialize)]
