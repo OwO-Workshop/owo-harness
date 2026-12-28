@@ -25,10 +25,12 @@ import {
   asStringArray,
   buildReviewPrompt,
   buildTicketWorkerPrompt,
+  classifyDriveProgress,
   compactDispatchSummary,
   effectiveOwnedFiles,
   extractRatchetCandidates,
   findActiveCollisions,
+  formatDriveProgressBar,
   hasFileCollision,
   mapTierToThinking,
   normalizeOwnedFile,
@@ -73,6 +75,8 @@ import {
 
 export {
   LfJsonlDecoder,
+  classifyDriveProgress,
+  formatDriveProgressBar,
   hasFileCollision,
   mapTierToThinking,
   normalizeOwnedFile,
@@ -268,7 +272,7 @@ interface DriveLoopOptions<T extends TicketCandidate = TicketCandidate> {
   onHandoff?: (ticket: T, result: Record<string, unknown>) => Promise<void>;
   maxConcurrency?: number;
   signal?: AbortSignal;
-  onProgress?: (event: { kind: string; issue?: number; detail: string }) => void;
+  onProgress?: (event: { kind: string; issue?: number; detail: string }) => void | Promise<void>;
 }
 
 interface DriveLoopResult {
@@ -363,6 +367,75 @@ function resolveCtxCwd(ctx?: PiContext): string {
     return ctx.cwd;
   }
   return process.cwd();
+}
+
+/** Collects `issue:<n>` / `pr:<n>` keys from a `ticket.sh survey` snapshot. */
+function driveSurveyKeys(survey: { issues?: unknown; prs?: unknown }): string[] {
+  const keys: string[] = [];
+  const take = (kind: 'issue' | 'pr', rows: unknown): void => {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      const num = (row as { number?: unknown }).number;
+      if (typeof num === 'number' && Number.isSafeInteger(num) && num > 0) {
+        keys.push(`${kind}:${num}`);
+      }
+    }
+  };
+  take('issue', survey.issues);
+  take('pr', survey.prs);
+  return keys;
+}
+
+/** Loads unfiltered `ticket.sh survey` JSON and fails closed on transport or parse errors (`RULE-018`). */
+async function loadDriveSurvey(
+  runtime: SubagentRuntime,
+  cwd: string,
+  options: { repo?: string; includeOthers?: boolean },
+): Promise<Record<string, unknown>> {
+  const args = ['survey'];
+  if (options.includeOthers) args.push('--include-others');
+  if (options.repo) args.push('--repo', options.repo);
+  const outcome = await runTicketCli(runtime, args, cwd);
+  if (!outcome.ok) {
+    throw new SubagentError(
+      'CLAIM_ERROR',
+      `ticket.sh survey failed: ${outcome.stderr || `exit ${outcome.exitCode}`}`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(outcome.stdout);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new SubagentError('CLAIM_ERROR', `ticket.sh survey returned invalid JSON: ${detail}`, {
+      cause: error,
+    });
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new SubagentError('CLAIM_ERROR', 'ticket.sh survey returned non-object JSON');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/** Emits the 4-state drive progress bar through `ctx.ui.notify`. */
+async function notifyDriveProgress(
+  runtime: SubagentRuntime,
+  cwd: string,
+  ctx: PiContext | undefined,
+  state: { startKeys: string[] | null },
+  options: { repo?: string; includeOthers?: boolean },
+): Promise<void> {
+  const survey = await loadDriveSurvey(runtime, cwd, options);
+  if (state.startKeys === null) {
+    state.startKeys = driveSurveyKeys(survey);
+  }
+  const classified = classifyDriveProgress({
+    survey,
+    startKeys: state.startKeys,
+    activeIssueNumbers: [...runtime.activeSlots.keys()],
+  });
+  ctx?.ui?.notify?.(formatDriveProgressBar(classified), 'info');
 }
 
 /** Builds a `SubagentRuntime` binding binaries, extension paths, depth, env, active slots, and process registry. */
@@ -941,7 +1014,7 @@ export async function runDriveLoop<T extends TicketCandidate>(
           issue: ticket.issue,
           ownedFiles: effectiveOwnedFiles(ticket.ownedFiles),
         });
-        options.onProgress?.({
+        await options.onProgress?.({
           kind: 'dispatch',
           issue: ticket.issue,
           detail: `dispatched #${ticket.issue} (${ticket.slug})`,
@@ -974,7 +1047,7 @@ export async function runDriveLoop<T extends TicketCandidate>(
             try {
               await options.onHandoff(raceResult.ticket, raceResult.result);
               completed.push({ issue: raceResult.ticket.issue, result: raceResult.result });
-              options.onProgress?.({
+              await options.onProgress?.({
                 kind: 'completed',
                 issue: raceResult.ticket.issue,
                 detail: `completed #${raceResult.ticket.issue}`,
@@ -985,7 +1058,7 @@ export async function runDriveLoop<T extends TicketCandidate>(
                 issue: raceResult.ticket.issue,
                 result: { ...raceResult.result, ok: false, status: 'failed', error: detail },
               });
-              options.onProgress?.({
+              await options.onProgress?.({
                 kind: 'failed',
                 issue: raceResult.ticket.issue,
                 detail: `handoff failed #${raceResult.ticket.issue}: ${detail}`,
@@ -993,7 +1066,7 @@ export async function runDriveLoop<T extends TicketCandidate>(
             }
           } else {
             completed.push({ issue: raceResult.ticket.issue, result: raceResult.result });
-            options.onProgress?.({
+            await options.onProgress?.({
               kind: 'completed',
               issue: raceResult.ticket.issue,
               detail: `completed #${raceResult.ticket.issue}`,
@@ -1001,7 +1074,7 @@ export async function runDriveLoop<T extends TicketCandidate>(
           }
         } else {
           failed.push({ issue: raceResult.ticket.issue, result: raceResult.result });
-          options.onProgress?.({
+          await options.onProgress?.({
             kind: 'failed',
             issue: raceResult.ticket.issue,
             detail: `failed #${raceResult.ticket.issue}: ${String(raceResult.result.error ?? raceResult.result.status ?? 'unknown')}`,
@@ -1220,9 +1293,12 @@ export default function owoSubagentExtension(
         const branchHandle = resolveBranchHandle(undefined, runtime.env, logErr);
         const driverActor = validateActorId(`${branchHandle}@${defaultHostSlug(logErr)}/pi-driver`, 'driver');
         const repoArgs = parsed.repo ? ['--repo', parsed.repo] : [];
+        const progressState = { startKeys: null as string[] | null };
+        const surveyOptions = { repo: parsed.repo, includeOthers: parsed.includeOthers };
 
         try {
           if (parsed.dryRun) {
+            await notifyDriveProgress(runtime, cwd, ctx, progressState, surveyOptions);
             const candidates = await surveyGitHubTickets(runtime, cwd, {
               repo: parsed.repo,
               includeOthers: parsed.includeOthers,
@@ -1235,15 +1311,18 @@ export default function owoSubagentExtension(
             return;
           }
 
+          await notifyDriveProgress(runtime, cwd, ctx, progressState, surveyOptions);
           const summary = await runDriveLoop(
             {
               maxConcurrency: parsed.maxConcurrency,
-              survey: (attempted) =>
-                surveyGitHubTickets(runtime, cwd, {
+              survey: async (attempted) => {
+                await notifyDriveProgress(runtime, cwd, ctx, progressState, surveyOptions);
+                return surveyGitHubTickets(runtime, cwd, {
                   repo: parsed.repo,
                   includeOthers: parsed.includeOthers,
                   skipIssues: attempted,
-                }) as Promise<TicketCandidate[]>,
+                }) as Promise<TicketCandidate[]>;
+              },
               dispatch: (ticket, activeSlots) =>
                 dispatchTicket(
                   {
@@ -1296,12 +1375,14 @@ export default function owoSubagentExtension(
                   );
                 }
               },
-              onProgress: (ev) => {
+              onProgress: async (ev) => {
                 ctx?.ui?.notify?.(`/owo-drive: ${ev.detail}`, ev.kind === 'failed' ? 'error' : 'info');
+                await notifyDriveProgress(runtime, cwd, ctx, progressState, surveyOptions);
               },
             },
             runtime,
           );
+          await notifyDriveProgress(runtime, cwd, ctx, progressState, surveyOptions);
           ctx?.ui?.notify?.(
             `/owo-drive finished: completed=${summary.completed.length} failed=${summary.failed.length} held=${summary.held.length} blocked=${summary.blocked.length}`,
             summary.failed.length > 0 ? 'warning' : 'info',

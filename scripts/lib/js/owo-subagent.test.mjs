@@ -1200,6 +1200,10 @@ exit 0
       ui: { notify: (msg, level) => cleanupNotices.push({ msg, level }) },
     });
     assert.ok(cleanupNotices.some((n) => n.msg.includes('failed=1')));
+    assert.ok(
+      cleanupNotices.some((n) => n.msg.includes('Clean Slate Progress:') && n.msg.includes('Legend: █ closed')),
+      '/owo-drive must emit the 4-state progress bar',
+    );
     const expectedOrphanWt = path.join(path.dirname(repoDir), '.worktrees', 'repo-309-cleanup-case');
     assert.equal(fs.existsSync(expectedOrphanWt), false, 'failed /owo-drive handoff must remove orphan worktree');
     assert.equal(JSON.parse(fs.readFileSync(claimStoreFile, 'utf8'))['309'], undefined, 'non-fenced failed /owo-drive handoff must release worker claim');
