@@ -16,11 +16,14 @@ import artifact_lib
 
 class ParseHarnessTomlTests(unittest.TestCase):
     def _write(self, text: str) -> str:
-        handle = tempfile.NamedTemporaryFile("w", delete=False, suffix=".toml")
-        handle.write(text)
-        handle.close()
-        self.addCleanup(lambda: os.unlink(handle.name))
-        return handle.name
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        os.chmod(directory.name, 0o700)
+        path = os.path.join(directory.name, "harness.toml")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(path, 0o600)
+        return path
 
     def _parse(self, path: str) -> str:
         py_bin = artifact_lib.find_tomllib_python()
@@ -59,6 +62,12 @@ class ParseHarnessTomlTests(unittest.TestCase):
 
         path = self._write(
             "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = true\n"
+            'owo_home = "/tmp/x"\n'
+        )
+        self.assertIn("OWO_HOME=/tmp/x\n", self._parse(path))
+
+        path = self._write(
+            "schema_version = 1\n[workspace]\nauto_execute_in_zone_b = \"yes\"\n"
             'owo_home = "/tmp/x"\n'
         )
         self.assertEqual(self._parse(path), "")

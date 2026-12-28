@@ -2,11 +2,13 @@
 //! Replaces the Phase 1 `python3 -c` subprocess with bounded, symlink-refusing Rust I/O.
 
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use harness_core::fs_guard::{open_nofollow_readonly, same_unix_inode};
+use harness_core::usage::collapse_single_line;
 use serde_json::{Map, Value};
 
 /// Default relative glob for Pi v3 session transcripts scanned alongside `SESSION_LOGS_GLOB`.
@@ -70,8 +72,8 @@ pub(crate) fn scan_sessions_at(glob_pattern: &str, home: &Path, now: SystemTime)
     let mut paths = expand_glob(&resolved_pattern, MAX_GLOB_FILES, now);
     let normalized_home: PathBuf = home.components().collect();
     let normalized_pattern: PathBuf = Path::new(&resolved_pattern).components().collect();
-    let merge_pi =
-        !Path::new(trimmed).is_absolute() || normalized_pattern.starts_with(&normalized_home);
+    let merge_pi = !Path::new(trimmed).is_absolute()
+        || normalized_pattern.starts_with(&normalized_home);
     let pi_pattern = expand_glob_pattern(DEFAULT_PI_SESSIONS_GLOB, home);
     let normalized_pi_pattern: PathBuf = Path::new(&pi_pattern).components().collect();
     if merge_pi && normalized_pi_pattern != normalized_pattern && paths.len() < MAX_GLOB_FILES {
@@ -377,43 +379,16 @@ fn match_char_class(rest: &[char], target: char) -> Option<(bool, usize)> {
     None
 }
 
-/// Opens `path` as a regular non-symlink file, verifying inode/device parity on Unix.
+/// Opens `path` as a regular non-symlink file via `harness_core::fs_guard`, verifying inode/device parity on Unix.
 fn open_regular_nofollow(path: &Path) -> Option<(File, fs::Metadata)> {
     let lstat = fs::symlink_metadata(path).ok()?;
     if lstat.file_type().is_symlink() || !lstat.file_type().is_file() {
         return None;
     }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // O_NOFOLLOW = 0x0100 on macOS; prevents TOCTOU symlink replacement on open().
-        opts.custom_flags(0x0100);
-    }
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // O_NOFOLLOW = 0x20000 on Linux x86_64; prevents TOCTOU symlink replacement on open().
-        opts.custom_flags(0x20000);
-    }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // O_NOFOLLOW = 0x10000 on Linux aarch64; prevents TOCTOU symlink replacement on open().
-        opts.custom_flags(0x10000);
-    }
-    let file = opts.open(path).ok()?;
+    let file = open_nofollow_readonly(path).ok()?;
     let opened = file.metadata().ok()?;
-    if !opened.file_type().is_file() {
+    if !opened.file_type().is_file() || !same_unix_inode(&lstat, &opened) {
         return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if lstat.dev() != opened.dev() || lstat.ino() != opened.ino() {
-            return None;
-        }
     }
     Some((file, opened))
 }
@@ -428,18 +403,19 @@ enum TranscriptKind {
 
 /// Extracts plain text from a message's `content` (string or array of text blocks).
 fn extract_content_text(msg: &Map<String, Value>) -> String {
-    match obj_get(msg, "content") {
+    match msg.get("content") {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(items)) => items
             .iter()
-            .filter_map(|item| match item {
-                Value::Object(obj)
-                    if obj_get(obj, "type").is_none()
-                        || matches!(obj_get(obj, "type"), Some(Value::String(k)) if k == "text") =>
+            .filter_map(|item| {
+                let obj = item.as_object()?;
+                if obj.get("type").is_none()
+                    || matches!(obj.get("type"), Some(Value::String(k)) if k == "text")
                 {
-                    obj_str(obj, "text")
+                    obj.get("text").and_then(Value::as_str)
+                } else {
+                    None
                 }
-                _ => None,
             })
             .collect::<Vec<_>>()
             .join(" "),
@@ -449,14 +425,14 @@ fn extract_content_text(msg: &Map<String, Value>) -> String {
 
 /// Computes context token count from a Pi v3 assistant `message.usage` object.
 fn pi_v3_usage_tokens(usage: &Map<String, Value>) -> u64 {
-    let total = nonneg_int(obj_get(usage, "totalTokens"));
+    let total = nonneg_int(usage.get("totalTokens"));
     if total > 0 {
         return total;
     }
     ["input", "output", "cacheRead", "cacheWrite"]
         .iter()
         .fold(0_u64, |acc, key| {
-            acc.saturating_add(nonneg_int(obj_get(usage, key)))
+            acc.saturating_add(nonneg_int(usage.get(*key)))
         })
 }
 
@@ -490,7 +466,7 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
         let rec_type = obj_str(&record, "type");
         if kind == TranscriptKind::Unknown {
             match rec_type {
-                Some("session") => match obj_get(&record, "version").and_then(Value::as_i64) {
+                Some("session") => match record.get("version").and_then(Value::as_i64) {
                     Some(3) => kind = TranscriptKind::PiV3,
                     _ => return None,
                 },
@@ -509,16 +485,14 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
         }
         let user_msg = match kind {
             TranscriptKind::PiV3 if rec_type == Some("message") => {
-                match obj_get(&record, "message") {
-                    Some(Value::Object(msg)) if obj_str(msg, "role") == Some("user") => Some(msg),
+                match record.get("message").and_then(Value::as_object) {
+                    Some(msg) if obj_str(msg, "role") == Some("user") => Some(msg),
                     _ => None,
                 }
             }
-            TranscriptKind::Claude if rec_type == Some("user") => match obj_get(&record, "message")
-            {
-                Some(Value::Object(msg)) => Some(msg),
-                _ => None,
-            },
+            TranscriptKind::Claude if rec_type == Some("user") => {
+                record.get("message").and_then(Value::as_object)
+            }
             _ => None,
         };
         let Some(msg) = user_msg else {
@@ -535,9 +509,7 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
     let tail_start = size.saturating_sub(TAIL_SCAN_BYTES);
     file.seek(SeekFrom::Start(tail_start)).ok()?;
     let mut tail_bytes = Vec::new();
-    file.take(TAIL_SCAN_BYTES)
-        .read_to_end(&mut tail_bytes)
-        .ok()?;
+    file.take(TAIL_SCAN_BYTES).read_to_end(&mut tail_bytes).ok()?;
     let tail_text = String::from_utf8_lossy(&tail_bytes);
     let mut chunk_lines: Vec<&str> = tail_text.lines().collect();
     if size > TAIL_SCAN_BYTES && !chunk_lines.is_empty() {
@@ -557,13 +529,13 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
             if obj_str(&record, "type") != Some("message") {
                 continue;
             }
-            let Some(Value::Object(msg)) = obj_get(&record, "message") else {
+            let Some(msg) = record.get("message").and_then(Value::as_object) else {
                 continue;
             };
             if obj_str(msg, "role") != Some("assistant") {
                 continue;
             }
-            let Some(Value::Object(usage)) = obj_get(msg, "usage") else {
+            let Some(usage) = msg.get("usage").and_then(Value::as_object) else {
                 continue;
             };
             let tokens = pi_v3_usage_tokens(usage);
@@ -574,18 +546,18 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
             found_usage = true;
             break;
         }
-        let Some(Value::Object(msg)) = obj_get(&record, "message") else {
+        let Some(msg) = record.get("message").and_then(Value::as_object) else {
             continue;
         };
-        let Some(Value::Object(usage_root)) = obj_get(msg, "usage") else {
+        let Some(usage_root) = msg.get("usage").and_then(Value::as_object) else {
             continue;
         };
-        let usage = match obj_get(usage_root, "iterations") {
-            Some(Value::Array(iters)) => match iters.last() {
-                Some(Value::Object(last_iter)) => last_iter,
-                _ => usage_root,
-            },
-            _ => usage_root,
+        let usage = match usage_root.get("iterations").and_then(Value::as_array) {
+            Some(iters) => iters
+                .last()
+                .and_then(Value::as_object)
+                .unwrap_or(usage_root),
+            None => usage_root,
         };
         ctx = [
             "input_tokens",
@@ -594,7 +566,7 @@ fn scan_single_transcript(path: &Path, now: SystemTime) -> Option<Session> {
         ]
         .iter()
         .fold(0_u64, |acc, key| {
-            acc.saturating_add(nonneg_int(obj_get(usage, key)))
+            acc.saturating_add(nonneg_int(usage.get(*key)))
         });
         if let Some(rec_cwd) = obj_str(&record, "cwd").filter(|s| !s.is_empty()) {
             cwd = rec_cwd.to_string();
@@ -673,55 +645,73 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>, max_bytes: u
     }
 }
 
-/// Collapses runs of Unicode whitespace into single ASCII spaces and trims ends.
+/// Collapses runs of control/whitespace characters into single ASCII spaces and trims ends.
 fn collapse_ws(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// Looks up a field value in a parsed JSON object.
-pub(crate) fn obj_get<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
-    obj.get(key)
+    collapse_single_line(s)
 }
 
 /// Looks up a string field in a parsed JSON object.
 fn obj_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    obj_get(obj, key).and_then(Value::as_str)
+    obj.get(key).and_then(Value::as_str)
 }
 
 /// Converts a JSON number to a non-negative integer, returning `0` on non-numbers, bools, or negatives.
 fn nonneg_int(val: Option<&Value>) -> u64 {
-    match val {
-        Some(Value::Number(n)) => {
-            if let Some(i) = n.as_u64() {
-                i
-            } else if let Some(i) = n.as_i64() {
-                u64::try_from(i).unwrap_or(0)
-            } else if let Some(f) = n.as_f64() {
-                if f.is_finite() && f >= 1.0 && f <= u64::MAX as f64 {
-                    f as u64
-                } else {
-                    0
-                }
-            } else {
-                0
+    let Some(Value::Number(num)) = val else {
+        return 0;
+    };
+    if let Some(u) = num.as_u64() {
+        return u;
+    }
+    if let Some(f) = num.as_f64()
+        && f.is_finite()
+        && f >= 1.0
+        && f <= u64::MAX as f64
+    {
+        return f as u64;
+    }
+    0
+}
+
+/// Returns `true` when JSON container nesting stays within `MAX_JSON_DEPTH`.
+fn within_json_depth_cap(input: &str, max_depth: usize) -> bool {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for b in input.bytes() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
             }
+            continue;
         }
-        _ => 0,
+        match b {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
+                if depth > max_depth {
+                    return false;
+                }
+            }
+            b'}' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
     }
+    true
 }
 
-fn json_depth(value: &Value) -> usize {
-    match value {
-        Value::Array(items) => 1 + items.iter().map(json_depth).max().unwrap_or(0),
-        Value::Object(map) => 1 + map.values().map(json_depth).max().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-/// Parses one JSON value from `input`, enforcing `MAX_JSON_DEPTH` and rejecting trailing garbage.
+/// Parses one JSON value using `serde_json`, enforcing `MAX_LINE_BYTES` and `MAX_JSON_DEPTH`.
 pub(crate) fn parse_json(input: &str) -> Option<Value> {
-    let value: Value = serde_json::from_str(input).ok()?;
-    (json_depth(&value) <= MAX_JSON_DEPTH).then_some(value)
+    if input.len() > MAX_LINE_BYTES || !within_json_depth_cap(input, MAX_JSON_DEPTH) {
+        return None;
+    }
+    serde_json::from_str::<Value>(input).ok()
 }
 
 #[cfg(test)]
@@ -838,11 +828,7 @@ mod tests {
         let parsed = scan_sessions_at(&pattern.to_string_lossy(), root.path(), future_now);
         assert!(parsed.is_empty());
 
-        let deep = format!(
-            "{}{}",
-            "[".repeat(MAX_JSON_DEPTH + 5),
-            "]".repeat(MAX_JSON_DEPTH + 5)
-        );
+        let deep = format!("{}{}", "[".repeat(MAX_JSON_DEPTH + 5), "]".repeat(MAX_JSON_DEPTH + 5));
         assert!(parse_json(&deep).is_none());
         Ok(())
     }
@@ -862,24 +848,22 @@ mod tests {
         // Bounded line reader: oversized line mid-file and at EOF without trailing newline.
         let mut reader = BufReader::new(&b"0123456789abcdef\nok\ntoo_long_eof"[..]);
         let mut buf = Vec::new();
-        assert_eq!(
-            read_bounded_line(&mut reader, &mut buf, 8),
-            LineRead::Oversized
-        );
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Oversized);
         assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Line);
         assert_eq!(buf, b"ok");
-        assert_eq!(
-            read_bounded_line(&mut reader, &mut buf, 8),
-            LineRead::Oversized
-        );
+        assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Oversized);
         assert_eq!(read_bounded_line(&mut reader, &mut buf, 8), LineRead::Eof);
 
         // Syntactically malformed JSON and invalid `+` in `\u` escape.
         assert!(parse_json("{truncated").is_none());
         assert!(parse_json(r#""\u+041""#).is_none());
 
-        // serde_json rejects unpaired surrogate escapes.
+        // Unpaired high surrogate rejected fail-closed by RFC 8259 serde_json; valid surrogate pair decodes.
         assert!(parse_json(r#""\uD83D\u0041""#).is_none());
+        assert_eq!(
+            parse_json(r#""\uD83D\uDE80""#),
+            Some(Value::String("🚀".to_string()))
+        );
 
         // Consecutive `**` collapse.
         let (_, segs) = split_glob_pattern("/a/**/**/**/*.jsonl");
@@ -898,8 +882,7 @@ mod tests {
             let link_dir = root.path().join("link");
             std::os::unix::fs::symlink(&real_dir, &link_dir)?;
             let pattern = root.path().join("link/*.jsonl");
-            let found =
-                scan_sessions_at(&pattern.to_string_lossy(), root.path(), SystemTime::now());
+            let found = scan_sessions_at(&pattern.to_string_lossy(), root.path(), SystemTime::now());
             assert!(found.is_empty());
         }
         Ok(())
@@ -977,18 +960,9 @@ mod tests {
         let pi_alpha = combined.iter().find(|s| s.cwd == "/work/pi-alpha");
         let pi_beta = combined.iter().find(|s| s.cwd == "/work/pi-beta");
         assert!(claude_sess.is_some());
-        assert_eq!(
-            claude_sess.map(|s| (s.tokens, s.label.as_str())),
-            Some((1000, "claude task"))
-        );
-        assert_eq!(
-            pi_alpha.map(|s| (s.tokens, s.label.as_str())),
-            Some((2390, "build pi telemetry"))
-        );
-        assert_eq!(
-            pi_beta.map(|s| (s.tokens, s.label.as_str())),
-            Some((1000, "ship pi monitor"))
-        );
+        assert_eq!(claude_sess.map(|s| (s.tokens, s.label.as_str())), Some((1000, "claude task")));
+        assert_eq!(pi_alpha.map(|s| (s.tokens, s.label.as_str())), Some((2390, "build pi telemetry")));
+        assert_eq!(pi_beta.map(|s| (s.tokens, s.label.as_str())), Some((1000, "ship pi monitor")));
 
         // Scanning Pi glob directly (including with `./` prefix) deduplicates so each Pi session appears once
         let pi_only = scan_sessions(".pi/agent/sessions/**/*.jsonl", root.path());

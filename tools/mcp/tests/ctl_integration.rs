@@ -1308,16 +1308,17 @@ fn resolve_monitor_bin_finds_libexec_when_not_on_path() -> Result<(), Box<dyn Er
     );
     assert_eq!(found_brew.as_deref(), Some(brew_monitor.as_path()));
 
-    // 3. $OWO_HOME/harness/tools/monitor/target/release/owo-monitor with empty PATH and no Homebrew match.
-    let release_monitor = owo_home.join("harness/tools/monitor/target/release/owo-monitor");
-    fs::create_dir_all(release_monitor.parent().ok_or("missing parent")?)?;
+    // 3. Workspace target ($OWO_HOME/harness/target/release/owo-monitor) preferred over legacy
+    //    $OWO_HOME/harness/tools/monitor/target/release/owo-monitor when PATH and Homebrew miss.
+    let legacy_release_monitor = owo_home.join("harness/tools/monitor/target/release/owo-monitor");
+    fs::create_dir_all(legacy_release_monitor.parent().ok_or("missing parent")?)?;
     fs::write(
-        &release_monitor,
-        "#!/bin/sh\necho '{\"source\":\"fake-libexec-monitor\",\"ok\":true}'\n",
+        &legacy_release_monitor,
+        "#!/bin/sh\necho '{\"source\":\"fake-legacy-monitor\",\"ok\":true}'\n",
     )?;
-    fs::set_permissions(&release_monitor, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(&legacy_release_monitor, fs::Permissions::from_mode(0o755))?;
 
-    let found_release = resolve_monitor_bin_with(
+    let found_legacy = resolve_monitor_bin_with(
         None,
         None,
         None,
@@ -1325,7 +1326,25 @@ fn resolve_monitor_bin_finds_libexec_when_not_on_path() -> Result<(), Box<dyn Er
         &owo_home,
         None,
     );
-    assert_eq!(found_release.as_deref(), Some(release_monitor.as_path()));
+    assert_eq!(found_legacy.as_deref(), Some(legacy_release_monitor.as_path()));
+
+    let workspace_release_monitor = owo_home.join("harness/target/release/owo-monitor");
+    fs::create_dir_all(workspace_release_monitor.parent().ok_or("missing parent")?)?;
+    fs::write(
+        &workspace_release_monitor,
+        "#!/bin/sh\necho '{\"source\":\"fake-workspace-monitor\",\"ok\":true}'\n",
+    )?;
+    fs::set_permissions(&workspace_release_monitor, fs::Permissions::from_mode(0o755))?;
+
+    let found_workspace = resolve_monitor_bin_with(
+        None,
+        None,
+        None,
+        Some(tmp.path().join("empty-brew").as_path()),
+        &owo_home,
+        None,
+    );
+    assert_eq!(found_workspace.as_deref(), Some(workspace_release_monitor.as_path()));
 
     // 4. Sibling libexec/owo-monitor next to current exe in libexec/.
     let exe_libexec = tmp.path().join("exe-libexec");
@@ -2643,6 +2662,8 @@ fn broker_only_daemon_reconnects_and_quits_after_ack() -> Result<(), Box<dyn Err
             ("OWO_HARNESS_SOCKET", &private),
         ])
         .env_remove("OWO_DISABLE_HUB")
+        .env_remove("TERM_PROGRAM")
+        .env_remove("OWO_MONITOR_BIN")
         .spawn()?;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
         || -> Result<(), Box<dyn Error>> {

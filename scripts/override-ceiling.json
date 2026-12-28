@@ -1,6 +1,6 @@
 {
   "monitor_main_path": "tools/monitor/src/main.rs",
-  "max_monitor_main_loc": 1127,
+  "max_monitor_main_loc": 1076,
   "inline_python_guard_paths": [
     "scripts/secret-guard.sh",
     "scripts/git-guard.sh"

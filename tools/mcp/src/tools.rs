@@ -25,7 +25,8 @@ use crate::runner::{
 use crate::security::{
     MAX_DOC_BYTES, McpPolicyTier, contains_secret_payload, inspect_harness_toml,
     inspect_owo_toml, is_secret_path, list_non_secret_machine_env_keys, load_harness_mcp_policy,
-    read_safe_doc, update_harness_toml_atomic, verify_standalone_approval_token,
+    read_safe_doc, mutate_harness_toml_atomic, update_harness_toml_atomic,
+    verify_standalone_approval_token,
 };
 use crate::state::{read_usage_summary, resolve_usage_tsv_path};
 
@@ -1569,19 +1570,23 @@ impl HarnessContext {
             }));
         }
 
-        let next_enabled = match action {
-            "enable" => true,
-            "disable" => false,
-            "toggle" => !current_enabled,
-            _ => current_enabled,
-        };
-
         if authorized {
-            let target_file = update_harness_toml_atomic(
-                &self.config_dir,
-                "monitor.keep_awake",
-                &Value::Bool(next_enabled),
-            )?;
+            let (target_file, _new_hash, (next_enabled, skip_in_mux)) =
+                mutate_harness_toml_atomic(&self.config_dir, None, |cfg| {
+                    let current = cfg.monitor.keep_awake;
+                    let next = match action {
+                        "enable" => true,
+                        "disable" => false,
+                        "toggle" => !current,
+                        _ => current,
+                    };
+                    Ok((
+                        "monitor.keep_awake".to_string(),
+                        Value::Bool(next),
+                        (next, cfg.monitor.skip_keep_awake_in_mux),
+                    ))
+                })
+                .map_err(|err| err.to_string())?;
             let state = effective_keep_awake_label(next_enabled, skip_in_mux);
             return json_ok(&json!({
                 "status": "applied",
@@ -1594,6 +1599,13 @@ impl HarnessContext {
                 "reason": reason,
             }));
         }
+
+        let next_enabled = match action {
+            "enable" => true,
+            "disable" => false,
+            "toggle" => !current_enabled,
+            _ => current_enabled,
+        };
 
         let auto_exec = summary.auto_execute_in_zone_b;
         let approval_id = next_approval_id("harness-awake");
@@ -2446,23 +2458,34 @@ fn effective_keep_awake_label(enabled: bool, skip_in_mux: bool) -> &'static str 
 }
 
 fn validate_config_edit_value(key: &str, value: &Value) -> Result<(), String> {
+    use harness_core::config::{
+        MAX_DISK_SCAN_INTERVAL_MINS, MAX_MARKER_LEN, MAX_PROJECT_MARKERS, MAX_REFRESH_INTERVAL_MS,
+        MAX_SESSION_SCAN_INTERVAL_SECS, MIN_DISK_SCAN_INTERVAL_MINS, MIN_REFRESH_INTERVAL_MS,
+        MIN_SESSION_SCAN_INTERVAL_SECS,
+    };
+    use harness_core::paths::MAX_CONFIG_PATH_LEN;
+
     if key == "monitor.project_markers" {
         let arr = value
             .as_array()
             .ok_or_else(|| "'monitor.project_markers' must be an array of strings".to_string())?;
-        if arr.is_empty() || arr.len() > 16 {
-            return Err("'monitor.project_markers' must contain between 1 and 16 items".to_string());
+        if arr.is_empty() || arr.len() > MAX_PROJECT_MARKERS {
+            return Err(format!(
+                "'monitor.project_markers' must contain between 1 and {MAX_PROJECT_MARKERS} items"
+            ));
         }
         for item in arr {
             let s = item.as_str().ok_or_else(|| {
                 "every entry in 'monitor.project_markers' must be a string".to_string()
             })?;
-            if s.is_empty() || s.len() > 64 {
-                return Err(
-                    "each 'monitor.project_markers' entry must be 1..=64 bytes".to_string()
-                );
+            if s.is_empty() || s.len() > MAX_MARKER_LEN {
+                return Err(format!(
+                    "each 'monitor.project_markers' entry must be 1..={MAX_MARKER_LEN} bytes"
+                ));
             }
-            if s.contains('/')
+            if s == "."
+                || s == ".."
+                || s.contains('/')
                 || s.contains('\\')
                 || s.contains("..")
                 || s.chars().any(|c| FORBIDDEN_ARG_CHARS.contains(&c))
@@ -2500,39 +2523,45 @@ fn validate_config_edit_value(key: &str, value: &Value) -> Result<(), String> {
             let n = value
                 .as_u64()
                 .ok_or_else(|| format!("'{key}' must be an integer"))?;
-            if !(250..=10_000).contains(&n) {
-                return Err(format!("'{key}' must be between 250 and 10000"));
+            if !(MIN_REFRESH_INTERVAL_MS..=MAX_REFRESH_INTERVAL_MS).contains(&n) {
+                return Err(format!(
+                    "'{key}' must be between {MIN_REFRESH_INTERVAL_MS} and {MAX_REFRESH_INTERVAL_MS}"
+                ));
             }
         }
         "monitor.disk_scan_interval_mins" => {
             let n = value
                 .as_u64()
                 .ok_or_else(|| format!("'{key}' must be an integer"))?;
-            if !(5..=240).contains(&n) {
-                return Err(format!("'{key}' must be between 5 and 240"));
+            if !(MIN_DISK_SCAN_INTERVAL_MINS..=MAX_DISK_SCAN_INTERVAL_MINS).contains(&n) {
+                return Err(format!(
+                    "'{key}' must be between {MIN_DISK_SCAN_INTERVAL_MINS} and {MAX_DISK_SCAN_INTERVAL_MINS}"
+                ));
             }
         }
         "monitor.session_scan_interval_secs" => {
             let n = value
                 .as_u64()
                 .ok_or_else(|| format!("'{key}' must be an integer"))?;
-            if !(5..=300).contains(&n) {
-                return Err(format!("'{key}' must be between 5 and 300"));
+            if !(MIN_SESSION_SCAN_INTERVAL_SECS..=MAX_SESSION_SCAN_INTERVAL_SECS).contains(&n) {
+                return Err(format!(
+                    "'{key}' must be between {MIN_SESSION_SCAN_INTERVAL_SECS} and {MAX_SESSION_SCAN_INTERVAL_SECS}"
+                ));
             }
         }
         "artifact.dedup_window_secs" => {
             let n = value
                 .as_u64()
                 .ok_or_else(|| format!("'{key}' must be an integer"))?;
-            if n > 86_400 {
-                return Err(format!("'{key}' must be <= 86400"));
+            if n > 300 {
+                return Err(format!("'{key}' must be <= 300"));
             }
         }
         _ => {
             let s = value
                 .as_str()
                 .ok_or_else(|| format!("'{key}' must be a string"))?;
-            if s.len() > 512 || s.chars().any(|c| matches!(c, '\0' | '\n' | '\r')) {
+            if s.len() > MAX_CONFIG_PATH_LEN || s.chars().any(|c| matches!(c, '\0' | '\n' | '\r')) {
                 return Err(format!("'{key}' exceeds length cap or contains control characters"));
             }
             if key == "workspace.default_merge_level"
@@ -2819,7 +2848,7 @@ fn list_dir_files(owo_home: &Path, rel_dir: &str) -> Vec<String> {
 /// 2. `OWO_MONITOR_BIN` override
 /// 3. Sibling `libexec/owo-monitor` next to the current executable or `owo` on `$PATH`
 /// 4. Homebrew `opt/owo/libexec/owo-monitor` and `opt/owo-monitor/libexec/owo-monitor`
-/// 5. `$OWO_HOME/harness/tools/monitor/target/release/owo-monitor`
+/// 5. `$OWO_HOME/harness/target/release/owo-monitor` (or legacy `harness/tools/monitor/target/release/owo-monitor`)
 /// 6. `$PATH` fallback (`owo-monitor`)
 #[must_use]
 pub fn resolve_monitor_bin_with(
@@ -2849,9 +2878,14 @@ pub fn resolve_monitor_bin_with(
     ) {
         return Some(found);
     }
-    let release_bin = owo_home.join("harness/tools/monitor/target/release/owo-monitor");
-    if release_bin.is_file() {
-        return Some(release_bin);
+    for rel in [
+        "harness/target/release/owo-monitor",
+        "harness/tools/monitor/target/release/owo-monitor",
+    ] {
+        let release_bin = owo_home.join(rel);
+        if release_bin.is_file() {
+            return Some(release_bin);
+        }
     }
     find_on_path_in("owo-monitor", path_var)
 }

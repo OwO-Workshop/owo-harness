@@ -1,196 +1,51 @@
-//! Standardized `owo_ctl::logging` integration and live `[logging]` reloader for `owo-monitor`
-//! (`policies/logging.md`, `ADR-0002`).
+//! Thin `owo-monitor` logging adapter delegating to `harness_core::logging` and `inspect_owo_toml`.
 
 use std::env;
-use std::fs::{self, File};
-use std::io::Read;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::SystemTime;
+use std::path::Path;
 
-use owo_ctl::logging::{
-    DEFAULT_MAX_FILE_MB, DEFAULT_MAX_ROTATED_FILES, LogLevel, LoggerConfig, MAX_MAX_FILE_MB,
-    MAX_MAX_ROTATED_FILES, MIN_MAX_FILE_MB, MIN_MAX_ROTATED_FILES, OwoLogger,
-};
+use harness_core::paths::resolve_config_dir_from;
+use owo_ctl::logging::{LogLevel, OwoLogger};
 use serde_json::{Map, Value};
 
-const HARNESS_SERVICE_ID: &str = "harness";
-const MAX_OWO_TOML_BYTES: u64 = 64 * 1024;
+const MONITOR_TARGET: &str = "harness::monitor";
+const BIN_LABEL: &str = "owo-monitor";
 
-static SINK_WARNED: AtomicBool = AtomicBool::new(false);
-
-fn warn_sink_once(msg: &str, err: &std::io::Error) {
-    if !SINK_WARNED.swap(true, Ordering::Relaxed) {
-        eprintln!("owo-monitor: {msg}: {err}");
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct OwoLoggingSettings {
-    level: LogLevel,
-    max_file_mb: u64,
-    max_rotated_files: usize,
-}
-
-impl Default for OwoLoggingSettings {
-    fn default() -> Self {
-        Self {
-            level: LogLevel::Info,
-            max_file_mb: DEFAULT_MAX_FILE_MB,
-            max_rotated_files: DEFAULT_MAX_ROTATED_FILES,
-        }
-    }
-}
-
-fn resolve_config_dir(home: &Path) -> PathBuf {
-    if let Some(explicit) = env::var_os("OWO_CONFIG_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(explicit);
-    }
-    home.join(".config").join("owo")
-}
-
-/// Reads `~/.config/owo/owo.toml` fail-closed (non-symlink via `symlink_metadata` + `(dev, ino)`
-/// match, regular file, `0600`, bounded `<= 64 KiB`) and extracts `[logging]`.
-fn load_owo_logging_settings(config_dir: &Path) -> OwoLoggingSettings {
-    let path = config_dir.join("owo.toml");
-    let Some(raw) = read_private_config(&path) else {
-        return OwoLoggingSettings::default();
-    };
-    logging_settings_from_toml(&raw)
-}
-
-fn read_private_config(path: &Path) -> Option<String> {
-    let lmeta = fs::symlink_metadata(path).ok()?;
-    if lmeta.file_type().is_symlink() || !lmeta.is_file() || lmeta.len() > MAX_OWO_TOML_BYTES {
-        return None;
-    }
-    if (lmeta.permissions().mode() & 0o077) != 0 {
-        return None;
-    }
-    let file = File::open(path).ok()?;
-    let fmeta = file.metadata().ok()?;
-    if !fmeta.is_file()
-        || fmeta.dev() != lmeta.dev()
-        || fmeta.ino() != lmeta.ino()
-        || fmeta.len() > MAX_OWO_TOML_BYTES
-        || (fmeta.permissions().mode() & 0o077) != 0
-    {
-        return None;
-    }
-    let mut buf = String::new();
-    file.take(MAX_OWO_TOML_BYTES + 1)
-        .read_to_string(&mut buf)
-        .ok()?;
-    if (buf.len() as u64) > MAX_OWO_TOML_BYTES {
-        return None;
-    }
-    Some(buf)
-}
-
-fn logging_settings_from_toml(raw: &str) -> OwoLoggingSettings {
-    let Ok(root) = raw.parse::<toml::Table>() else {
-        return OwoLoggingSettings::default();
-    };
-    if root.get("schema_version").and_then(toml::Value::as_integer) != Some(1) {
-        return OwoLoggingSettings::default();
-    }
-
-    let mut settings = OwoLoggingSettings::default();
-    let Some(logging) = root.get("logging").and_then(toml::Value::as_table) else {
-        return settings;
-    };
-    let global_level = logging
-        .get("level")
-        .and_then(toml::Value::as_str)
-        .and_then(|raw_level| raw_level.parse::<LogLevel>().ok());
-    if let Some(mb) = logging.get("max_file_mb").and_then(toml::Value::as_integer)
-        && let Ok(mb) = u64::try_from(mb)
-    {
-        settings.max_file_mb = mb.clamp(MIN_MAX_FILE_MB, MAX_MAX_FILE_MB);
-    }
-    if let Some(count) = logging
-        .get("max_rotated_files")
-        .and_then(toml::Value::as_integer)
-        && let Ok(count) = usize::try_from(count)
-    {
-        settings.max_rotated_files = count.clamp(MIN_MAX_ROTATED_FILES, MAX_MAX_ROTATED_FILES);
-    }
-    let harness_level = logging
-        .get("services")
-        .and_then(toml::Value::as_table)
-        .and_then(|services| services.get("harness"))
-        .and_then(toml::Value::as_str)
-        .and_then(|raw_level| raw_level.parse::<LogLevel>().ok());
-    settings.level = harness_level.or(global_level).unwrap_or(LogLevel::Info);
-    settings
-}
-
-/// Live `[logging]` reloader checking `owo.toml` `(mtime, ino)` without following symlinks.
+/// Live `[logging]` reloader for `owo-monitor`, backed by `harness_core::logging`.
 pub(crate) struct LiveLoggingReloader {
-    config_dir: PathBuf,
-    last_stamp: Option<(SystemTime, u64)>,
-    last_level: LogLevel,
+    inner: harness_core::logging::LiveLoggingReloader,
 }
 
 impl LiveLoggingReloader {
     /// Initializes the global `OwoLogger` for `harness` and returns a live reloader.
     pub(crate) fn init(home: &Path) -> Self {
-        let config_dir = resolve_config_dir(home);
-        let settings = load_owo_logging_settings(&config_dir);
-        let mut cfg = LoggerConfig::for_service(HARNESS_SERVICE_ID)
-            .with_max_file_mb(settings.max_file_mb)
-            .with_max_rotated_files(settings.max_rotated_files);
-        cfg.level = settings.level;
-        if let Err(err) = OwoLogger::init_global(cfg) {
-            warn_sink_once("structured logging init failed", &err);
-        }
-        let last_stamp = config_stamp(&config_dir);
+        let explicit = env::var_os("OWO_CONFIG_DIR");
+        let config_dir = resolve_config_dir_from(explicit.as_deref(), Some(home.as_os_str()))
+            .unwrap_or_else(|| home.join(".config").join("owo"));
         Self {
-            config_dir,
-            last_stamp,
-            last_level: settings.level,
+            inner: harness_core::logging::LiveLoggingReloader::init(
+                config_dir,
+                MONITOR_TARGET,
+                BIN_LABEL,
+            ),
         }
     }
 
     #[cfg(test)]
-    fn for_test(config_dir: PathBuf, initial: LogLevel) -> Self {
-        let last_stamp = config_stamp(&config_dir);
+    fn for_test(config_dir: std::path::PathBuf, initial: LogLevel) -> Self {
         Self {
-            config_dir,
-            last_stamp,
-            last_level: initial,
+            inner: harness_core::logging::LiveLoggingReloader::for_test(
+                config_dir,
+                initial,
+                MONITOR_TARGET,
+                BIN_LABEL,
+            ),
         }
     }
 
-    /// Re-reads `owo.toml` when `(mtime, ino)` changed and updates `logger` live via `set_level`.
+    /// Re-reads `owo.toml` when `(mtime, ino, mode)` changed and updates `logger` live via `set_level`.
     pub(crate) fn check_reload(&mut self, logger: Option<&OwoLogger>) {
-        let current_stamp = config_stamp(&self.config_dir);
-        if current_stamp == self.last_stamp {
-            return;
-        }
-        self.last_stamp = current_stamp;
-        let next = load_owo_logging_settings(&self.config_dir).level;
-        if let Some(target_logger) = logger {
-            target_logger.set_level(next);
-        } else if let Some(global) = OwoLogger::global() {
-            global.set_level(next);
-        }
-        if next != self.last_level {
-            self.last_level = next;
-            let mut fields = Map::new();
-            fields.insert("level".into(), Value::String(next.as_str().into()));
-            emit_monitor_log(logger, LogLevel::Info, "config.reloaded", fields);
-        }
+        self.inner.check_reload(logger);
     }
-}
-
-fn config_stamp(config_dir: &Path) -> Option<(SystemTime, u64)> {
-    let meta = fs::symlink_metadata(config_dir.join("owo.toml")).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
-    }
-    Some((meta.modified().ok()?, meta.ino()))
 }
 
 /// Emits a structured JSONL record under target `harness::monitor` (fail-safe `RULE-025`).
@@ -200,25 +55,20 @@ pub(crate) fn emit_monitor_log(
     event: &str,
     fields: Map<String, Value>,
 ) {
-    let active: &OwoLogger = match logger {
-        Some(explicit) => explicit,
-        None => match OwoLogger::global() {
-            Some(global) => global,
-            None => return,
-        },
-    };
-    if let Err(err) = active.log(level, "harness::monitor", event, fields) {
-        warn_sink_once("structured log write failed", &err);
-    }
+    harness_core::logging::emit_log(logger, level, MONITOR_TARGET, event, fields, BIN_LABEL);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use owo_ctl::logging::REDACTED;
+    use harness_core::config::inspect_owo_toml;
+    use harness_core::logging::HARNESS_SERVICE_ID;
+    use owo_ctl::logging::{DEFAULT_MAX_FILE_MB, LoggerConfig, REDACTED};
+    use std::fs;
     use std::io;
-    use std::os::unix::fs::{DirBuilderExt, symlink};
-    use std::time::UNIX_EPOCH;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_test_dir(tag: &str) -> io::Result<PathBuf> {
         let root = std::env::var_os("TMPDIR")
@@ -253,15 +103,16 @@ mod tests {
             &path,
             "schema_version = 1\n[logging]\nlevel = \"warn\"\nmax_file_mb = 20\n[logging.services]\nharness = \"trace\"\n",
         )?;
-        let parsed = load_owo_logging_settings(&dir);
-        assert_eq!(parsed.level, LogLevel::Trace);
-        assert_eq!(parsed.max_file_mb, 20);
+        let parsed = inspect_owo_toml(&dir);
+        assert!(parsed.valid);
+        assert_eq!(parsed.effective_logging_level(), LogLevel::Trace);
+        assert_eq!(parsed.effective_max_file_mb(), 20);
 
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
-        assert_eq!(
-            load_owo_logging_settings(&dir),
-            OwoLoggingSettings::default()
-        );
+        let insecure = inspect_owo_toml(&dir);
+        assert!(!insecure.valid);
+        assert_eq!(insecure.effective_logging_level(), LogLevel::Info);
+        assert_eq!(insecure.effective_max_file_mb(), DEFAULT_MAX_FILE_MB);
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
@@ -284,7 +135,7 @@ mod tests {
         let logger = OwoLogger::new(LoggerConfig {
             service: HARNESS_SERVICE_ID.into(),
             level: LogLevel::Error,
-            log_dir: Some(log_dir.clone()),
+            log_dir: Some(log_dir),
             max_file_bytes: 1024 * 1024,
             max_rotated_files: 2,
             env_override: None,

@@ -42,7 +42,7 @@ _artifact_path_is_valid() {
     return 0
 }
 
-# Expands ${OWO_HOME}, word-bounded $OWO_HOME, and leading ~ / ~/ against HOME, stripping trailing slashes.
+# Expands ${OWO_HOME}, word-bounded $OWO_HOME, leading ~ / ~/, and relative paths against HOME, stripping trailing slashes.
 _artifact_expand_path() {
     local raw="$1"
     local expanded="$raw"
@@ -59,6 +59,8 @@ _artifact_expand_path() {
         case "$expanded" in
             '~') expanded="${home_prefix:-/}" ;;
             '~'/*) expanded="${home_prefix}/${expanded#'~'/}" ;;
+            /*) ;;
+            *) expanded="${home_prefix}/${expanded}" ;;
         esac
     fi
     while [ "${#expanded}" -gt 1 ] && [ "${expanded%"/"}" != "$expanded" ]; do
@@ -92,11 +94,21 @@ _artifact_is_valid_bool() {
     esac
 }
 
-# True when ~/.config/owo/harness.toml is a regular, caller-owned, non-symlink file <= 64 KiB
-# inside a caller-owned, non-symlink directory, with neither group- nor world-writable (policies/security.md §3).
-_artifact_harness_toml_is_safe() {
+# Resolves the OwO config directory (OWO_CONFIG_DIR override or ~/.config/owo).
+_artifact_resolve_config_dir() {
+    if [ -n "${OWO_CONFIG_DIR:-}" ]; then
+        printf '%s' "${OWO_CONFIG_DIR%/}"
+        return 0
+    fi
     [ -n "${HOME:-}" ] || return 1
-    local cfg_dir="${HOME%/}/.config/owo"
+    printf '%s' "${HOME%/}/.config/owo"
+}
+
+# True when <config_dir>/harness.toml is a regular, caller-owned, non-symlink 0600 file <= 64 KiB
+# inside a caller-owned, non-symlink directory with neither group- nor world-writable (policies/security.md §2–§3).
+_artifact_harness_toml_is_safe() {
+    local cfg_dir
+    cfg_dir="$(_artifact_resolve_config_dir)" || return 1
     local cfg_file="$cfg_dir/harness.toml"
     [ ! -L "$cfg_dir" ] && [ -d "$cfg_dir" ] && [ -O "$cfg_dir" ] || return 1
     [ ! -L "$cfg_file" ] && [ -f "$cfg_file" ] && [ -O "$cfg_file" ] || return 1
@@ -108,7 +120,7 @@ _artifact_harness_toml_is_safe() {
     case "$file_mode" in '' | *[!0-7]*) return 1 ;; esac
     case "$file_size" in '' | *[!0-9]*) return 1 ;; esac
     [ $(( (8#$dir_mode) & 8#22 )) -eq 0 ] || return 1
-    [ $(( (8#$file_mode) & 8#22 )) -eq 0 ] || return 1
+    [ $(( (8#$file_mode) & 8#77 )) -eq 0 ] || return 1
     [ "$file_size" -le 65536 ] || return 1
     return 0
 }
@@ -125,8 +137,9 @@ _artifact_find_tomllib_python() {
     return 1
 }
 
-# Parses [workspace].owo_home and [artifact] keys from ~/.config/owo/harness.toml when schema_version = 1.
-# Uses Python stdlib tomllib; emits allowlisted KEY=VALUE lines and never evaluates shell code.
+# Parses [workspace].owo_home and [artifact] keys from <config_dir>/harness.toml when schema_version = 1.
+# Uses Python stdlib tomllib via artifact_lib.py; emits allowlisted KEY=VALUE lines and never evaluates shell code.
+# artifact_lib.py enforces O_NOFOLLOW + post-open fstat (dev, ino, uid, 0600 mode, <= 64 KiB) parity with harness-core::fs_guard.
 _artifact_read_harness_toml() {
     local cfg_file="$1" py_bin
     py_bin="$(_artifact_find_tomllib_python)" || return 0
@@ -145,7 +158,8 @@ _artifact_load_config() {
     local owo_cli="" cfg_json=""
     local k v
 
-    if _artifact_harness_toml_is_safe; then
+    local cfg_dir=""
+    if _artifact_harness_toml_is_safe && cfg_dir="$(_artifact_resolve_config_dir)"; then
         while IFS='=' read -r k v; do
             v="${v%$'\r'}"
             case "$k" in
@@ -156,7 +170,7 @@ _artifact_load_config() {
                 STRICT_CSP) toml_strict_csp="$v" ;;
             esac
         done <<EOF
-$(_artifact_read_harness_toml "${HOME%/}/.config/owo/harness.toml" 2>/dev/null || true)
+$(_artifact_read_harness_toml "${cfg_dir}/harness.toml" 2>/dev/null || true)
 EOF
     fi
 

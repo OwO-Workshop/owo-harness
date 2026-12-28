@@ -25,6 +25,7 @@ use crate::{
 pub(crate) const TRACK: usize = 8;
 
 /// Renders the full 8-panel dashboard and footer bar into `frame`.
+// Why: passes independently owned per-frame telemetry references directly into Ratatui layout rendering.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(
     frame: &mut Frame,
@@ -109,7 +110,8 @@ pub(crate) fn draw_agent_usage(frame: &mut Frame, area: Rect, usage_file: Option
     // saturating_sub + max(0) - future or extreme timestamps clamp age to zero instead of overflowing
     let age = usage
         .as_ref()
-        .map_or(0, |row| epoch().saturating_sub(row.ts).max(0));
+        .and_then(|row| row.epoch)
+        .map_or(0, |ts| epoch().saturating_sub(ts).max(0));
     let title = if age > USAGE_STALE_SECS {
         format!(" AGENT USAGE  (stale {}m) ", age / 60)
     } else {
@@ -135,14 +137,19 @@ pub(crate) fn draw_agent_usage(frame: &mut Frame, area: Rect, usage_file: Option
 
     let [five, seven, _, pace] = Layout::vertical([Constraint::Length(1); 4]).areas(inner);
     frame.render_widget(
-        usage_gauge("5h", usage.five_pct, usage.five_reset.as_deref(), no_color),
+        usage_gauge(
+            "5h",
+            usage.five_hour_pct,
+            usage.five_hour_reset.as_deref(),
+            no_color,
+        ),
         five,
     );
     frame.render_widget(
         usage_gauge(
             "7d",
-            usage.seven_pct,
-            usage.seven_reset.as_deref(),
+            usage.seven_day_pct,
+            usage.seven_day_reset.as_deref(),
             no_color,
         ),
         seven,

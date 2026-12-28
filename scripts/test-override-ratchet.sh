@@ -57,14 +57,20 @@ if python3 "$checker" --repo-root "$fx_breach" >/dev/null 2>&1; then
     exit 1
 fi
 
-# 3. Unallowlisted hand-rolled TOML parser fails closed
-fx_toml="$tmp_dir/toml"
-make_fixture "$fx_toml"
-printf 'fn strip_toml_comment(s: &str) -> &str { s }\n' > "$fx_toml/tools/monitor/src/extra.rs"
-if python3 "$checker" --repo-root "$fx_toml" >/dev/null 2>&1; then
-    echo "FAIL: expected unallowlisted TOML parser to fail" >&2
-    exit 1
-fi
+# 3. Unallowlisted hand-rolled TOML parser fails closed (including evasive names)
+for fn_decl in \
+    'fn strip_toml_comment(s: &str) -> &str { s }' \
+    'fn strip_inline_comment(s: &str) -> &str { s }' \
+    'fn extract_custom_toml(s: &str) -> &str { s }' \
+    'fn extract_logging_settings(s: &str) -> &str { s }'; do
+    fx_toml="$tmp_dir/toml-$$-${RANDOM:-0}"
+    make_fixture "$fx_toml"
+    printf '%s\n' "$fn_decl" > "$fx_toml/tools/monitor/src/extra.rs"
+    if python3 "$checker" --repo-root "$fx_toml" >/dev/null 2>&1; then
+        echo "FAIL: expected unallowlisted TOML parser to fail: $fn_decl" >&2
+        exit 1
+    fi
+done
 
 # 4. tomllib-based shell parser is NOT flagged and triggers ratchet-down hint
 fx_hint="$tmp_dir/hint"

@@ -51,9 +51,9 @@ def stop(process):
 
 
 def replay(root, core):
-    tools = Path(__file__).resolve().parents[2]
-    monitor = tools / "monitor/target/debug/owo-monitor"
-    daemon = tools / "mcp/target/debug/owo-harness-mcp"
+    repo_root = Path(__file__).resolve().parents[3]
+    monitor = repo_root / "target/debug/owo-monitor"
+    daemon = repo_root / "target/debug/owo-harness-mcp"
     cli = core / "owo"
     sock = root / "owod.sock"
     private = root / "control.sock"

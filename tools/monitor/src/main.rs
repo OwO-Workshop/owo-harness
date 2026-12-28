@@ -25,11 +25,14 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use harness_core::usage::{USAGE_STALE_SECS, UsageSummary, read_usage_summary};
+#[cfg(test)]
+use harness_core::usage::parse_usage_summary;
 #[cfg(test)]
 use ratatui::style::{Color, Modifier, Style};
 use sysinfo::{Disks, Pid, ProcessesToUpdate, System};
 
-use sessions::{Sessions, obj_get, parse_json, scan_sessions};
+use sessions::{Sessions, parse_json, scan_sessions};
 
 use config::*;
 use snapshot::collect_snapshot_json;
@@ -77,9 +80,6 @@ const FRAME_MS: u128 = 400;
 /// Minimum seconds between re-reads of `$OWO_HOME/cache/usage.txt`.
 const USAGE_POLL_SECS: i64 = 10;
 
-/// Age in seconds after which cached agent usage is labelled `(stale <n>m)`.
-const USAGE_STALE_SECS: i64 = 300;
-
 /// Minimum combined network throughput (bytes/sec) required for a process row to appear.
 const MIN_NET_RATE_BPS: f64 = 512.0;
 
@@ -108,23 +108,6 @@ pub(crate) struct SiliconMetrics {
     pub(crate) compressed_mem_bytes: Option<u64>,
 }
 
-
-/// Cached plan-usage snapshot parsed from `$OWO_HOME/cache/usage.txt`.
-#[derive(Clone, Debug, PartialEq)]
-struct Usage {
-    /// Unix epoch seconds when the statusline wrote the row.
-    ts: i64,
-    /// 5-hour quota usage percentage, if present and parseable.
-    five_pct: Option<f32>,
-    /// Human-readable countdown until the 5-hour window resets, if present.
-    five_reset: Option<String>,
-    /// 7-day quota usage percentage, if present and parseable.
-    seven_pct: Option<f32>,
-    /// Human-readable countdown until the 7-day window resets, if present.
-    seven_reset: Option<String>,
-    /// Even-burn pace delta (`+` slack, `-` over-burning), if present and parseable.
-    pace: Option<i32>,
-}
 
 /// Keep-awake ownership established once at startup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,19 +158,19 @@ fn main() -> std::io::Result<()> {
     let env_home = env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
-    let harness = env_home
+    let harness = resolve_config_dir()
         .as_deref()
-        .map(load_harness_config)
+        .map(load_harness_config_from_dir)
         .unwrap_or_default();
-    let home = env_home.unwrap_or_else(|| PathBuf::from("/"));
+    let home = env_home.clone().unwrap_or_else(|| PathBuf::from("/"));
     let mut log_reloader = logging::LiveLoggingReloader::init(&home);
 
     let owo_home = resolve_owo_home(harness.workspace.owo_home.as_deref());
     let machine = load_machine_config(owo_home.as_deref());
-    let usage_tsv_path = resolve_usage_tsv_path(
+    let usage_tsv_path = harness_core::paths::resolve_usage_tsv_path(
         harness.monitor.usage_tsv_path.as_deref(),
         owo_home.as_deref(),
-        &home,
+        env_home.as_deref(),
     );
 
     let projects_override = env::var("OWO_PROJECTS_DIR").ok();
@@ -205,6 +188,7 @@ fn main() -> std::io::Result<()> {
     let _keep_awake_handle = init_keep_awake(
         harness.monitor.keep_awake,
         harness.monitor.skip_keep_awake_in_mux,
+        harness.workspace.owo_home.as_deref(),
     );
 
     let projects_display = display_root_label(&projects_dir, &home);
@@ -305,7 +289,11 @@ fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 
 /// Establishes keep-awake for this session, delegating to OwO Mux when already active.
-fn init_keep_awake(keep_awake: bool, skip_in_mux: bool) -> KeepAwakeHandle {
+fn init_keep_awake(
+    keep_awake: bool,
+    skip_in_mux: bool,
+    config_owo_home: Option<&str>,
+) -> KeepAwakeHandle {
     if !keep_awake {
         let _ = AWAKE.set(KeepAwakeState::Inactive);
         return KeepAwakeHandle {
@@ -321,7 +309,7 @@ fn init_keep_awake(keep_awake: bool, skip_in_mux: bool) -> KeepAwakeHandle {
         term_program.as_deref(),
         skip_in_mux,
         is_ssh,
-        probe_mux_keep_alive_active,
+        || probe_mux_keep_alive_active(config_owo_home),
     ) {
         let _ = AWAKE.set(KeepAwakeState::DelegatedToMux);
         KeepAwakeHandle {
@@ -348,8 +336,8 @@ where
 }
 
 /// Queries `owo mux status` over `owod.sock` and returns `true` only when Mux caffeine is active.
-pub(crate) fn probe_mux_keep_alive_active() -> bool {
-    let Some(owo_bin) = resolve_owo_cli_bin() else {
+pub(crate) fn probe_mux_keep_alive_active(config_owo_home: Option<&str>) -> bool {
+    let Some(owo_bin) = resolve_owo_cli_bin(config_owo_home) else {
         return false;
     };
     let Ok(output) = Command::new(owo_bin)
@@ -370,10 +358,17 @@ fn parse_mux_keep_alive_enabled(json: &str) -> bool {
     let Some(serde_json::Value::Object(ref fields)) = parse_json(json) else {
         return false;
     };
-    if let Some(caffeine) = obj_get(fields, "caffeine") {
-        return matches!(caffeine, serde_json::Value::Object(cf) if matches!(obj_get(cf, "active"), Some(serde_json::Value::Bool(true))));
+    if let Some(caffeine) = fields.get("caffeine") {
+        return caffeine
+            .as_object()
+            .and_then(|cf| cf.get("active"))
+            .and_then(serde_json::Value::as_bool)
+            == Some(true);
     }
-    matches!(obj_get(fields, "enabled"), Some(serde_json::Value::Bool(true)))
+    fields
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
 }
 
 /// Formats the keep-awake footer segment for `state`.
@@ -628,8 +623,8 @@ fn rate_of(rates: &NetRates, pid: Pid) -> (f64, f64) {
 
 
 /// Polls the configured usage TSV file at most every 10 seconds, keeping the last valid row.
-fn agent_usage(usage_file: Option<&Path>) -> Option<Usage> {
-    static LAST: Mutex<(i64, Option<Usage>)> = Mutex::new((0, None));
+fn agent_usage(usage_file: Option<&Path>) -> Option<UsageSummary> {
+    static LAST: Mutex<(i64, Option<UsageSummary>)> = Mutex::new((0, None));
     let now = epoch();
     let mut last = lock_recover(&LAST);
     // saturating_sub - clock step backwards stays below USAGE_POLL_SECS rather than overflowing
@@ -642,61 +637,9 @@ fn agent_usage(usage_file: Option<&Path>) -> Option<Usage> {
     last.1.clone()
 }
 
-/// Maximum accepted size for the 6-column usage TSV file (`RULE-025`).
-const MAX_USAGE_TSV_BYTES: u64 = 4096;
-
-/// Reads and parses the configured usage TSV file fail-closed (refusing symlinks,
-/// non-regular files, oversized files, and group/world-writable files).
-fn read_usage(usage_file: Option<&Path>) -> Option<Usage> {
-    let path = usage_file?;
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_USAGE_TSV_BYTES {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o022 != 0 {
-            return None;
-        }
-    }
-    parse_usage(&fs::read_to_string(path).ok()?)
-}
-
-/// Returns `$OWO_HOME/cache/usage.txt` when `$OWO_HOME` is resolved.
-fn usage_path(owo_home: Option<&Path>) -> Option<PathBuf> {
-    Some(owo_home?.join("cache").join("usage.txt"))
-}
-
-/// Parses a finite `f32` metric field, returning `None` on blank, invalid, or non-finite values.
-fn parse_finite_f32(raw: &str) -> Option<f32> {
-    let parsed = raw.trim().parse::<f32>().ok()?;
-    parsed.is_finite().then_some(parsed)
-}
-
-/// Returns a trimmed non-empty string field, or `None` when blank.
-fn non_empty_trimmed(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-/// Parses one statusline cache row: `<epoch>\t<5h %>\t<5h reset>\t<7d %>\t<7d reset>\t<pace>`.
-/// Trims only `\r`/`\n` so trailing empty tab fields are preserved as `None`.
-/// Requires at least 6 tab-separated fields and a valid `epoch`.
-fn parse_usage(raw: &str) -> Option<Usage> {
-    let line = raw.trim_end_matches(['\r', '\n']);
-    let fields: Vec<&str> = line.split('\t').collect();
-    if fields.len() < 6 {
-        return None;
-    }
-    Some(Usage {
-        ts: fields[0].trim().parse::<i64>().ok()?,
-        five_pct: parse_finite_f32(fields[1]),
-        five_reset: non_empty_trimmed(fields[2]),
-        seven_pct: parse_finite_f32(fields[3]),
-        seven_reset: non_empty_trimmed(fields[4]),
-        pace: fields[5].trim().parse::<i32>().ok(),
-    })
+/// Reads and parses the configured usage TSV file fail-closed via `harness_core::usage`.
+pub(crate) fn read_usage(usage_file: Option<&Path>) -> Option<UsageSummary> {
+    read_usage_summary(usage_file?, epoch())
 }
 
 /// Returns current Unix epoch seconds, or `0` if the system clock precedes the Unix epoch.
@@ -907,54 +850,61 @@ UNQUOTED_VALUE=ignored
     #[test]
     fn parses_full_and_partial_usage_rows() {
         assert_eq!(
-            parse_usage("100\t27\t1h31m\t18\t6d5h\t-7\n"),
-            Some(Usage {
-                ts: 100,
-                five_pct: Some(27.0),
-                five_reset: Some("1h31m".to_string()),
-                seven_pct: Some(18.0),
-                seven_reset: Some("6d5h".to_string()),
+            parse_usage_summary("100\t27\t1h31m\t18\t6d5h\t-7\n", 150),
+            Some(UsageSummary {
+                epoch: Some(100),
+                five_hour_pct: Some(27.0),
+                five_hour_reset: Some("1h31m".to_string()),
+                seven_day_pct: Some(18.0),
+                seven_day_reset: Some("6d5h".to_string()),
                 pace: Some(-7),
+                stale: false,
             })
         );
 
         assert_eq!(
-            parse_usage("1700000000\t32\t3h\t5\t6d\t\n"),
-            Some(Usage {
-                ts: 1_700_000_000,
-                five_pct: Some(32.0),
-                five_reset: Some("3h".to_string()),
-                seven_pct: Some(5.0),
-                seven_reset: Some("6d".to_string()),
+            parse_usage_summary("1700000000\t32\t3h\t5\t6d\t\n", 1_700_000_600),
+            Some(UsageSummary {
+                epoch: Some(1_700_000_000),
+                five_hour_pct: Some(32.0),
+                five_hour_reset: Some("3h".to_string()),
+                seven_day_pct: Some(5.0),
+                seven_day_reset: Some("6d".to_string()),
                 pace: None,
+                stale: false,
             })
         );
 
         assert_eq!(
-            parse_usage("100\tabc\t\t18\t\tnot-int\r\n"),
-            Some(Usage {
-                ts: 100,
-                five_pct: None,
-                five_reset: None,
-                seven_pct: Some(18.0),
-                seven_reset: None,
+            parse_usage_summary("100\tabc\t\t18\t--\tnot-int\r\n", 150),
+            Some(UsageSummary {
+                epoch: Some(100),
+                five_hour_pct: None,
+                five_hour_reset: None,
+                seven_day_pct: Some(18.0),
+                seven_day_reset: None,
                 pace: None,
+                stale: false,
             })
         );
         assert_eq!(
-            parse_usage("100\t\t\t\t\t\n"),
-            Some(Usage {
-                ts: 100,
-                five_pct: None,
-                five_reset: None,
-                seven_pct: None,
-                seven_reset: None,
+            parse_usage_summary("100\t\t\t\t\t\n", 150),
+            Some(UsageSummary {
+                epoch: Some(100),
+                five_hour_pct: None,
+                five_hour_reset: None,
+                seven_day_pct: None,
+                seven_day_reset: None,
                 pace: None,
+                stale: false,
             })
         );
 
-        assert_eq!(parse_usage("100\t27\t1h31m\n"), None);
-        assert_eq!(parse_usage("bad-epoch\t27\t1h31m\t18\t6d5h\t-7\n"), None);
+        assert_eq!(parse_usage_summary("100\t27\t1h31m\n", 150), None);
+        assert_eq!(
+            parse_usage_summary("bad-epoch\t27\t1h31m\t18\t6d5h\t-7\n", 150),
+            None
+        );
     }
 
     #[test]
@@ -1044,6 +994,7 @@ UNQUOTED_VALUE=ignored
     }
 
     #[test]
+    // Why: poisoning a `std::sync::Mutex` in a test requires panicking while holding the guard.
     #[allow(clippy::panic)]
     fn recovers_poisoned_mutex_lock_without_panicking() {
         let mutex = Arc::new(Mutex::new(42_u64));
@@ -1075,18 +1026,20 @@ UNQUOTED_VALUE=ignored
     }
 
     #[test]
-    #[allow(clippy::panic)]
     fn decides_when_to_skip_keep_awake_in_owo_mux() {
         let mut probed = false;
         assert!(should_skip_keep_awake(Some("OwO-Mux"), true, false, || { probed = true; true }));
         assert!(probed);
         assert!(!should_skip_keep_awake(Some("OwO-Mux"), true, false, || false));
         // Legacy unhyphenated value, other terminals, SSH, or disabled config must never probe.
-        assert!(!should_skip_keep_awake(Some("OwOMux"), true, false, || panic!("retired OwOMux")));
-        assert!(!should_skip_keep_awake(Some("Apple_Terminal"), true, false, || panic!("outside Mux")));
-        assert!(!should_skip_keep_awake(None, true, false, || panic!("unset TERM_PROGRAM")));
-        assert!(!should_skip_keep_awake(Some("OwO-Mux"), false, false, || panic!("disabled")));
-        assert!(!should_skip_keep_awake(Some("OwO-Mux"), true, true, || panic!("over SSH")));
+        for (term, skip, ssh) in [
+            (Some("OwOMux"), true, false), (Some("Apple_Terminal"), true, false),
+            (None, true, false), (Some("OwO-Mux"), false, false), (Some("OwO-Mux"), true, true),
+        ] {
+            let mut unexpected = false;
+            assert!(!should_skip_keep_awake(term, skip, ssh, || { unexpected = true; true }));
+            assert!(!unexpected);
+        }
     }
 
     #[test]
@@ -1108,8 +1061,6 @@ UNQUOTED_VALUE=ignored
         assert!(parse_mux_keep_alive_enabled(r#"{"headline":"☕ awake — active","enabled":true}"#));
         assert!(!parse_mux_keep_alive_enabled("not json"));
     }
-
-
     #[test]
     fn formats_awake_footer_for_each_state() {
         assert_eq!(
@@ -1122,6 +1073,4 @@ UNQUOTED_VALUE=ignored
         );
         assert_eq!(format_awake_footer(KeepAwakeState::Inactive, 90), "");
     }
-
-
 }

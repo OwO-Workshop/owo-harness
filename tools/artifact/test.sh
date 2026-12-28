@@ -432,7 +432,14 @@ check "harness.toml opener=owo-mux routes through Control" contains "$(cat "$mux
 check "harness.toml opener=owo-mux avoids duplicate browser dispatch" [ ! -s "$browser_log" ]
 rm -f "$mux_home/.config/owo/harness.toml"
 
-# Fail-closed security checks: group-writable, world-writable, symlinked harness.toml, and wrong schema_version
+# Fail-closed security checks: 0644, group-writable, world-writable, symlinked harness.toml, and wrong schema_version
+chmod 0644 "$cfg_toml"
+set +e
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Mode 0644" "$ext_html" > /dev/null 2>&1
+m644_rc=$?
+set -e
+check "0644 harness.toml fails closed to strict_csp=true" [ "$m644_rc" -ne 0 ]
+
 chmod 0620 "$cfg_toml"
 set +e
 env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Group Writable" "$ext_html" > /dev/null 2>&1
@@ -568,10 +575,37 @@ strict_csp = false
 EOF
 chmod 0600 "$cfg_toml"
 set +e
-env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Zone B" "$ext_html" > /dev/null 2>&1
-zb_rc=$?
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Zone B True" "$ext_html" > /dev/null 2>&1
+zb_true_rc=$?
 set -e
-check "workspace.auto_execute_in_zone_b=true fails closed" [ "$zb_rc" -ne 0 ]
+check "workspace.auto_execute_in_zone_b=true is accepted (matches harness-core)" [ "$zb_true_rc" -eq 0 ]
+
+cat > "$cfg_toml" <<'EOF'
+schema_version = 1
+[workspace]
+auto_execute_in_zone_b = "yes"
+[artifact]
+strict_csp = false
+EOF
+chmod 0600 "$cfg_toml"
+set +e
+env -i HOME="$cfg_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Zone B Invalid" "$ext_html" > /dev/null 2>&1
+zb_bad_rc=$?
+set -e
+check "non-boolean workspace.auto_execute_in_zone_b fails closed" [ "$zb_bad_rc" -ne 0 ]
+
+# OWO_CONFIG_DIR override is honored (parity with harness-core::paths::resolve_config_dir)
+alt_cfg_dir="$scratch_folder/alt-cfg"
+mkdir -p "$alt_cfg_dir"
+chmod 0700 "$alt_cfg_dir"
+cat > "$alt_cfg_dir/harness.toml" <<'EOF'
+schema_version = 1
+[artifact]
+history_dir = "~/from-owo-config-dir"
+EOF
+chmod 0600 "$alt_cfg_dir/harness.toml"
+env -i HOME="$cfg_home" OWO_CONFIG_DIR="$alt_cfg_dir" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Alt Cfg" "$scratch_folder/page.html" > /dev/null 2>&1
+check "OWO_CONFIG_DIR overrides ~/.config/owo for harness.toml" cmp -s "$scratch_folder/page.html" "$cfg_home/from-owo-config-dir/alt-cfg.html"
 
 cat > "$cfg_toml" <<'EOF'
 schema_version = 1

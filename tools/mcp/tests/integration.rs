@@ -12,6 +12,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
 use owo_harness_mcp::ctl::build_ability_manifest;
 use owo_harness_mcp::error::HarnessError;
 use owo_harness_mcp::security::{
@@ -921,6 +923,45 @@ fn fuzz_tier4_argument_injection_traversal_oversized_arrays_and_rule036_zero_pan
     assert!(updated_ml.contains("project_markers = [\".git\", \"Cargo.toml\"]"));
     assert!(!updated_ml.contains("\"docs\""));
     assert!(updated_ml.contains("keep_awake = true"));
+
+    // 8. Truncated < 6-column usage TSV fails closed (None) and concurrent keep_awake toggles serialize under flock.
+    assert_eq!(
+        owo_harness_mcp::state::parse_usage_summary("1700000000\t25\t2h\n", 1_700_000_600),
+        None
+    );
+    let toggle_dir = tmp.path().join("toggle_cfg");
+    fs::create_dir_all(&toggle_dir)?;
+    fs::set_permissions(&toggle_dir, fs::Permissions::from_mode(0o700))?;
+    let toggle_toml = toggle_dir.join("harness.toml");
+    fs::write(&toggle_toml, "schema_version = 1\n[monitor]\nkeep_awake = true\n")?;
+    fs::set_permissions(&toggle_toml, fs::Permissions::from_mode(0o600))?;
+    let toggle_ctx = Arc::new(HarnessContext::new(
+        tmp.path().join("owo_home"),
+        toggle_dir.clone(),
+        None,
+    ));
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let c = Arc::clone(&toggle_ctx);
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            b.wait();
+            c.execute_tool("owo_harness_keep_awake", &json!({ "action": "toggle" }))
+        }));
+    }
+    let mut states = Vec::new();
+    for h in handles {
+        let res = h.join().map_err(|_| "toggle worker panicked")??;
+        states.push(
+            res.get("configured_enabled")
+                .and_then(Value::as_bool)
+                .ok_or("missing bool")?,
+        );
+    }
+    states.sort();
+    assert_eq!(states, vec![false, true]);
+    assert_eq!(inspect_harness_toml(&toggle_dir).keep_awake, Some(true));
 
     Ok(())
 }
