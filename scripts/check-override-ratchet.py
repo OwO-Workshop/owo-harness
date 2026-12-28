@@ -166,57 +166,99 @@ def find_hand_rolled_toml_parsers(repo_root: pathlib.Path) -> list[str]:
     return found
 
 
-def validate_non_neg_int(config: dict, key: str, config_path: pathlib.Path) -> int | None:
+def make_breach(code: str, summary: str, cause: str, remediation_hint: str) -> dict[str, str]:
+    """Builds one PROG-012 breach object."""
+    return {
+        "code": code,
+        "summary": summary,
+        "cause": cause,
+        "remediation_hint": remediation_hint,
+    }
+
+
+def emit_json(
+    ok: bool,
+    metrics: dict,
+    ceilings: dict,
+    breaches: list[dict[str, str]],
+    hints: list[str],
+) -> None:
+    """Writes one JSON result object to stdout."""
+    json.dump(
+        {
+            "ok": ok,
+            "metrics": metrics,
+            "ceilings": ceilings,
+            "breaches": breaches,
+            "hints": hints,
+        },
+        sys.stdout,
+    )
+    sys.stdout.write("\n")
+
+
+def validate_non_neg_int(
+    config: dict, key: str, config_path: pathlib.Path, json_mode: bool = False
+) -> int | None:
     """Validates that `config[key]` is a non-negative integer (excluding bool)."""
     value = config.get(key)
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        print(
-            f"error: invalid `{key}` in {config_path} (expected non-negative int)",
-            file=sys.stderr,
-        )
+        if not json_mode:
+            print(
+                f"error: invalid `{key}` in {config_path} (expected non-negative int)",
+                file=sys.stderr,
+            )
         return None
     return value
 
 
-def validate_string(config: dict, key: str, config_path: pathlib.Path) -> str | None:
+def validate_string(
+    config: dict, key: str, config_path: pathlib.Path, json_mode: bool = False
+) -> str | None:
     """Validates that `config[key]` is a non-empty string."""
     value = config.get(key)
     if not isinstance(value, str) or not value:
-        print(
-            f"error: invalid `{key}` in {config_path} (expected non-empty string)",
-            file=sys.stderr,
-        )
+        if not json_mode:
+            print(
+                f"error: invalid `{key}` in {config_path} (expected non-empty string)",
+                file=sys.stderr,
+            )
         return None
     return value
 
 
-def validate_string_list(config: dict, key: str, config_path: pathlib.Path) -> list[str] | None:
+def validate_string_list(
+    config: dict, key: str, config_path: pathlib.Path, json_mode: bool = False
+) -> list[str] | None:
     """Validates that `config[key]` is a list of non-empty strings."""
     value = config.get(key)
     if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
-        print(
-            f"error: invalid `{key}` in {config_path} (expected list of non-empty strings)",
-            file=sys.stderr,
-        )
+        if not json_mode:
+            print(
+                f"error: invalid `{key}` in {config_path} (expected list of non-empty strings)",
+                file=sys.stderr,
+            )
         return None
     return value
 
 
-def measure_loc(repo_root: pathlib.Path, rel_path: str) -> int | None:
+def measure_loc(repo_root: pathlib.Path, rel_path: str, json_mode: bool = False) -> int | None:
     """Returns line count of `repo_root / rel_path`, or None on error."""
     full_path = repo_root / rel_path
     if not full_path.is_file():
-        print(f"error: tracked file missing: {rel_path}", file=sys.stderr)
+        if not json_mode:
+            print(f"error: tracked file missing: {rel_path}", file=sys.stderr)
         return None
     try:
         return len(full_path.read_text(encoding="utf-8").splitlines())
     except (OSError, UnicodeDecodeError) as err:
-        print(f"error: failed to read {rel_path}: {err}", file=sys.stderr)
+        if not json_mode:
+            print(f"error: failed to read {rel_path}: {err}", file=sys.stderr)
         return None
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    """Parses CLI flags for `--repo-root` and `--config`."""
+    """Parses CLI flags for `--repo-root`, `--config`, and `--json`."""
     default_root = pathlib.Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description="ADR-0001 override governance ratchet gate.")
     parser.add_argument(
@@ -231,12 +273,18 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help="Path to override-ceiling.json (defaults to <repo-root>/scripts/override-ceiling.json).",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit one JSON result object on stdout.",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Runs all three ADR-0001 override governance ratchet checks."""
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    json_mode = bool(args.json)
     repo_root = args.repo_root.resolve()
     config_path = (
         args.config.resolve()
@@ -244,21 +292,52 @@ def main(argv: list[str] | None = None) -> int:
         else (repo_root / "scripts" / "override-ceiling.json")
     )
 
+    def finish_error(code: int, breaches: list[dict[str, str]], ceilings: dict | None = None) -> int:
+        if json_mode:
+            emit_json(False, {}, ceilings or {}, breaches, [])
+        return code
+
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as err:
-        print(f"error: failed to read {config_path}: {err}", file=sys.stderr)
-        return 2
+        if not json_mode:
+            print(f"error: failed to read {config_path}: {err}", file=sys.stderr)
+        return finish_error(
+            2,
+            [
+                make_breach(
+                    "config_read_error",
+                    f"failed to read {config_path}",
+                    str(err),
+                    "Restore a readable override-ceiling.json object and rerun the checker.",
+                )
+            ],
+        )
 
     if not isinstance(config, dict):
-        print(f"error: {config_path} must contain a JSON object", file=sys.stderr)
-        return 2
+        if not json_mode:
+            print(f"error: {config_path} must contain a JSON object", file=sys.stderr)
+        return finish_error(
+            2,
+            [
+                make_breach(
+                    "config_not_object",
+                    f"{config_path} must contain a JSON object",
+                    f"loaded {type(config).__name__}",
+                    "Replace the ceiling file with a JSON object of ADR-0001 keys.",
+                )
+            ],
+        )
 
-    monitor_path = validate_string(config, "monitor_main_path", config_path)
-    max_monitor = validate_non_neg_int(config, "max_monitor_main_loc", config_path)
-    guard_paths = validate_string_list(config, "inline_python_guard_paths", config_path)
-    max_inline_py = validate_non_neg_int(config, "max_inline_python_guard_loc", config_path)
-    toml_allowlist = validate_string_list(config, "hand_rolled_toml_parser_allowlist", config_path)
+    monitor_path = validate_string(config, "monitor_main_path", config_path, json_mode)
+    max_monitor = validate_non_neg_int(config, "max_monitor_main_loc", config_path, json_mode)
+    guard_paths = validate_string_list(config, "inline_python_guard_paths", config_path, json_mode)
+    max_inline_py = validate_non_neg_int(
+        config, "max_inline_python_guard_loc", config_path, json_mode
+    )
+    toml_allowlist = validate_string_list(
+        config, "hand_rolled_toml_parser_allowlist", config_path, json_mode
+    )
 
     if any(
         val is None
@@ -270,30 +349,103 @@ def main(argv: list[str] | None = None) -> int:
             toml_allowlist,
         )
     ):
-        return 2
+        invalid_breaches = []
+        expected = {
+            "monitor_main_path": "non-empty string",
+            "max_monitor_main_loc": "non-negative int",
+            "inline_python_guard_paths": "list of non-empty strings",
+            "max_inline_python_guard_loc": "non-negative int",
+            "hand_rolled_toml_parser_allowlist": "list of non-empty strings",
+        }
+        loaded = {
+            "monitor_main_path": monitor_path,
+            "max_monitor_main_loc": max_monitor,
+            "inline_python_guard_paths": guard_paths,
+            "max_inline_python_guard_loc": max_inline_py,
+            "hand_rolled_toml_parser_allowlist": toml_allowlist,
+        }
+        for key, value in loaded.items():
+            if value is None:
+                invalid_breaches.append(
+                    make_breach(
+                        "invalid_config",
+                        f"invalid `{key}` in {config_path}",
+                        f"expected {expected[key]}",
+                        f"Set `{key}` in override-ceiling.json to a {expected[key]}.",
+                    )
+                )
+        return finish_error(2, invalid_breaches, config)
 
     assert monitor_path is not None and max_monitor is not None
     assert guard_paths is not None and max_inline_py is not None
     assert toml_allowlist is not None
 
-    monitor_loc = measure_loc(repo_root, monitor_path)
+    ceilings = {
+        "monitor_main_path": monitor_path,
+        "max_monitor_main_loc": max_monitor,
+        "inline_python_guard_paths": guard_paths,
+        "max_inline_python_guard_loc": max_inline_py,
+        "hand_rolled_toml_parser_allowlist": toml_allowlist,
+    }
+
+    monitor_loc = measure_loc(repo_root, monitor_path, json_mode)
     if monitor_loc is None:
-        return 2
+        missing = not (repo_root / monitor_path).is_file()
+        return finish_error(
+            2,
+            [
+                make_breach(
+                    "missing_file" if missing else "read_error",
+                    (
+                        f"tracked file missing: {monitor_path}"
+                        if missing
+                        else f"failed to read {monitor_path}"
+                    ),
+                    monitor_path,
+                    "Restore the tracked monitor main file named by monitor_main_path.",
+                )
+            ],
+            ceilings,
+        )
 
     inline_py_total = 0
     scanned_scripts = find_production_executable_scripts(repo_root)
     scanned_rel = {path.relative_to(repo_root).as_posix() for path in scanned_scripts}
     for rel_path in guard_paths:
         if rel_path not in scanned_rel and not (repo_root / rel_path).is_file():
-            print(f"error: guard file missing: {rel_path}", file=sys.stderr)
-            return 2
+            if not json_mode:
+                print(f"error: guard file missing: {rel_path}", file=sys.stderr)
+            return finish_error(
+                2,
+                [
+                    make_breach(
+                        "missing_file",
+                        f"guard file missing: {rel_path}",
+                        rel_path,
+                        "Restore the listed guard file or remove it from inline_python_guard_paths.",
+                    )
+                ],
+                ceilings,
+            )
     for full_path in scanned_scripts:
         rel_path = full_path.relative_to(repo_root).as_posix()
         try:
             source = full_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as err:
-            print(f"error: failed to read {rel_path}: {err}", file=sys.stderr)
-            return 2
+            if not json_mode:
+                print(f"error: failed to read {rel_path}: {err}", file=sys.stderr)
+            return finish_error(
+                2,
+                [
+                    make_breach(
+                        "read_error",
+                        f"failed to read {rel_path}",
+                        str(err),
+                        "Fix file permissions or encoding so the checker can read the script.",
+                    )
+                ],
+                ceilings,
+            )
         inline_py_total += count_inline_python_loc(source)
 
     found_toml = find_hand_rolled_toml_parsers(repo_root)
@@ -301,10 +453,26 @@ def main(argv: list[str] | None = None) -> int:
 
     errors: list[str] = []
     hints: list[str] = []
+    breaches: list[dict[str, str]] = []
+    metrics = {
+        "monitor_main_loc": monitor_loc,
+        "inline_python_guard_loc": inline_py_total,
+        "toml_parser_count": len(found_toml),
+        "toml_parsers": found_toml,
+    }
 
     def check_ceiling(label: str, key: str, actual: int, limit: int) -> None:
         if actual > limit:
-            errors.append(f"{label} ceiling breach: {actual} exceeds {key} ({limit})")
+            summary = f"{label} ceiling breach: {actual} exceeds {key} ({limit})"
+            errors.append(summary)
+            breaches.append(
+                make_breach(
+                    "ceiling_breach",
+                    summary,
+                    f"{key} measured {actual} against ceiling {limit}",
+                    f"Reduce {label} to {limit} or below; do not raise {key}.",
+                )
+            )
         elif actual < limit:
             hints.append(f"ratchet-down hint: lower {key} from {limit} to {actual}")
 
@@ -315,9 +483,18 @@ def main(argv: list[str] | None = None) -> int:
 
     for rel_path in found_toml:
         if rel_path not in toml_allow_set:
-            errors.append(
+            summary = (
                 f"hand-rolled TOML parser allowlist breach: `{rel_path}` "
                 f"(not in hand_rolled_toml_parser_allowlist)"
+            )
+            errors.append(summary)
+            breaches.append(
+                make_breach(
+                    "allowlist_breach",
+                    summary,
+                    rel_path,
+                    "Replace the hand-rolled parser with tomllib or add an accepted ADR allowlist entry.",
+                )
             )
     found_toml_set = set(found_toml)
     for rel_path in toml_allowlist:
@@ -327,10 +504,17 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     if errors:
-        print("override-ratchet failed (ADR-0001):", file=sys.stderr)
-        for err in errors:
-            print(f"  - {err}", file=sys.stderr)
+        if json_mode:
+            emit_json(False, metrics, ceilings, breaches, hints)
+        else:
+            print("override-ratchet failed (ADR-0001):", file=sys.stderr)
+            for err in errors:
+                print(f"  - {err}", file=sys.stderr)
         return 1
+
+    if json_mode:
+        emit_json(True, metrics, ceilings, [], hints)
+        return 0
 
     print(
         f"override-ratchet ok: monitor_main={monitor_loc}/{max_monitor}, "

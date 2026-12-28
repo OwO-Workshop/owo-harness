@@ -169,4 +169,125 @@ for rel in (
         sys.exit(1)
 PY
 
+assert_json_contract() {
+    local label="$1"
+    local expected_exit="$2"
+    local payload="$3"
+    python3 - "$label" "$expected_exit" "$payload" <<'PY'
+import json
+import sys
+
+label, expected_exit, payload = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+try:
+    data = json.loads(payload)
+except json.JSONDecodeError as err:
+    sys.stderr.write(f"FAIL: {label} --json stdout is not valid JSON: {err}\n")
+    sys.exit(1)
+required = ("ok", "metrics", "ceilings", "breaches", "hints")
+missing = [key for key in required if key not in data]
+if missing:
+    sys.stderr.write(f"FAIL: {label} --json missing keys {missing}\n")
+    sys.exit(1)
+if not isinstance(data["metrics"], dict) or not isinstance(data["ceilings"], dict):
+    sys.stderr.write(f"FAIL: {label} --json metrics/ceilings must be objects\n")
+    sys.exit(1)
+if not isinstance(data["breaches"], list) or not isinstance(data["hints"], list):
+    sys.stderr.write(f"FAIL: {label} --json breaches/hints must be lists\n")
+    sys.exit(1)
+for breach in data["breaches"]:
+    if not isinstance(breach, dict):
+        sys.stderr.write(f"FAIL: {label} breach is not an object\n")
+        sys.exit(1)
+    for key in ("code", "summary", "cause", "remediation_hint"):
+        if key not in breach or not isinstance(breach[key], str) or not breach[key]:
+            sys.stderr.write(f"FAIL: {label} breach missing {key}\n")
+            sys.exit(1)
+if expected_exit == 0:
+    if data["ok"] is not True or data["breaches"]:
+        sys.stderr.write(f"FAIL: {label} expected ok true and empty breaches\n")
+        sys.exit(1)
+else:
+    if data["ok"] is not False or not data["breaches"]:
+        sys.stderr.write(f"FAIL: {label} expected ok false and structured breaches\n")
+        sys.exit(1)
+PY
+}
+
+# 12. --json passing fixture
+fx_json_ok="$tmp_dir/json-ok"
+make_fixture "$fx_json_ok"
+json_ok_out="$(python3 "$checker" --repo-root "$fx_json_ok" --json)"
+assert_json_contract "passing fixture" 0 "$json_ok_out"
+python3 - "$json_ok_out" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+assert data["metrics"]["monitor_main_loc"] == 1
+assert data["ceilings"]["max_monitor_main_loc"] == 1
+assert data["hints"] == []
+PY
+
+# 13. --json ceiling breach
+fx_json_breach="$tmp_dir/json-breach"
+make_fixture "$fx_json_breach"
+printf 'fn extra() {}\n' >> "$fx_json_breach/tools/monitor/src/main.rs"
+set +e
+json_breach_out="$(python3 "$checker" --repo-root "$fx_json_breach" --json)"
+json_breach_exit=$?
+set -e
+if [ "$json_breach_exit" -ne 1 ]; then
+    echo "FAIL: expected --json ceiling breach to exit 1, got $json_breach_exit" >&2
+    exit 1
+fi
+assert_json_contract "ceiling breach" 1 "$json_breach_out"
+python3 - "$json_breach_out" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+assert any(item["code"] == "ceiling_breach" for item in data["breaches"])
+PY
+
+# 14. --json ratchet-down hint
+fx_json_hint="$tmp_dir/json-hint"
+make_fixture "$fx_json_hint"
+printf '#!/bin/bash\n_parse_toml() {\n  python3 -c "import tomllib"\n}\n' > "$fx_json_hint/tools/artifact/artifact.sh"
+json_hint_out="$(python3 "$checker" --repo-root "$fx_json_hint" --json)"
+assert_json_contract "ratchet-down hint" 0 "$json_hint_out"
+python3 - "$json_hint_out" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+assert any("tools/artifact/artifact.sh" in hint for hint in data["hints"])
+PY
+
+# 15. --json invalid config
+fx_json_bad="$tmp_dir/json-bad"
+make_fixture "$fx_json_bad"
+printf '{not-json\n' > "$fx_json_bad/scripts/override-ceiling.json"
+set +e
+json_bad_out="$(python3 "$checker" --repo-root "$fx_json_bad" --json)"
+json_bad_exit=$?
+set -e
+if [ "$json_bad_exit" -ne 2 ]; then
+    echo "FAIL: expected --json invalid config to exit 2, got $json_bad_exit" >&2
+    exit 1
+fi
+assert_json_contract "invalid config" 2 "$json_bad_out"
+
+# 16. Default human output stays unchanged when --json is omitted
+human_ok="$(python3 "$checker" --repo-root "$fx_ok")"
+printf '%s\n' "$human_ok" | grep -q 'override-ratchet ok: monitor_main=1/1, inline_py_guards=1/1, toml_parsers=1/1'
+if printf '%s\n' "$human_ok" | grep -q '"ok"'; then
+    echo "FAIL: default human output must not emit JSON" >&2
+    exit 1
+fi
+
+# 17. Live repo --json reports ok
+live_json="$(python3 "$checker" --repo-root "$repo_root" --json)"
+assert_json_contract "live repo" 0 "$live_json"
+
+# 18. main() docstring matches the three enforced checks
+if grep -q 'five ADR-0001' "$checker"; then
+    echo "FAIL: stale five-check docstring remains" >&2
+    exit 1
+fi
+grep -q 'three ADR-0001' "$checker"
+
 echo "test-override-ratchet.sh: all checks passed."
