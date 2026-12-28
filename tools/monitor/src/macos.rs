@@ -654,9 +654,21 @@ impl IoReportAccumulator {
 
     fn finish(self, compressed_mem_bytes: Option<u64>) -> SiliconMetrics {
         SiliconMetrics {
-            e_cluster_pct: (self.e_count > 0).then(|| self.e_sum / self.e_count as f32),
-            p_cluster_pct: (self.p_count > 0).then(|| self.p_sum / self.p_count as f32),
-            gpu_pct: (self.gpu_count > 0).then(|| self.gpu_sum / self.gpu_count as f32),
+            e_cluster_pct: if self.e_count > 0 {
+                Some(self.e_sum / self.e_count as f32)
+            } else {
+                None
+            },
+            p_cluster_pct: if self.p_count > 0 {
+                Some(self.p_sum / self.p_count as f32)
+            } else {
+                None
+            },
+            gpu_pct: if self.gpu_count > 0 {
+                Some(self.gpu_sum / self.gpu_count as f32)
+            } else {
+                None
+            },
             cpu_watts: self.cpu_watts,
             gpu_watts: self.gpu_watts,
             ane_watts: self.ane_watts,
@@ -1052,6 +1064,27 @@ mod tests {
         assert_eq!(metrics.gpu_watts, Some(1.2));
         assert_eq!(metrics.ane_watts, Some(0.3));
         assert_eq!(metrics.compressed_mem_bytes, Some(1024));
+    }
+
+    #[test]
+    fn ioreport_accumulator_zero_and_partial_counts() {
+        let empty = IoReportAccumulator::default().finish(None);
+        assert_eq!(empty.e_cluster_pct, None);
+        assert_eq!(empty.p_cluster_pct, None);
+        assert_eq!(empty.gpu_pct, None);
+        assert_eq!(empty.cpu_watts, None);
+        assert_eq!(empty.gpu_watts, None);
+        assert_eq!(empty.ane_watts, None);
+        assert_eq!(empty.compressed_mem_bytes, None);
+
+        let mut partial = IoReportAccumulator::default();
+        partial.record_residency("CPU Stats", "PCPU0", 50.0);
+        partial.record_residency("CPU Stats", "PCPU1", 70.0);
+        let metrics = partial.finish(Some(512));
+        assert_eq!(metrics.e_cluster_pct, None);
+        assert_eq!(metrics.p_cluster_pct, Some(60.0));
+        assert_eq!(metrics.gpu_pct, None);
+        assert_eq!(metrics.compressed_mem_bytes, Some(512));
     }
 
     #[test]
