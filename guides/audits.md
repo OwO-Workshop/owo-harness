@@ -11,6 +11,22 @@ Rule IDs: see `rules/AGENTS.md` (`RULE-001`).
 - `ponytail-audit` - what's over-engineered and can go.
 - `agent-fuzzing` - what breaks when a team of agents tries to break it.
 
+Map onto the four audits; do not add a fifth name (`scripts/session-checks.sh`).
+
+| Question | Maps to | Useful outcome |
+| --- | --- | --- |
+| Same rule in several places? | `improve-codebase-architecture` | One owner; check every caller |
+| Which workarounds can go? | `ponytail-audit` | Isolated ablation; keep the regression check |
+| Which checks lost trust? | `agent-fuzzing` | Repair the checker; prove the fault is caught |
+| What is costly to replace? | `clean-slate-audit` | Isolate the dependency or rehearse replacement |
+
+## Keep, grow, prune, or reseed
+
+- **Keep** when the current design already supports the next change.
+- **Grow** read-only first. A repeated temp-log edit is a missing observation. Admit a write control only when an agent can identify the target, establish authority, execute, and verify the effect, then a fresh agent retries the original task with only that interface.
+- **Prune** a workaround only after isolated with-vs-without replay; keep the regression check. Before retiring a dormant control, scan scheduled jobs, older clients, and DR runbooks, and rehearse the outage without it.
+- **Reseed** only when a rule needs coordinated patches in several places, or observation/control stays blocked after trying an existing boundary. Name a falsifiable architectural test and keep a live oracle (`templates/repo/project-brief.md`, `PROG-106`).
+
 ## Daily audit scheduling (`RULE-021`)
 
 `RULE-021` (Daily audit) is enforced automatically by the driver-only `SessionStart` hook, spending zero tokens when an audit has already run today or when running inside a subagent.
@@ -39,6 +55,17 @@ Findings are suggestions. I pick which become tickets. The code stays as it is u
 
 `tools/ticket-close/ticket-close.sh` appends unique `ratchet-candidate:` and `step 6: back to step 3` lines from closed issues under `## Ratchet queue` in `$OWO_HOME/audits/<project>.md` at zero LLM token cost (omitting date prefixes so `RULE-021` daily checks never false-match).
 
+### 4-way lesson placement
+
+| What was supplied | Where it belongs |
+| --- | --- |
+| Product decision | `templates/repo/project-brief.md` plus a distinguishing example |
+| System-known state found in logs | Authorized read query at the effect owner |
+| Rule every caller must remember | Operation contract plus a `PROG-100` check |
+| Cross-project method | Shared skill with a stop condition |
+
+Do not promote a single-dependency expiring workaround into `rules/AGENTS.md` or `$OWO_HOME/extensions/rules.md`.
+
 ### Prose-to-code graduation
 
 During `clean-slate-audit` (or the daily audit rotation), run a graduation pass using `PROG-100` and `PROG-096` (`guides/programming.md`) as the single sources of truth for guardrail ranking and anti-contagion:
@@ -50,6 +77,8 @@ During `clean-slate-audit` (or the daily audit rotation), run a graduation pass 
 2. **Cross-check existing enforcement:** check each candidate against the repo's linters, CI workflows, and hooks. Flag prose already enforced by an active check as a high-priority deletion ticket suggestion (`RULE-023`).
 3. **Rank and cap:** surface the top 1-3 ticket suggestions (`RULE-023`), ordered by `PROG-100` (Layer 1 type/boundary, then Layer 2 deterministic check, prioritizing deletion of already-enforced prose). Keep irreducible-judgment rules in prose, and open tickets only on human go-ahead.
 
+Before deleting enforced prose under `RULE-023`, verify the why survives in the checker's remediation message or an ADR, and prove a negative-control fault injection still fails. Skip a check whose build-plus-maintain cost exceeds minutes saved times expected frequency. A mistake class that recurs in `>= 2` repos across `$OWO_HOME/audits/*.md` is a shared-harness candidate.
+
 ## Revert-rate & repeat-finding tracking
 
 Gate autonomous throughput on quality rather than PR count. During `clean-slate-audit` (or the daily audit rotation), record two rolling 30-day metrics in the audit log (`RULE-022`) and artifact tab (`RULE-046`):
@@ -57,4 +86,8 @@ Gate autonomous throughput on quality rather than PR count. During `clean-slate-
 - **Revert rate:** count revert commits (`git log --since="30 days ago" --grep="^Revert" --oneline`) divided by merged PRs in the same window.
 - **Repeat-finding count:** count mistake classes appearing `>= 2` times in `## Ratchet queue` (`ratchet-candidate:` or `step 6: back to step 3` lines) without a landed guardrail.
 
-**Quality gate:** when revert rate exceeds 10% (or `>= 2` reverts in 7 days) or any mistake class repeats `>= 3` times without a `PROG-100` guardrail, pause new feature dispatch in `drive-to-clean-slate` until a deterministic guardrail ticket lands (or tighten merge/deploy autonomy per `RULE-013` in `guides/workflow.md`).
+**Quality gate:** when revert rate exceeds 10% (or `>= 2` reverts in 7 days) or any mistake class repeats `>= 3` times without a `PROG-100` guardrail, first audit spec direction and Proof Artifact or checker weaknesses. Pause new feature dispatch in `drive-to-clean-slate`, or tighten merge/deploy autonomy per `RULE-013` in `guides/workflow.md`, only after that audit.
+
+## Harness cultivation / edition evaluation
+
+Before adding shared harness instructions, run a 2-task fresh-agent A/B replay: one previously failing target task and one retained control task, same local brief, fresh session. Also run a silent case, a paraphrased nearby task, and prune guidance that only lengthens answers. Record verified outcomes over all assigned cases including timeouts, developer rescue minutes, time/blast-radius/cost, and safety errors. A cold-handoff probe gives a fresh agent only the packet. Stop when the next agent can finish the task within its authority and demonstrate the promised outcome.
