@@ -76,13 +76,13 @@ check_agents_size() {
 }
 check "rules/AGENTS.md is < 4200 bytes" check_agents_size
 
-# 2. All 23 Bucket 1 core rule IDs present as rule headers in rules/AGENTS.md
+# 2. All 22 Bucket 1 core rule IDs present as rule headers in rules/AGENTS.md
 bucket1_rules=(
     RULE-001 RULE-003 RULE-005 RULE-006 RULE-007
     RULE-009 RULE-011 RULE-012 RULE-024 RULE-025
     RULE-030 RULE-033 RULE-035 RULE-037 RULE-038
     RULE-041 RULE-042 RULE-044 RULE-048 RULE-050
-    RULE-052 RULE-053 RULE-055
+    RULE-052 RULE-053
 )
 for rule_id in "${bucket1_rules[@]}"; do
     check "rules/AGENTS.md contains core rule $rule_id" has_rule_header "$agents_md" "$rule_id"
@@ -143,14 +143,31 @@ check "rules/AGENTS.md makes a clean slate (RULE-018) the standing goal" bash -c
     grep -qiE "always work toward a clean slate.*RULE-018" "$1"
 ' _ "$agents_md"
 check "rules/AGENTS.md drops obsolete guides/extensions.md reference" bash -c '! grep -q "guides/extensions.md" "$1"' _ "$agents_md"
-check_agents_rule_055() {
-    local line body
-    line="$(grep -E '^\*\*RULE-055 - Use Figma MCP for design\*\*:' "$agents_md")" || return 1
-    body="${line#*\*\*:}"
-    grep -qi "offline" <<< "$body" &&
-    grep -qF "__PLUGIN_ROOT__/skills/artifact/SKILL.md" <<< "$body"
-}
-check "rules/AGENTS.md triggers RULE-055 Figma MCP for design with offline fallback" check_agents_rule_055
+check "rules/AGENTS.md keeps EXT- prefix and repo brief/authority check in RULE-001" bash -c '
+    line="$(grep -E "^\*\*RULE-001 - " "$1")" &&
+    grep -qF "\`EXT-\`" <<< "$line" &&
+    grep -qi "brief" <<< "$line" &&
+    grep -qi "authority" <<< "$line"
+' _ "$agents_md"
+check "rules/AGENTS.md keeps exactly 4 __PLUGIN_ROOT__ guide expansions (no redundant prefixes)" bash -c '
+    count="$(grep -oF "__PLUGIN_ROOT__" "$1" | wc -l | tr -d "[:space:]")"
+    [ "$count" -eq 4 ]
+' _ "$agents_md"
+check "rules/AGENTS.md pairs tests with a counterexample in RULE-030" bash -c '
+    grep -E "^\*\*RULE-030 - " "$1" | grep -qi "counterexample"
+' _ "$agents_md"
+check "rules/AGENTS.md requires timed-out write reconciliation in RULE-037" bash -c '
+    grep -E "^\*\*RULE-037 - " "$1" | grep -qi "timed-out write"
+' _ "$agents_md"
+check "rules/AGENTS.md requires plan triple, claim limits, and missing observation in RULE-042" bash -c '
+    line="$(grep -E "^\*\*RULE-042 - " "$1")" &&
+    grep -qi "starting state" <<< "$line" &&
+    grep -qi "action" <<< "$line" &&
+    grep -qi "expected effect" <<< "$line" &&
+    grep -qi "limit" <<< "$line" &&
+    grep -qi "missing" <<< "$line"
+' _ "$agents_md"
+check "rules/AGENTS.md graduates RULE-055 out of always-on core (sole owner: skills/artifact/SKILL.md)" bash -c '! grep -q "RULE-055" "$1"' _ "$agents_md"
 
 # 4. Moved, hook-enforced, and retired rules are NOT active rule headers in rules/AGENTS.md
 non_core_rules=(
@@ -158,7 +175,7 @@ non_core_rules=(
     RULE-020 RULE-021 RULE-022 RULE-023 RULE-027
     RULE-028 RULE-029 RULE-034 RULE-036 RULE-039
     RULE-043 RULE-045 RULE-046 RULE-047 RULE-049
-    RULE-051 RULE-054
+    RULE-051 RULE-054 RULE-055
 )
 for rule_id in "${non_core_rules[@]}"; do
     check "rules/AGENTS.md does not define active rule header $rule_id" lacks_rule_header "$agents_md" "$rule_id"
@@ -439,9 +456,13 @@ for token in ("## Workflow", "**RULE-003 - ", "**RULE-009 - ", "**RULE-052 - ", 
 for token in ("## Workflow", "**RULE-003 - ", "**RULE-009 - ", "**RULE-052 - ", "**RULE-053 - "):
     assert token not in subagent_ctx, f"SubagentStart must omit driver-only {token}"
 
-# SubagentStart retains non-driver sections (including Judgment RULE-011/012 and RULE-055)
-for token in ("## Paths & On-Demand Guides", "## Judgment", "**RULE-011 - ", "**RULE-012 - ", "## Code", "**RULE-025 - ", "**RULE-030 - ", "## Git", "**RULE-033 - ", "**RULE-035 - ", "## Outside systems", "## Reporting & cleanup", "**RULE-055 - "):
+# SubagentStart retains non-driver sections (including Judgment RULE-011/012) and neither hook includes graduated RULE-055 or CLAUDE.md
+for token in ("## Paths & On-Demand Guides", "## Judgment", "**RULE-011 - ", "**RULE-012 - ", "## Code", "**RULE-025 - ", "**RULE-030 - ", "## Git", "**RULE-033 - ", "**RULE-035 - ", "## Outside systems", "## Reporting & cleanup"):
     assert token in subagent_ctx, f"SubagentStart missing {token}"
+assert "**RULE-055 - " not in session_ctx, "SessionStart must omit graduated RULE-055"
+assert "**RULE-055 - " not in subagent_ctx, "SubagentStart must omit graduated RULE-055"
+assert "Project brief" not in session_ctx, "SessionStart must not inject repo-local CLAUDE.md"
+assert "Project brief" not in subagent_ctx, "SubagentStart must not inject repo-local CLAUDE.md"
 
 saved = len(session_ctx.encode("utf-8")) - len(subagent_ctx.encode("utf-8"))
 assert saved >= 800, f"SubagentStart saved only {saved} B (expected >= 800 B)"
@@ -456,6 +477,130 @@ with tempfile.TemporaryDirectory() as td:
 PY
 }
 check "inject-rules.sh omits driver-only ## Workflow on SubagentStart and keeps full payload on SessionStart" check_inject_rules_split
+
+# 11. scripts/inject-rules.sh Codex precedence and fail-closed hardening
+check_inject_rules_hardening() {
+    python3 - "$repo_root" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+root = sys.argv[1]
+script = os.path.join(root, "scripts", "inject-rules.sh")
+
+def run_raw(event_name, extra_env):
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "PLUGIN_ROOT")}
+    env.update(extra_env)
+    return subprocess.run(["bash", script, event_name], capture_output=True, text=True, env=env, timeout=2)
+
+with tempfile.TemporaryDirectory() as td:
+    codex_root = os.path.join(td, "codex-root")
+    other_root = os.path.join(td, "other-root")
+    claude_root = os.path.join(td, "claude-root")
+    for base, tag in ((codex_root, "CODEX_OK"), (other_root, "OTHER_WRONG"), (claude_root, "CLAUDE_OK")):
+        os.makedirs(os.path.join(base, "rules"))
+        with open(os.path.join(base, "rules", "AGENTS.md"), "w", encoding="utf-8") as fh:
+            fh.write(f"# {tag}\nPath: __PLUGIN_ROOT__/guides/voice.md\n")
+
+    # CODEX_PLUGIN_ROOT beats inherited PLUGIN_ROOT
+    res = run_raw("SessionStart", {"CODEX_PLUGIN_ROOT": codex_root, "PLUGIN_ROOT": other_root})
+    assert res.returncode == 0, f"CODEX_PLUGIN_ROOT failed: {res.stderr}"
+    ctx = json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "CODEX_OK" in ctx and f"{codex_root}/guides/voice.md" in ctx, ctx
+    assert "OTHER_WRONG" not in ctx, ctx
+
+    # CLAUDE_PLUGIN_ROOT beats CODEX_PLUGIN_ROOT
+    res = run_raw("SessionStart", {"CLAUDE_PLUGIN_ROOT": claude_root, "CODEX_PLUGIN_ROOT": codex_root, "PLUGIN_ROOT": other_root})
+    assert res.returncode == 0, f"CLAUDE_PLUGIN_ROOT failed: {res.stderr}"
+    ctx = json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "CLAUDE_OK" in ctx and f"{claude_root}/guides/voice.md" in ctx, ctx
+
+    # Symlinked plugin_root (e.g. Homebrew opt or $OWO_HOME/harness symlink) still succeeds
+    sym_plugin_root = os.path.join(td, "sym-plugin-root")
+    os.symlink(codex_root, sym_plugin_root)
+    res = run_raw("SessionStart", {"CLAUDE_PLUGIN_ROOT": sym_plugin_root})
+    assert res.returncode == 0, f"symlinked plugin_root must succeed: {res.stderr}"
+    ctx = json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "CODEX_OK" in ctx and f"{sym_plugin_root}/guides/voice.md" in ctx, ctx
+
+    # Symlinked rules/AGENTS.md fails closed
+    sym_file_root = os.path.join(td, "sym-file-root")
+    os.makedirs(os.path.join(sym_file_root, "rules"))
+    os.symlink(os.path.join(codex_root, "rules", "AGENTS.md"), os.path.join(sym_file_root, "rules", "AGENTS.md"))
+    res = run_raw("SessionStart", {"CLAUDE_PLUGIN_ROOT": sym_file_root})
+    assert res.returncode != 0, "symlinked rules/AGENTS.md must fail closed"
+    assert res.stdout == "", f"expected empty stdout on symlink refusal, got {res.stdout!r}"
+    assert "symlink" in res.stderr.lower(), f"expected symlink diagnostic, got {res.stderr!r}"
+
+    # Symlinked rules/ directory fails closed
+    sym_dir_root = os.path.join(td, "sym-dir-root")
+    os.makedirs(sym_dir_root)
+    os.symlink(os.path.join(codex_root, "rules"), os.path.join(sym_dir_root, "rules"))
+    res = run_raw("SessionStart", {"CLAUDE_PLUGIN_ROOT": sym_dir_root})
+    assert res.returncode != 0, "symlinked rules/ dir must fail closed"
+    assert res.stdout == "", f"expected empty stdout on symlink dir refusal, got {res.stdout!r}"
+    assert "symlink" in res.stderr.lower(), f"expected symlink diagnostic, got {res.stderr!r}"
+
+    # Non-regular FIFO rules/AGENTS.md fails closed immediately without hanging
+    fifo_root = os.path.join(td, "fifo-root")
+    os.makedirs(os.path.join(fifo_root, "rules"))
+    os.mkfifo(os.path.join(fifo_root, "rules", "AGENTS.md"))
+    res = run_raw("SessionStart", {"CLAUDE_PLUGIN_ROOT": fifo_root})
+    assert res.returncode != 0, "FIFO rules/AGENTS.md must fail closed"
+    assert res.stdout == "", f"expected empty stdout on FIFO refusal, got {res.stdout!r}"
+    assert "non-regular" in res.stderr.lower(), f"expected non-regular diagnostic, got {res.stderr!r}"
+
+    # Empty / whitespace-only rules/AGENTS.md fails closed
+    empty_root = os.path.join(td, "empty-root")
+    os.makedirs(os.path.join(empty_root, "rules"))
+    with open(os.path.join(empty_root, "rules", "AGENTS.md"), "w", encoding="utf-8") as fh:
+        fh.write("   \n\n")
+    res = run_raw("SessionStart", {"CLAUDE_PLUGIN_ROOT": empty_root})
+    assert res.returncode != 0, "empty rules/AGENTS.md must fail closed"
+    assert res.stdout == "", f"expected empty stdout on empty rules refusal, got {res.stdout!r}"
+    assert "empty" in res.stderr.lower(), f"expected empty diagnostic, got {res.stderr!r}"
+
+    # SubagentStart emptying a workflow-only rules file fails closed
+    wf_only_root = os.path.join(td, "wf-only-root")
+    os.makedirs(os.path.join(wf_only_root, "rules"))
+    with open(os.path.join(wf_only_root, "rules", "AGENTS.md"), "w", encoding="utf-8") as fh:
+        fh.write("## Workflow\nDriver only.\n")
+    res_sub = run_raw("SubagentStart", {"CLAUDE_PLUGIN_ROOT": wf_only_root})
+    assert res_sub.returncode != 0, "empty SubagentStart output must fail closed"
+    assert res_sub.stdout == "", f"expected empty stdout, got {res_sub.stdout!r}"
+    assert "empty" in res_sub.stderr.lower(), f"expected empty diagnostic, got {res_sub.stderr!r}"
+
+    # Residual __PLUGIN_ROOT__ placeholder in expanded output fails closed
+    poison_root = os.path.join(td, "bad__PLUGIN_ROOT__dir")
+    os.makedirs(os.path.join(poison_root, "rules"))
+    with open(os.path.join(poison_root, "rules", "AGENTS.md"), "w", encoding="utf-8") as fh:
+        fh.write("# Rules\nPath: __PLUGIN_ROOT__/guides/voice.md\n")
+    res = run_raw("SessionStart", {"CLAUDE_PLUGIN_ROOT": poison_root})
+    assert res.returncode != 0, "unexpanded __PLUGIN_ROOT__ must fail closed"
+    assert res.stdout == "", f"expected empty stdout on placeholder refusal, got {res.stdout!r}"
+    assert "__PLUGIN_ROOT__" in res.stderr, f"expected placeholder diagnostic, got {res.stderr!r}"
+PY
+}
+check "inject-rules.sh enforces CODEX_PLUGIN_ROOT precedence and fails closed on symlinks, empty output, and unexpanded placeholders" check_inject_rules_hardening
+
+# 12. Repo-local CLAUDE.md structure (excluded from shipped hooks)
+check "CLAUDE.md defines Project brief, authority boundary, critical-path files, and rule change gate" bash -c '
+    f="$1"
+    crit="$(grep -E "^- Shared code and critical path:" "$f")" || exit 1
+    grep -q "^## Project brief$" "$f" &&
+    grep -q "^## Rule & harness change gate$" "$f" &&
+    grep -q "EXT-017" "$f" &&
+    grep -q "rules/AGENTS.md" <<< "$crit" &&
+    grep -q "tools/lib/owo-mux.sh" <<< "$crit" &&
+    grep -q "scripts/secret-guard.sh" <<< "$crit" &&
+    grep -q "scripts/git-guard.sh" <<< "$crit" &&
+    grep -q "scripts/inject-rules.sh" <<< "$crit" &&
+    grep -q "\.pi/extensions/owo-guard\.ts" <<< "$crit" &&
+    grep -q "\.opencode/plugins/owo-harness\.mjs" <<< "$crit" &&
+    grep -q "tools/mcp/src/security\.rs" <<< "$crit"
+' _ "$repo_root/CLAUDE.md"
 
 echo ""
 if [ "$failure_count" -eq 0 ]; then
