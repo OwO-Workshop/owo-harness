@@ -765,10 +765,40 @@ def run_audit(root: Optional[Path], skip_dirs: Set[str]) -> List[Violation]:
     return violations
 
 
+class CheckerArgumentParser(argparse.ArgumentParser):
+    """Keeps `--json` failures on a single stdout object."""
+
+    def __init__(self, json_requested: bool) -> None:
+        super().__init__(
+            description="Enforce PROG-030 exact version pins and PROG-034 single lockfile."
+        )
+        self.json_requested = json_requested
+
+    def error(self, message: str) -> None:
+        if self.json_requested:
+            json.dump(
+                {
+                    "ok": False,
+                    "violations": [
+                        {
+                            "code": "invalid_arguments",
+                            "file": "",
+                            "summary": "checker arguments are invalid",
+                            "cause": message,
+                            "remediation_hint": "pass --help and use only --root, --exclude-dir, and --json",
+                        }
+                    ],
+                },
+                sys.stdout,
+            )
+            sys.stdout.write("\n")
+            raise SystemExit(2)
+        super().error(message)
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Enforce PROG-030 exact version pins and PROG-034 single lockfile."
-    )
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parser = CheckerArgumentParser(json_requested="--json" in raw_argv)
     parser.add_argument(
         "--root",
         type=Path,
@@ -786,7 +816,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Write one JSON object with ok and violations to stdout.",
     )
-    return parser.parse_args(list(argv) if argv is not None else None)
+    return parser.parse_args(raw_argv)
 
 
 def public_violation(item: Violation) -> Dict[str, str]:

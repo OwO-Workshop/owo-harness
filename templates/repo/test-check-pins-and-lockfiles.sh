@@ -533,6 +533,17 @@ assert data["violations"] == []
 ' && json_ok=1 || json_ok=0
 check "json: pinned workflow emits ok true and empty violations" [ "$json_ok" -eq 1 ]
 
+run_checker --json --nope
+check "json: invalid arguments exit 2" [ "$rc" -eq 2 ]
+json_ok=0
+printf '%s\n' "$out" | "$python_bin" -c '
+import json, sys
+data = json.load(sys.stdin)
+assert data["ok"] is False
+assert data["violations"][0]["code"] == "invalid_arguments"
+' && json_ok=1 || json_ok=0
+check "json: invalid arguments emit JSON envelope" [ "$json_ok" -eq 1 ]
+
 # 14. Toolchain pin files
 tc_green="$scratch_dir/tc-green"
 mkdir -p "$tc_green"
