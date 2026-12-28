@@ -4,27 +4,14 @@ Step 2 of `SKILL.md` draws from these menus by these rules.
 
 ## The draw script
 
-Save it as `<scratchpad>/agent-fuzzing/draw.sh`. Its first call prints the seed; later ones pass it in `SEED`:
+Invoke `skills/agent-fuzzing/draw.sh` beside this file (plugin root or `$OWO_HOME/harness/`). Its first call prints the seed; later ones pass it in `SEED`:
 
 ```sh
-seed=${SEED:-$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')}
-H=$(command -v sha256sum || echo "shasum -a 256")
-roll() { h=$(printf '%s' "$seed:$1" | $H | cut -c1-8); echo $(( 0x$h % $2 )); }
-pick() {
-  key=$1; shift; total=0; for item in "$@"; do total=$((total + ${item##*:})); done
-  r=$(roll "$key" "$total")
-  for item in "$@"; do w=${item##*:}; if [ "$r" -lt "$w" ]; then echo "${item%:*}"; return; fi; r=$((r - w)); done
-}
-coin() { if [ "$(roll "$1" 2)" -eq 1 ]; then echo on; else echo off; fi; }
-if [ $# -eq 0 ]; then echo "$seed"; else "$@"; fi
-```
-
-```sh
-sh draw.sh  # the run's seed
-SEED=<seed> sh draw.sh pick layout:run solo:4 swarm:3 hunters:4 oracle:0 relay:4
-SEED=<seed> sh draw.sh pick technique:hunter1 "fault plan:4" "old vs new:3"
-SEED=<seed> sh draw.sh coin "faults:hunter2:clock skew or jump"  # on or off
-SEED=<seed> sh draw.sh roll seed:hunter2 4294967296  # hunter 2's seed
+skills/agent-fuzzing/draw.sh  # the run's seed
+SEED=<seed> skills/agent-fuzzing/draw.sh pick layout:run solo:4 swarm:3 hunters:4 oracle:0 relay:4
+SEED=<seed> skills/agent-fuzzing/draw.sh pick technique:hunter1 "fault plan:4" "old vs new:3"
+SEED=<seed> skills/agent-fuzzing/draw.sh coin "faults:hunter2:clock skew or jump"  # on or off
+SEED=<seed> skills/agent-fuzzing/draw.sh roll seed:hunter2 4294967296  # hunter 2's seed
 ```
 
 Each option is one `name:weight` argument, quoted if it has a space. Each choice hangs off the seed plus its key: `<dial>:run` for layout and a solo or relay surface, `<dial>:pairN` for an oracle pair's dials and seed, else `<dial>:hunterN`. A coin adds the option.
@@ -58,11 +45,13 @@ The surfaces from the survey.
 | Option | Needs rung | Attack |
 |--------|-----------|--------|
 | fault plan | sim | Drawn faults over a range of sim seeds, a calm phase, then the invariants. Run one seed twice to check it's deterministic. |
-| state abuse | doors | Every transition from every state, illegal ones included: duplicates, replays, out of order, wrong or expired auth. Expect a typed error and unchanged state. |
-| old vs new | doors | The last release tag and this commit on the same seeds or inputs, outputs diffed. List the intended changes from `git log` first. |
-| leak hunt | doors | A marker in every secret slot, the failure paths driven, all output, logs and recordings scanned for it. |
+| state abuse | doors | Every transition from every state, illegal ones included: duplicates, replays, out of order, wrong or expired auth, stale-target stop or toggle inversion, idempotency-key payload mismatch, and split-brain writer fencing on reconnect. Expect a typed error and unchanged state. |
+| operator recovery | doors | Paired doors: a pre-accept dropped reply and a post-commit dropped reply that kill the acting session. A fresh operator gets runtime-visible state only and reconciles via the pre-send operation ID, with no blind retry and no untargeted stop on a newer session. Assert 0 vs 1 destination effects. |
+| contention | doors | Barrier-synchronized dual-caller last-slot race forcing concurrent read-read-commit-commit. Assert CAS winners == 1 and accurate replies to both. |
+| old vs new | doors | The last release tag and this commit on the same seeds or inputs. Split must-survive parity from deliberate-diff checks with a pre-locked equivalence predicate, then a return-trip rollback. List the intended changes from `git log` first. |
+| leak hunt | doors | A marker in every secret slot, the failure paths driven, all output, logs and recordings scanned for it. Include an offline-to-reconnect and mid-operation-interrupt egress check across main and helper processes. |
 | sequences | library | A naive model of the surface; random operation sequences against both, compared step by step. Shrink to the shortest bad sequence. |
-| exhaustion | library | Huge and many inputs, deep nesting, giant length prefixes, attacker-chosen keys, under `ulimit`. Assert bounds on memory, queues and time. |
+| exhaustion | library | Huge and many inputs, deep nesting, giant length prefixes, attacker-chosen keys, under `ulimit`. Assert bounds on memory, queues and time. Add a saturation-interrupt check that keeps urgent stop, cancel, and health responsive under 100% bulk load. |
 | spec vs behaviour | library | Every claim in the docs, `--help` and READMEs, tested as written. |
 | boundaries | library | 0, 1, `MAX`, `MAX - 1`, `2^k ± 1`, products that overflow while the quotient fits, unsigned underflow, rounding direction, scale mismatch, divide by zero. |
 | relations | library | Metamorphic relations: scale, permute, split and merge, round trip, replay to the same state. Each relation a property test. |
@@ -73,7 +62,7 @@ A technique runs at its rung or any higher one (step 1 of `SKILL.md`).
 
 ## persona - per hunter
 
-Malicious user · clumsy user · impatient operator (cancel, retry, double-submit, run twice) · time traveller (skewed, jumping or frozen clock - needs a clock seam) · hoarder (huge or many inputs) · localiser (unicode, CRLF, locales, time zones) · upgrader (old data, config and schema versions) · flaky network (needs a network seam).
+Malicious user · clumsy user · impatient operator (cancel, retry, double-submit, run twice) · time traveller (skewed, jumping or frozen clock - needs a clock seam) · hoarder (huge or many inputs) · localiser (unicode, CRLF, locales, time zones) · upgrader (old data, config and schema versions; split must-survive parity from deliberate-diff checks with a pre-locked equivalence predicate and a return-trip rollback) · flaky network (needs a network seam).
 
 ## operations - per hunter, swarm
 

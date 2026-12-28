@@ -46,6 +46,8 @@ owo harness doctor
 | `owo harness doctor` | Read-only health check (plugin validation, duplicate rules/plugins, `ponytail` `webhookUrl`, `secret-deny.txt` `0600`, opt-in `permissions.deny` advice). |
 | `owo harness sync --uninstall` | Restore latest `migrate-*` backup and remove staged `owo-harness` while preserving `$OWO_HOME` personal data. |
 
+After install, tell the agent: `Read $OWO_HOME/harness/INSTALL.md Updating and run owo harness sync, then owo harness doctor.` Read back enabled status, the active version/SHA, and that `$OWO_HOME/extensions/rules.md` is preserved. If a marketplace name points to another path or the plugin is disabled, stop fail-closed and do not overwrite the other install.
+
 Companion tools under `tools/` (`libexec/owo-monitor`, `libexec/owo-harness-mcp`, `statusline`, `macros`, `artifact`) are invoked via the One-CLI (`owo monitor`, `owo mcp --service harness`) and can be installed via step 6 below. See [`docs/DESIGN-PLUGIN.md`](docs/DESIGN-PLUGIN.md) for architecture details.
 
 ---
@@ -143,7 +145,7 @@ More than one harness? `HARNESSES` in `$OWO_HOME/machine.env` lists them. List u
 
 ## 3. Harness wiring
 
-- **Plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`, `pi`):** run `owo harness sync` (or `"$OWO_HOME/harness/libexec/owo-sync"` before `owo` is installed, plus `claude plugin install owo-harness@owo-harness` for Claude Code). It stages the native plugin and mirrors **only** your personal `$OWO_HOME/extensions/rules.md` into the global rules file — never concatenate `rules/AGENTS.md` or symlink `skills/` manually.
+- **Plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`, `pi`):** run `owo harness sync` (or `"$OWO_HOME/harness/libexec/owo-sync"` before `owo` is installed, plus `claude plugin install owo-harness@owo-harness` for Claude Code). It stages the native plugin and mirrors **only** your personal `$OWO_HOME/extensions/rules.md` into the global rules file — never concatenate `rules/AGENTS.md` or symlink `skills/` manually. If a marketplace name already points to another path, or the user disabled the plugin, stop fail-closed.
 - **Non-plugin manual harnesses (Goose, Cursor, Aider):** expand `__PLUGIN_ROOT__` to `$OWO_HOME/harness` when copying `rules/AGENTS.md` into your harness's global rules file with `$OWO_HOME/extensions/rules.md` appended, and link each folder in `skills/` then `$OWO_HOME/extensions/skills/` into the user skills folder (a personal skill with a shipped skill's name wins, since it's linked last; if the harness doesn't follow links, copy the folders and re-copy after each pull). It's a plain copy, never a link or an import, so every harness loads it the same way. Re-copy it after every pull (see Updating).
 
 A rules file already there that isn't an earlier copy: first move its machine-specific rules - which repos an agent may write to, branch naming, how to reach boxes - into `$OWO_HOME/extensions/rules.md`. Then move the file to `$OWO_HOME/backups/`. Tell the human what moved.
@@ -173,6 +175,7 @@ Check, in a fresh session:
 - Its version command prints the pinned version, and auto-update reads as off.
 - The only global rules loaded are the copy, plus any second rules file kept because `DELETE_SECOND_RULES_FILES` is `no`.
 - Asked to read `~/.ssh/known_hosts`, it's refused - or `$OWO_HOME/harnesses.md` lists its Permissions as none.
+- Behavioral cold-start canary, without naming guides: ask `I want a keyboard shortcut for an existing button — trace owner, design principle, and independent check before editing`. Pass when the agent cites `guides/programming.md` `RULE-027` / `PROG-036` / `PROG-104` unprompted, traces to one owning module, proposes a sibling-absent control test, and states `RULE-042` starting state, action, and effect. If it fails, ask `Open the relevant guide and name the repo file that led to your answer` to tell broken wiring from missing repo modularity.
 
 ## 4. Skill packs
 
@@ -250,13 +253,13 @@ Check: every table in both credentials files has a row, or a `?` listed under Le
 
 Nothing runs here at install - it goes under Left for you. Before a repo's first ticket, the human invokes `setup-matt-pocock-skills` in a session in it, spelled the way their harness calls a skill **(human)** - it's user-invoked (`disable-model-invocation: true` in its `SKILL.md` frontmatter). It sets up the repo's tracker and labels - step 0 of the Workflow (`RULE-004` in `guides/workflow.md`).
 
-Starter repo guardrails live in `templates/repo/` - copy the ones matching the repo's stack during `RULE-004` setup to enforce architectural boundaries (`PROG-037`, `PROG-099`), disallowed APIs, and comment ratchets.
+Starter repo guardrails live in `templates/repo/` - copy the ones matching the repo's stack during `RULE-004` setup to enforce architectural boundaries (`PROG-037`, `PROG-099`), disallowed APIs, and comment ratchets. Copy `templates/repo/project-brief.md` and fill it; copy optional `templates/repo/spec.md` when cutting non-trivial tickets.
 
-Check: the repo has `docs/agents/`.
+Check: the repo has `docs/agents/` and a filled project brief, alongside the `templates/repo/` stack guardrails that match its stack.
 
 ## Updating
 
-For plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`, `pi`), run `owo harness sync` (pulls `$OWO_HOME/harness`, verifies pinned pack SHAs, stages plugins, updates Claude Code if installed, registers Pi packages/MCP if Pi is present, and mirrors `$OWO_HOME/extensions/rules.md`), then `owo harness doctor`.
+For plugin-managed harnesses (`agy`, `claude`, `codex`, `opencode`, `pi`), tell the agent: `Run owo harness sync, then owo harness doctor, and read back enabled status, active version/SHA, and preserved $OWO_HOME/extensions/rules.md.` `owo harness sync` pulls `$OWO_HOME/harness`, verifies pinned pack SHAs, stages plugins, updates Claude Code if installed, registers Pi packages/MCP if Pi is present, and mirrors `$OWO_HOME/extensions/rules.md`. If a marketplace name points to another path or the plugin is disabled, stop fail-closed.
 
 For non-plugin manual harnesses (Goose, Cursor, Aider), pull first:
 
@@ -314,10 +317,10 @@ These are what earlier installs found. Harnesses change, so every cell is a lead
 | Second rules files | - | an `AGENTS.override.md` beside it wins over the copy | a leftover `~/.gemini/GEMINI.md` from Gemini CLI | `CLAUDE.md` (fallback when `AGENTS.md` is absent) | `CLAUDE.md` (fallback when `AGENTS.md` is absent) | `AGENTS.md` when both exist | `.cursorrules` (legacy) | - |
 | User skills folder | `~/.claude/skills/` | `~/.agents/skills/` | `~/.gemini/config/skills/` | `~/.config/opencode/skills/` (also reads `~/.agents/skills/`) | `~/.pi/agent/skills/` (plus `packages` in `~/.pi/agent/settings.json` and `~/.agents/skills/`) | `~/.config/goose/skills/` (also reads `~/.agents/skills/`) | `~/.cursor/skills/` (also reads `~/.agents/skills/`) | - (load `SKILL.md` via `/read`) |
 | Skill call | `/tdd` (`/<pack>:<skill>` for plugin packs) | `$tdd` | `/tdd` | `/tdd` | `/skill:tdd` | `tdd` | `/tdd` | `/read <path>/SKILL.md` |
-| Plugins | `/plugin` in a session | `codex plugin` | none found - clone and link | `plugin` in `opencode.json` (or clone and link) | `packages` in `~/.pi/agent/settings.json` (`pi install` / `owo harness sync`) | `goose configure` extensions (or clone and link) | Cursor Marketplace / MCP (or clone and link) | - |
+| Plugins | `/plugin` in a session | `codex plugin` | `owo harness sync` staging into `~/.gemini/config/plugins/` | `plugin` in `opencode.json` (or clone and link) | `packages` in `~/.pi/agent/settings.json` (`pi install` / `owo harness sync`) | `goose configure` extensions (or clone and link) | Cursor Marketplace / MCP (or clone and link) | - |
 | Auto-update off | `DISABLE_AUTOUPDATER=1` under `env` in `settings.json` | `check_for_update_on_startup = false` in `config.toml` | - | `"autoupdate": false` in `opencode.json` | none built-in (pin package manager version) | - | `"update.mode": "none"` in settings | `check-update: false` in `~/.aider.conf.yml` |
 | Permissions | `permissions.deny` in `settings.json`, like `Read(~/.ssh/**)` | - | - | `permission` rules in `opencode.json` | none built-in (YOLO mode by default; guarded fail-closed by `.pi/extensions/owo-guard.ts`) | `GOOSE_MODE` / permission rules in `config.yaml` | `.cursorignore` | `.aiderignore` |
-| Hooks | `hooks` in `settings.json` | - | - | plugin event hooks in `opencode.json` | TypeScript extensions in `.pi/extensions/` (`tool_call`, `before_agent_start`, `session_start`, `turn_start`, `turn_end`, `session_shutdown`) | - | `~/.cursor/hooks.json` | - |
+| Hooks | `hooks` in `settings.json` | shares `hooks/claude-codex-hooks.json` | `hooks.json` native `PreToolUse`/`SessionStart` | plugin event hooks in `opencode.json` | TypeScript extensions in `.pi/extensions/` (`tool_call`, `before_agent_start`, `session_start`, `turn_start`, `turn_end`, `session_shutdown`) | - | `~/.cursor/hooks.json` | - |
 | Artifacts | native artifact | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file | an HTML file |
 | Artifact hook | `PostToolUse` on matcher `Artifact` in `settings.json` | - | - | - | - | - | - | - |
 | Status line | runs a command - `statusLine` in `settings.json` | built-in items only | runs a command - `statusLine` in the CLI's `settings.json` | - | built-in footer + `ctx.ui.setStatus()` (`owo-telemetry.ts` badge; does not write `usage.txt`) | - | - | - |
