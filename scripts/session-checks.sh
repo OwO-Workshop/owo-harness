@@ -5,15 +5,15 @@ set -euo pipefail
 
 mode="claude"
 if [ "$#" -gt 1 ]; then
-    echo "session-checks.sh: usage: session-checks.sh [claude|agy|pi]" >&2
+    echo "session-checks.sh: usage: session-checks.sh [claude|agy|pi|codex]" >&2
     exit 2
 elif [ "$#" -eq 1 ]; then
     case "$1" in
-        claude|agy|pi)
+        claude|agy|pi|codex)
             mode="$1"
             ;;
         *)
-            echo "session-checks.sh: invalid mode '$1' (expected claude, agy, or pi)" >&2
+            echo "session-checks.sh: invalid mode '$1' (expected claude, agy, pi, or codex)" >&2
             exit 2
             ;;
     esac
@@ -121,6 +121,16 @@ if [ -n "${OWO_HOME:-}" ] && [ -n "${HOME:-}" ] && [ -f "$OWO_HOME/extensions/ru
         target_rules="$HOME/.gemini/AGENTS.md"
     elif [ "$mode" = "pi" ]; then
         target_rules="$HOME/.pi/agent/AGENTS.md"
+    elif [ "$mode" = "codex" ]; then
+        codex_config_dir="${CODEX_HOME:-$HOME/.codex}"
+        while [ "${#codex_config_dir}" -gt 1 ] && [ "${codex_config_dir%"/"}" != "$codex_config_dir" ]; do
+            codex_config_dir="${codex_config_dir%/}"
+        done
+        if [ ! -d "$codex_config_dir" ]; then
+            skip_rules_drift=1
+        else
+            target_rules="$codex_config_dir/AGENTS.md"
+        fi
     else
         # Skip Claude rules drift check under Codex-only sessions or when Claude config dir does not exist.
         if { [ -n "${CODEX_PLUGIN_ROOT:-}" ] || [ -n "${PLUGIN_DATA:-}" ]; } && [ -z "${CLAUDE_PROJECT_DIR:-}" ]; then
