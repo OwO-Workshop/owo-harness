@@ -1264,10 +1264,14 @@ fn config_edit_cas_conflict_leaves_disk_unchanged_and_reports_saved_vs_applied()
     );
     match conflict {
         Err(HarnessError::InvalidParams { message }) => {
-            assert!(message.contains("CONFIG_CONFLICT"), "{message}");
+            assert!(message.contains("CONFIG_CONFLICT"));
         }
         other => {
-            return Err(format!("expected CONFIG_CONFLICT, got {other:?}").into());
+            return Err(format!(
+                "expected CONFIG_CONFLICT, got {}",
+                tool_result_kind(&other)
+            )
+            .into());
         }
     }
     assert_eq!(fs::read(&toml_path)?, before);
@@ -1307,10 +1311,14 @@ fn config_edit_cas_conflict_leaves_disk_unchanged_and_reports_saved_vs_applied()
     );
     match stale_noop {
         Err(HarnessError::InvalidParams { message }) => {
-            assert!(message.contains("CONFIG_CONFLICT"), "{message}");
+            assert!(message.contains("CONFIG_CONFLICT"));
         }
         other => {
-            return Err(format!("expected CONFIG_CONFLICT on stale keep_awake rev, got {other:?}").into());
+            return Err(format!(
+                "expected CONFIG_CONFLICT on stale keep_awake rev, got {}",
+                tool_result_kind(&other)
+            )
+            .into());
         }
     }
     Ok(())
