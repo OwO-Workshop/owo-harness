@@ -405,38 +405,7 @@ cmd_close() {
   fi
   local ratchet_entries=$inspect_out
   local live_entries
-  live_entries=$(COMMENTS_JSON="$comments_json" python3 - "$issue" <<'PY'
-import json, os, re, sys
-issue = sys.argv[1]
-raw = json.loads(os.environ["COMMENTS_JSON"])
-comments = []
-for item in raw if isinstance(raw, list) else []:
-    if isinstance(item, list):
-        comments.extend(x for x in item if isinstance(x, dict))
-    elif isinstance(item, dict):
-        comments.append(item)
-seen = set()
-fence = re.compile(r"^[ \t]*" + chr(96) * 3)
-bullet = re.compile(r"^[ \t]*([-*][ \t]+)?")
-for comment in comments:
-    body = comment.get("body") or ""
-    if not isinstance(body, str):
-        continue
-    in_fence = False
-    for raw_line in body.replace("\r\n", "\n").split("\n"):
-        if fence.match(raw_line):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        harvest = bullet.sub("", raw_line).rstrip()
-        if harvest.startswith("live-verify: open"):
-            entry = f"- #{issue} | {harvest}"
-            if entry not in seen:
-                seen.add(entry)
-                print(entry)
-PY
-  )
+  live_entries=$(printf '%s' "$comments_json" | python3 "$rollout_py" harvest-live "$issue") || exit $?
 
   local step_labels removed ratchet_count=0 live_count=0 project_slug=""
   step_labels=$(printf '%s\n' "$labels" | grep '^runbook:' || true)

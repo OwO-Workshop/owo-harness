@@ -136,6 +136,27 @@ class InspectCloseTests(unittest.TestCase):
         self.assertIn("- #7 | step 6: back to step 3, round 1", entries)
         self.assertTrue(all("inside fence" not in entry for entry in entries))
 
+    def test_harvests_live_verify_lines_outside_fences(self):
+        comments = [
+            {
+                "id": 1,
+                "body": (
+                    "live-verify: open trigger denominator was 0\n"
+                    "```\nlive-verify: open inside fence\n```\n"
+                    "- live-verify: open second observation\n"
+                    "live-verify: open trigger denominator was 0\n"
+                ),
+            }
+        ]
+        entries = rollout.harvest_live_verify(comments, "7")
+        self.assertEqual(
+            entries,
+            [
+                "- #7 | live-verify: open trigger denominator was 0",
+                "- #7 | live-verify: open second observation",
+            ],
+        )
+
 
 class LoadTests(unittest.TestCase):
     def test_load_comments_round_trip(self):
