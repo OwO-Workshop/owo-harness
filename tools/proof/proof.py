@@ -659,7 +659,7 @@ def build_parser():
         action="append",
         default=[],
         metavar="LABEL",
-        help="Allow a named --run label to pass when output shows zero executed tests",
+        help="Allow a named check label to pass when output shows zero executed tests",
     )
     parser.add_argument(
         "--expect-match",
