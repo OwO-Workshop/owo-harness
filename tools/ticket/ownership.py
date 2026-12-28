@@ -846,7 +846,7 @@ def cmd_claim(args, explicit_repo, flags, root):
             ) from proj_err
 
     if args.json:
-        print(json.dumps({"action": "claim", "status": "claimed", **payload}))
+        print(json.dumps({**payload, "action": "claim", "status": "claimed", "issue": issue}))
         return
     exp_label = expires_at_iso or "indefinite"
     print(f"claimed #{issue} actor={my_actor} type={actor_type} epoch={lease_epoch} expires={exp_label}")
@@ -897,11 +897,12 @@ def cmd_handoff(args, explicit_repo):
         print(
             json.dumps(
                 {
+                    **payload,
                     "action": "handoff",
                     "status": "handed_off",
                     "from_actor": current_actor,
                     "to_actor": to_actor,
-                    **payload,
+                    "issue": issue,
                 }
             )
         )
@@ -930,7 +931,7 @@ def cmd_renew(args, explicit_repo):
             )
         if existing.get("actor_type") == "human":
             if args.json:
-                print(json.dumps({"action": "renew", "status": "renewed", **existing, "issue": issue}))
+                print(json.dumps({**existing, "action": "renew", "status": "renewed", "issue": issue}))
                 return
             print(f"renewed #{issue} actor={my_actor} epoch={existing.get('lease_epoch')} expires=indefinite")
             return
@@ -945,7 +946,7 @@ def cmd_renew(args, explicit_repo):
         store.cas_push(issue, new_oid, observed_oid, conflict_code=EXIT_LOST)
 
     if args.json:
-        print(json.dumps({"action": "renew", "status": "renewed", **payload, "issue": issue}))
+        print(json.dumps({**payload, "action": "renew", "status": "renewed", "issue": issue}))
         return
     print(f"renewed #{issue} actor={my_actor} epoch={existing.get('lease_epoch')} expires={expires_at_iso}")
 
@@ -963,49 +964,30 @@ def cmd_release(args, explicit_repo, flags):
 
     with GitClaimStore(explicit_repo) as store:
         observed_oid, existing = store.fetch_claim(issue)
-        if existing is None:
-            if args.if_owned:
-                if args.json:
-                    print(
-                        json.dumps(
-                            {
-                                "action": "release",
-                                "status": "noop",
-                                "issue": issue,
-                                "actor": my_actor,
-                                "actor_type": None,
-                                "driver": None,
-                                "lease_epoch": None,
-                                "expires_at": None,
-                                "branch": None,
-                            }
-                        )
+        owner_actor = existing.get("actor") if existing is not None else None
+        if args.if_owned and (existing is None or (not args.force and owner_actor != my_actor)):
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "action": "release",
+                            "status": "noop",
+                            "issue": issue,
+                            "actor": my_actor,
+                            "actor_type": None,
+                            "driver": None,
+                            "lease_epoch": None,
+                            "expires_at": None,
+                            "branch": None,
+                        }
                     )
-                return
+                )
+            return
+        if existing is None:
             if args.force:
                 raise TicketError(EXIT_NOT_FOUND, f"#{issue} is not claimed")
             raise TicketError(EXIT_LOST, f"claim lost: #{issue} is already unclaimed")
-
-        owner_actor = existing.get("actor")
         if not args.force and owner_actor != my_actor:
-            if args.if_owned:
-                if args.json:
-                    print(
-                        json.dumps(
-                            {
-                                "action": "release",
-                                "status": "noop",
-                                "issue": issue,
-                                "actor": my_actor,
-                                "actor_type": None,
-                                "driver": None,
-                                "lease_epoch": None,
-                                "expires_at": None,
-                                "branch": None,
-                            }
-                        )
-                    )
-                return
             raise TicketError(
                 EXIT_LOST,
                 f"claim lost: #{issue} is owned by {owner_actor} (epoch {existing.get('lease_epoch')})",
@@ -1023,9 +1005,9 @@ def cmd_release(args, explicit_repo, flags):
         print(
             json.dumps(
                 {
+                    **existing,
                     "action": "release",
                     "status": "released",
-                    **existing,
                     "issue": issue,
                     "released_by": my_actor,
                     "forced": bool(args.force),
@@ -1115,10 +1097,10 @@ def cmd_verify(args, explicit_repo, root):
         print(
             json.dumps(
                 {
+                    **verified_payload,
                     "action": "verify",
                     "status": "ok",
                     "renewed": renewed_claim,
-                    **verified_payload,
                     "issue": issue,
                 }
             )

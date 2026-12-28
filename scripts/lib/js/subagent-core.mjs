@@ -1,46 +1,72 @@
 // Pure scheduling, input validation, collision gating, issue/arg parsing, prompt builders,
 // and strict 0x0A byte-level JSONL framing core for .pi/extensions/owo-subagent.ts.
-// Contains zero filesystem, subprocess, or network I/O.
+// Contains zero filesystem, subprocess, stdio, or network I/O.
 
 import path from 'node:path';
 import { CONTROL_OR_BIDI_RE } from './runtime-helpers.mjs';
 
+/** Typed domain error carrying a stable `SubagentErrorCode` (PROG-069) and optional ES `cause`. */
 export class SubagentError extends Error {
-  constructor(code, message) {
-    super(message);
+  constructor(code, message, options) {
+    super(message, options);
     this.name = 'SubagentError';
     this.code = code;
   }
 }
 
+/** Maximum single JSONL RPC frame size (4 MiB) before discarding and reporting a protocol error. */
 export const MAX_RPC_LINE_BYTES = 4 * 1024 * 1024;
+/** Maximum assistant/tool messages buffered per RPC session to bound driver memory. */
 export const MAX_CAPTURED_MESSAGES = 128;
+/** Maximum protocol errors accumulated per RPC session. */
 export const MAX_PROTOCOL_ERRORS = 32;
-export const MAX_TOOL_TEXT_BYTES = 16 * 1024;
-// Node timers clamp values above signed 32-bit max to 1ms, so enforce <= 2^31-1.
-export const MAX_TIMEOUT_MS = 2_147_483_647;
+/** Maximum UTF-8 byte length of `rpc.finalText` returned in compact tool summaries (RULE-052). */
+const MAX_TOOL_TEXT_BYTES = 16 * 1024;
+/** Node timers clamp values above signed 32-bit max to 1ms, so enforce <= 2^31-1. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+/** Default wall-clock timeout (30 min) for a ticket worker RPC session. */
 export const DEFAULT_WORKER_TIMEOUT_MS = 30 * 60 * 1000;
+/** Default wall-clock timeout (10 min) for each Step-4 review lane RPC session. */
 export const DEFAULT_REVIEW_TIMEOUT_MS = 10 * 60 * 1000;
+/** Grace window (5 s) after sending RPC `abort` before escalating to `SIGTERM`. */
 export const DEFAULT_ABORT_GRACE_MS = 5_000;
+/** Grace window (2 s) after `SIGTERM` before escalating to `SIGKILL`. */
 export const DEFAULT_TERM_GRACE_MS = 2_000;
-// Brief settle delay after agent_end in case Pi immediately begins auto-retry or compaction.
+/** Brief settle delay (50 ms) after `agent_end` in case Pi immediately begins auto-retry or compaction. */
 export const DEFAULT_SETTLE_GRACE_MS = 50;
+/** Default timeout (30 s) for short helper commands (`git`, `gh`, `ticket.sh`). */
 export const DEFAULT_CMD_TIMEOUT_MS = 30_000;
+/** Maximum buffered bytes (256 KiB) for helper command stdout/stderr captures. */
 export const MAX_HELPER_OUTPUT_BYTES = 256 * 1024;
+/** Default parallel worker concurrency for `/owo-drive`. */
 export const DEFAULT_MAX_CONCURRENCY = 4;
+/** Hard upper bound on concurrent Pi workers to protect host CPU/memory and GitHub rate limits. */
 export const MAX_CONCURRENCY_LIMIT = 16;
-// Maximum nesting depth: driver (0) -> ticket worker (1) -> Step-4 review worker (2).
+/** Maximum nesting depth: driver (0) -> ticket worker (1) -> Step-4 review worker (2). */
 export const MAX_SUBAGENT_DEPTH = 2;
-export const MIN_CLAIM_TTL_MINUTES = 5;
-export const MAX_CLAIM_TTL_MINUTES = 480;
+/** Minimum ticket lease TTL (minutes) accepted by `tools/ticket/ownership.py`. */
+const MIN_CLAIM_TTL_MINUTES = 5;
+/** Maximum ticket lease TTL (minutes) accepted by `tools/ticket/ownership.py`. */
+const MAX_CLAIM_TTL_MINUTES = 480;
+/** Maximum length of a sanitized branch/worktree/scratchpad slug. */
+const MAX_SLUG_LENGTH = 64;
+/** Minimum `/owo-drive --timeout-ms` accepted on the command line (ms). */
+const MIN_DRIVE_TIMEOUT_MS = 100;
+/** Maximum raw frame preview chars retained in malformed JSONL error objects. */
+const MAX_PROTOCOL_RAW_PREVIEW = 256;
 
-export const REPO_SLUG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*\/[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+/** GitHub `owner/repo` slug pattern matching `tools/ticket/ticket.sh`. */
+const REPO_SLUG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*\/[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+/** Valid `BRANCH_HANDLE` prefix pattern (`RULE-033`, max 64 chars). */
 export const HANDLE_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-// Matches tools/ticket/ownership.py ACTOR_RE (max 96 chars).
-export const ACTOR_RE = /^[a-z0-9][a-z0-9._@/-]{0,95}$/;
-export const REF_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+/** Valid claim actor ID pattern matching `tools/ticket/ownership.py` `ACTOR_RE` (max 96 chars). */
+const ACTOR_RE = /^[a-z0-9][a-z0-9._@/-]{0,95}$/;
+/** Valid git ref/branch name pattern (no leading `-`, max 128 chars). */
+const REF_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
+/** Matches `ratchet-candidate:` and `ratchet: none` lines emitted in Step-4 review reports. */
 const RATCHET_LINE_RE = /^\s*(?:[-*]\s*)?(ratchet-candidate:[^\n]+|ratchet:\s*none[^\n]*)$/gim;
 
+/** Maps lowercase ticket runbook tiers to Pi `--thinking` reasoning levels. */
 const TIER_THINKING_MAP = Object.freeze(
   Object.assign(Object.create(null), {
     small: 'low',
@@ -50,6 +76,7 @@ const TIER_THINKING_MAP = Object.freeze(
   }),
 );
 
+/** The four canonical Step-4 independent review lanes (ticket-runbook Standard tier). */
 export const REVIEW_LANES = Object.freeze([
   Object.freeze({
     id: 'correctness',
@@ -77,6 +104,7 @@ export const REVIEW_LANES = Object.freeze([
   }),
 ]);
 
+/** Null-prototype lookup table indexing `REVIEW_LANES` by lane ID. */
 export const REVIEW_LANE_BY_ID = Object.freeze(
   Object.assign(
     Object.create(null),
@@ -84,7 +112,7 @@ export const REVIEW_LANE_BY_ID = Object.freeze(
   ),
 );
 
-// Matches scripts/lib/git_guard.py BRANCH_HANDLE parsing (supports optional `export ` and inline `# comment`).
+/** Parses one `machine.env` line matching `scripts/lib/git_guard.py` `BRANCH_HANDLE` syntax (optional `export ` and inline `#`). */
 export function parseBranchHandleLine(rawLine) {
   const line = rawLine.trim();
   if (!line || line.startsWith('#')) return null;
@@ -103,6 +131,7 @@ export function parseBranchHandleLine(rawLine) {
   return HANDLE_RE.test(clean) && !clean.includes('..') ? clean : null;
 }
 
+/** Normalizes and validates an actor ID against `ACTOR_RE`, rejecting traversal (`..`). */
 export function validateActorId(actor, label) {
   const clean = actor.trim().toLowerCase();
   if (!ACTOR_RE.test(clean) || clean.includes('..')) {
@@ -111,6 +140,7 @@ export function validateActorId(actor, label) {
   return clean;
 }
 
+/** Validates an optional `owner/repo` slug, returning `undefined` when omitted or blank. */
 export function validateRepoSlug(repo) {
   if (repo === undefined) return undefined;
   const trimmed = repo.trim();
@@ -121,6 +151,7 @@ export function validateRepoSlug(repo) {
   return trimmed;
 }
 
+/** Validates an optional git branch/ref name, rejecting traversal (`..`) and leading `-`. */
 export function validateRefName(ref, label) {
   if (ref === undefined) return undefined;
   const trimmed = ref.trim();
@@ -131,6 +162,7 @@ export function validateRefName(ref, label) {
   return trimmed;
 }
 
+/** Validates a positive millisecond duration in `1..MAX_TIMEOUT_MS`, defaulting to `fallback` when undefined. */
 export function validatePositiveMs(value, fallback, label) {
   if (value === undefined) return fallback;
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > MAX_TIMEOUT_MS) {
@@ -139,6 +171,7 @@ export function validatePositiveMs(value, fallback, label) {
   return value;
 }
 
+/** Validates an optional Pi `--model` flag value, rejecting control/bidi chars and leading `-`. */
 export function validateModelName(model) {
   if (model === undefined) return undefined;
   const trimmed = model.trim();
@@ -149,6 +182,7 @@ export function validateModelName(model) {
   return trimmed;
 }
 
+/** Validates an optional claim TTL in `MIN_CLAIM_TTL_MINUTES..MAX_CLAIM_TTL_MINUTES`. */
 export function validateTtlMinutes(ttl) {
   if (ttl === undefined) return undefined;
   if (
@@ -165,6 +199,7 @@ export function validateTtlMinutes(ttl) {
   return ttl;
 }
 
+/** Validates an optional non-empty single-line string free of newlines and control/bidi chars. */
 export function validateSingleLine(value, label) {
   if (value === undefined) return undefined;
   if (value.trim().length === 0 || value.includes('\n') || value.includes('\r') || CONTROL_OR_BIDI_RE.test(value)) {
@@ -173,6 +208,7 @@ export function validateSingleLine(value, label) {
   return value.trim();
 }
 
+/** Validates that `issue` is a positive safe integer. */
 export function validateIssueNumber(issue) {
   if (typeof issue !== 'number' || !Number.isSafeInteger(issue) || issue <= 0) {
     throw new SubagentError('INVALID_INPUT', `issue must be a positive integer, got ${String(issue)}`);
@@ -180,6 +216,7 @@ export function validateIssueNumber(issue) {
   return issue;
 }
 
+/** Normalizes a ticket slug to kebab-case (`<= MAX_SLUG_LENGTH` chars), rejecting path separators, `..`, and controls. */
 export function sanitizeSlug(raw) {
   if (typeof raw !== 'string') {
     throw new SubagentError('INVALID_INPUT', 'slug must be a non-empty string');
@@ -193,13 +230,14 @@ export function sanitizeSlug(raw) {
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 64);
+    .slice(0, MAX_SLUG_LENGTH);
   if (!slug) {
     throw new SubagentError('INVALID_INPUT', `slug '${raw}' normalized to empty string`);
   }
   return slug;
 }
 
+/** Validates that `value` is an array of strings, throwing `SubagentError('INVALID_INPUT')` otherwise. */
 export function asStringArray(value, fieldName) {
   if (!Array.isArray(value) || !value.every((v) => typeof v === 'string')) {
     throw new SubagentError('INVALID_INPUT', `${fieldName} must be an array of strings`);
@@ -207,6 +245,7 @@ export function asStringArray(value, fieldName) {
   return value;
 }
 
+/** Maps a ticket tier (`Small`, `Standard`, `Operational`, `Research`) to Pi `--thinking`, failing closed on unknown tiers. */
 export function mapTierToThinking(tier) {
   if (typeof tier !== 'string') {
     throw new SubagentError('INVALID_INPUT', `tier must be a string, got ${typeof tier}`);
@@ -222,6 +261,7 @@ export function mapTierToThinking(tier) {
   return mapped;
 }
 
+/** Normalizes an owned path to a repo-relative POSIX path, rejecting `..` escapes and uncontained absolutes. */
 export function normalizeOwnedFile(rawPath, repoRoot) {
   if (typeof rawPath !== 'string') {
     throw new SubagentError('INVALID_INPUT', 'owned file path must be a string');
@@ -264,6 +304,7 @@ export function normalizeOwnedFile(rawPath, repoRoot) {
   return normalized;
 }
 
+/** Normalizes and deduplicates a list of owned file paths preserving first-seen order. */
 export function normalizeOwnedFileList(files, repoRoot) {
   const seen = new Set();
   const out = [];
@@ -277,12 +318,14 @@ export function normalizeOwnedFileList(files, repoRoot) {
   return out;
 }
 
+/** Returns normalized owned files, substituting exclusive wildcard `['*']` when undeclared/empty. */
 export function effectiveOwnedFiles(ownedFiles, repoRoot) {
   const normalized = normalizeOwnedFileList(ownedFiles, repoRoot);
   // Undeclared empty ownedFiles behaves as exclusive wildcard so it never races parallel worktrees.
   return normalized.length === 0 ? ['*'] : normalized;
 }
 
+/** Returns sorted overlapping paths between two owned-file sets (exact, directory-prefix, case-insensitive, or wildcard). */
 export function hasFileCollision(filesA, filesB, repoRoot) {
   const normA = normalizeOwnedFileList(filesA, repoRoot);
   const normB = normalizeOwnedFileList(filesB, repoRoot);
@@ -311,6 +354,36 @@ export function hasFileCollision(filesA, filesB, repoRoot) {
   return [...collisions].sort();
 }
 
+/** Computes sorted colliding active issue numbers and colliding files for a candidate against `activeSlots`. */
+export function findActiveCollisions(issue, candidateFiles, activeSlots, repoRoot) {
+  const collidingIssues = [];
+  const collidingFilesSet = new Set();
+  for (const slot of activeSlots) {
+    if (slot.issue === issue) {
+      collidingIssues.push(issue);
+      collidingFilesSet.add('*');
+      continue;
+    }
+    const slotFiles = slot.files ?? effectiveOwnedFiles(slot.ownedFiles, repoRoot);
+    const overlaps = hasFileCollision(candidateFiles, slotFiles, repoRoot);
+    if (overlaps.length > 0) {
+      collidingIssues.push(slot.issue);
+      for (const overlap of overlaps) {
+        collidingFilesSet.add(overlap);
+      }
+    }
+  }
+  return {
+    collidingWithIssues: collidingIssues.sort((a, b) => a - b),
+    collidingFiles: [...collidingFilesSet].sort(),
+  };
+}
+
+/**
+ * Deterministically partitions candidate tickets into `{ selected, held, blocked }` under `RULE-053`:
+ * sorts by ascending issue number, deduplicates IDs, gates blockers, enforces exact/prefix file collisions,
+ * and caps concurrency at `maxConcurrency`.
+ */
 export function selectDispatchableTickets(
   candidates,
   activeSlots,
@@ -346,24 +419,19 @@ export function selectDispatchableTickets(
     }
 
     const candidateFiles = effectiveOwnedFiles(candidate.ownedFiles, repoRoot);
-    const collidingIssues = [];
-    const collidingFilesSet = new Set();
-    for (const slot of reservedSlots) {
-      const overlaps = hasFileCollision(candidateFiles, slot.files, repoRoot);
-      if (overlaps.length > 0) {
-        collidingIssues.push(slot.issue);
-        for (const overlap of overlaps) {
-          collidingFilesSet.add(overlap);
-        }
-      }
-    }
+    const { collidingWithIssues, collidingFiles } = findActiveCollisions(
+      candidate.issue,
+      candidateFiles,
+      reservedSlots,
+      repoRoot,
+    );
 
-    if (collidingIssues.length > 0) {
+    if (collidingWithIssues.length > 0) {
       held.push({
         issue: candidate.issue,
         reason: 'file_collision',
-        collidingWithIssues: collidingIssues.sort((a, b) => a - b),
-        collidingFiles: [...collidingFilesSet].sort(),
+        collidingWithIssues,
+        collidingFiles,
       });
       continue;
     }
@@ -385,6 +453,7 @@ export function selectDispatchableTickets(
   return { selected, held, blocked };
 }
 
+/** Extracts normalized repo-relative paths from a markdown `## Owned Files` / `## Owned File Set` section. */
 export function parseOwnedFilesFromIssueBody(body, logErr) {
   const lines = body.replace(/\r\n/g, '\n').split('\n');
   let inOwnedSection = false;
@@ -416,15 +485,13 @@ export function parseOwnedFilesFromIssueBody(body, logErr) {
     } catch (error) {
       if (logErr) {
         logErr(`ignoring unparseable owned-file line '${item}'`, error);
-      } else {
-        const detail = error instanceof Error ? error.message : String(error);
-        process.stderr.write(`owo-subagent: ignoring unparseable owned-file line '${item}': ${detail}\n`);
       }
     }
   }
   return normalizeOwnedFileList(files);
 }
 
+/** Extracts deduplicated `ratchet-candidate:` and `ratchet: none` lines from Step-4 review markdown. */
 export function extractRatchetCandidates(markdown) {
   const found = [];
   let match;
@@ -438,6 +505,7 @@ export function extractRatchetCandidates(markdown) {
   return found;
 }
 
+/** Parses and validates `/owo-drive` command-line flags, returning `{ ok: true, ... }` or `{ ok: false, error }`. */
 export function parseDriveCommandArgs(rawArgs) {
   const tokens =
     typeof rawArgs === 'string'
@@ -482,8 +550,11 @@ export function parseDriveCommandArgs(rawArgs) {
     } else if (tok === '--timeout-ms') {
       const next = tokens[i + 1];
       const parsed = next ? Number(next) : NaN;
-      if (!Number.isSafeInteger(parsed) || parsed < 100 || parsed > MAX_TIMEOUT_MS) {
-        return { ok: false, error: `--timeout-ms must be an integer in 100..${MAX_TIMEOUT_MS}` };
+      if (!Number.isSafeInteger(parsed) || parsed < MIN_DRIVE_TIMEOUT_MS || parsed > MAX_TIMEOUT_MS) {
+        return {
+          ok: false,
+          error: `--timeout-ms must be an integer in ${MIN_DRIVE_TIMEOUT_MS}..${MAX_TIMEOUT_MS}`,
+        };
       }
       timeoutMs = parsed;
       i += 1;
@@ -498,6 +569,7 @@ export function parseDriveCommandArgs(rawArgs) {
   return { ok: true, repo, maxConcurrency, dryRun, includeOthers, timeoutMs };
 }
 
+/** Extracts concatenated plain text from a Pi assistant RPC message object. */
 export function extractMessageText(message) {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return '';
   const content = message.content;
@@ -516,6 +588,7 @@ export function extractMessageText(message) {
   return parts.join('');
 }
 
+/** Formats the structured ticket-runbook Mode-2 PR-ready brief for an isolated Pi ticket worker. */
 export function buildTicketWorkerPrompt(params) {
   const siblingLines =
     params.siblings.length === 0
@@ -544,6 +617,7 @@ export function buildTicketWorkerPrompt(params) {
     .join('\n');
 }
 
+/** Formats the read-only Step-4 diff review prompt for one independent review lane. */
 export function buildReviewPrompt(params) {
   return [
     `Step-4 Independent Diff Review for ticket #${params.issue} (${params.slug})`,
@@ -561,6 +635,7 @@ export function buildReviewPrompt(params) {
     .join('\n');
 }
 
+/** Builds the driver-safe dispatch tool result omitting raw `rpc.messages` and capping `finalText` (`RULE-052`). */
 export function compactDispatchSummary(result) {
   const summary = {
     ok: result.ok,
@@ -599,8 +674,10 @@ export function compactDispatchSummary(result) {
   return summary;
 }
 
-// Strict 0x0A (LF) byte-level JSONL frame decoder.
-// Never uses node:readline because readline splits on U+2028/U+2029 inside JSON strings.
+/**
+ * Strict `0x0A` (LF) byte-level JSONL frame decoder with per-frame byte cap and recovery.
+ * Never uses `node:readline` because readline splits on `U+2028`/`U+2029` inside JSON strings.
+ */
 export class LfJsonlDecoder {
   constructor(maxLineBytes = MAX_RPC_LINE_BYTES) {
     this.remainder = Buffer.alloc(0);
@@ -608,6 +685,7 @@ export class LfJsonlDecoder {
     this.maxLineBytes = maxLineBytes;
   }
 
+  /** Consumes one raw `Buffer` chunk and returns all complete decoded frames or protocol error entries. */
   push(chunk) {
     if (chunk.length === 0) return [];
     const results = [];
@@ -664,6 +742,7 @@ export class LfJsonlDecoder {
     return results;
   }
 
+  /** Flushes any trailing unterminated frame at EOF before stream finalization. */
   flush() {
     if (this.oversizedDiscard) {
       this.oversizedDiscard = false;
@@ -677,6 +756,7 @@ export class LfJsonlDecoder {
     return parsed ? [parsed] : [];
   }
 
+  /** Strips a single trailing CR (`0x0D`) and parses a single UTF-8 JSON object frame. */
   decodeFrame(rawFrame) {
     const trimmedFrame =
       rawFrame.length > 0 && rawFrame[rawFrame.length - 1] === 0x0d
@@ -690,12 +770,20 @@ export class LfJsonlDecoder {
     try {
       const parsed = JSON.parse(text);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { ok: false, error: 'RPC JSONL line must be a JSON object', raw: text.slice(0, 256) };
+        return {
+          ok: false,
+          error: 'RPC JSONL line must be a JSON object',
+          raw: text.slice(0, MAX_PROTOCOL_RAW_PREVIEW),
+        };
       }
       return { ok: true, value: parsed };
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
-      return { ok: false, error: `malformed RPC JSONL: ${detail}`, raw: text.slice(0, 256) };
+      return {
+        ok: false,
+        error: `malformed RPC JSONL: ${detail}`,
+        raw: text.slice(0, MAX_PROTOCOL_RAW_PREVIEW),
+      };
     }
   }
 }

@@ -62,6 +62,12 @@ check ".codex-plugin/plugin.json exists" assert_file_exists "$repo_root/.codex-p
 check ".agents/plugins/marketplace.json exists" assert_file_exists "$repo_root/.agents/plugins/marketplace.json"
 check ".opencode/plugins/owo-harness.mjs exists" assert_file_exists "$repo_root/.opencode/plugins/owo-harness.mjs"
 check ".opencode/plugins/index.js exists" assert_file_exists "$repo_root/.opencode/plugins/index.js"
+check ".opencode/plugins/ contains strictly index.js and owo-harness.mjs" python3 - "$repo_root/.opencode/plugins" <<'PY'
+import os, sys
+entries = sorted(os.listdir(sys.argv[1]))
+expected = ["index.js", "owo-harness.mjs"]
+assert entries == expected, f".opencode/plugins/ must contain only {expected}, found {entries}"
+PY
 check "hooks/claude-codex-hooks.json exists" assert_file_exists "$repo_root/hooks/claude-codex-hooks.json"
 check "scripts/inject-rules.sh is executable" assert_executable "$repo_root/scripts/inject-rules.sh"
 check "scripts/secret-guard.sh is executable" assert_executable "$repo_root/scripts/secret-guard.sh"
@@ -227,33 +233,95 @@ fi
 # ---------------------------------------------------------------------------
 
 check "JS/TS adapters and shared scripts/lib/js modules pass zero-dep, import-boundary, hygiene, and negative self-tests" python3 - "$repo_root" <<'PY'
-import glob
 import os
 import re
 import sys
 
 root = os.path.realpath(sys.argv[1])
 
-IMPORT_RE = re.compile(
-    r"""(?:^|[\s;])(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)""",
+# Matches static ESM import/export-from forms (including whitespace-free `import{a}from'pkg'`,
+# `export*from'pkg'`, `import'pkg'`, and ES2022 quoted aliases `export { a as 'b' } from 'pkg'`).
+STATIC_FROM_RE = re.compile(
+    r"""(?:^|[\s;{}()\]])(?:import|export)\b[^;{}]*?(?:\{[^}]*\})?[^;]*?\bfrom\s*['"]([^'"]+)['"]""",
     re.MULTILINE,
 )
-REQUIRE_RE = re.compile(r"""\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)""")
+SIDE_EFFECT_IMPORT_RE = re.compile(
+    r"""(?:^|[\s;{}()\]])import\s*['"]([^'"]+)['"]""",
+    re.MULTILINE,
+)
+DYNAMIC_IMPORT_LIT_RE = re.compile(
+    r"""\bimport\s*\(\s*(['"`])([^'"`$]+)\1\s*\)""",
+    re.MULTILINE,
+)
+ANY_DYNAMIC_IMPORT_RE = re.compile(r"""\bimport\s*\(""")
+REQUIRE_RE = re.compile(r"""\brequire\s*\(\s*['"`]([^'"`]+)['"`]\s*\)""")
+CREATE_REQUIRE_RE = re.compile(r"""\bcreateRequire\b""")
 EMPTY_CATCH_RE = re.compile(r"catch\s*(?:\([^)]*\))?\s*\{\s*\}")
 TAUTOLOGY_RE = re.compile(r"\|\|\s*true\b|&&\s*false\b")
 
-def strip_line_comments(src):
-    return re.sub(r"^\s*//.*$", "", src, flags=re.MULTILINE)
 
-def validate_imports(file_path, src):
+def strip_comments_preserve_strings(src):
+    """Strips // and /* */ comments outside string/template literals while preserving newlines."""
+    out = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if ch in ("'", '"', "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = src[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(src[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            continue
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            i += 2
+            while i + 1 < n and not (src[i] == "*" and src[i + 1] == "/"):
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i += 2
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def validate_imports(file_path, src, *, is_prod=True):
     errors = []
-    cleaned = strip_line_comments(src)
+    cleaned = strip_comments_preserve_strings(src)
     for m in REQUIRE_RE.finditer(cleaned):
         errors.append(f"{file_path}: CommonJS require({m.group(1)!r}) is forbidden")
-    for m in IMPORT_RE.finditer(cleaned):
-        spec = m.group(1) or m.group(2)
-        if spec in ("node:readline", "node:readline/promises"):
-            errors.append(f"{file_path}: forbidden import {spec!r} (splits on U+2028/U+2029)")
+    if CREATE_REQUIRE_RE.search(cleaned):
+        errors.append(f"{file_path}: createRequire is forbidden")
+    if is_prod and ANY_DYNAMIC_IMPORT_RE.search(cleaned):
+        errors.append(f"{file_path}: dynamic import() is forbidden in production JS/TS modules")
+
+    specs = []
+    for regex in (STATIC_FROM_RE, SIDE_EFFECT_IMPORT_RE):
+        for m in regex.finditer(cleaned):
+            specs.append(m.group(1))
+    for m in DYNAMIC_IMPORT_LIT_RE.finditer(cleaned):
+        specs.append(m.group(2))
+
+    for spec in specs:
+        if spec in ("node:readline", "node:readline/promises", "node:module"):
+            errors.append(f"{file_path}: forbidden import {spec!r}")
             continue
         if spec.startswith("node:"):
             continue
@@ -267,59 +335,99 @@ def validate_imports(file_path, src):
         errors.append(f"{file_path}: forbidden bare/npm package import {spec!r}")
     return errors
 
-# Negative self-test: validator MUST reject bare npm imports, node:readline, require(), and root escapes.
-fake_file = os.path.join(root, "scripts", "lib", "js", "__self_test__.mjs")
-assert validate_imports(fake_file, "import _ from 'lodash';\n"), "self-test failed to reject bare import"
-assert validate_imports(fake_file, "import 'lodash';\n"), "self-test failed to reject side-effect bare import"
-assert validate_imports(fake_file, "const x = await import('axios');\n"), "self-test failed to reject dynamic bare import"
-assert validate_imports(fake_file, "import rl from 'node:readline';\n"), "self-test failed to reject node:readline"
-assert validate_imports(fake_file, "const fs = require('fs');\n"), "self-test failed to reject require()"
-assert validate_imports(fake_file, "import x from '../../../../../../etc/passwd';\n"), "self-test failed to reject root escape"
 
-prod_js_files = sorted(
-    [
-        os.path.join(root, ".opencode", "plugins", "index.js"),
-        os.path.join(root, ".opencode", "plugins", "owo-harness.mjs"),
-        os.path.join(root, ".pi", "extensions", "owo-guard.ts"),
-        os.path.join(root, ".pi", "extensions", "owo-telemetry.ts"),
-        os.path.join(root, ".pi", "extensions", "owo-subagent.ts"),
-    ]
-    + [
-        p
-        for p in glob.glob(os.path.join(root, "scripts", "lib", "js", "*.mjs"))
-        if not p.endswith(".test.mjs")
-    ]
+# Negative self-tests: validator MUST reject bare/whitespace-free/dynamic/createRequire imports,
+# node:readline, require(), root escapes, and commented empty catch blocks.
+fake_file = os.path.join(root, "scripts", "lib", "js", "__self_test__.mjs")
+for bad_label, bad_src in (
+    ("bare import", "import _ from 'lodash';\n"),
+    ("side-effect bare import", "import 'lodash';\n"),
+    ("whitespace-free named import", "import{a}from'lodash';\n"),
+    ("whitespace-free star re-export", "export*from'lodash';\n"),
+    ("whitespace-free named re-export", "export{a}from'lodash';\n"),
+    ("whitespace-free side-effect import", "import'lodash';\n"),
+    ("ES2022 string-alias re-export", "export { a as 'b' } from 'lodash';\n"),
+    ("dynamic bare import", "const x = await import('axios');\n"),
+    ("dynamic template bare import", "const x = await import(`axios`);\n"),
+    ("dynamic variable import in prod", "const p = 'lodash'; await import(p);\n"),
+    ("node:module createRequire escape", "import { createRequire } from 'node:module'; const r = createRequire(import.meta.url);\n"),
+    ("node:readline", "import rl from 'node:readline';\n"),
+    ("CommonJS require", "const fs = require('fs');\n"),
+    ("relative root escape", "import x from '../../../../../../etc/passwd';\n"),
+):
+    assert validate_imports(fake_file, bad_src, is_prod=True), f"self-test failed to reject {bad_label}"
+
+assert EMPTY_CATCH_RE.search(strip_comments_preserve_strings("try { x(); } catch (e) { /* ignore */ }")), (
+    "self-test failed to reject commented empty catch"
 )
-test_js_files = sorted(glob.glob(os.path.join(root, "scripts", "lib", "js", "*.test.mjs")))
+
+JS_EXTS = (".js", ".mjs", ".cjs", ".ts")
+prod_js_files = []
+test_js_files = []
+for rel_dir in (
+    os.path.join(".opencode", "plugins"),
+    os.path.join(".pi", "extensions"),
+    os.path.join("scripts", "lib", "js"),
+):
+    base_dir = os.path.join(root, rel_dir)
+    for dirpath, _dirnames, filenames in os.walk(base_dir):
+        for fname in sorted(filenames):
+            if not fname.endswith(JS_EXTS):
+                continue
+            full = os.path.join(dirpath, fname)
+            if fname.endswith(".test.mjs"):
+                test_js_files.append(full)
+            else:
+                prod_js_files.append(full)
+
+prod_js_files.sort()
+test_js_files.sort()
+assert prod_js_files, "expected production JS/TS files"
 assert test_js_files, "expected extracted scripts/lib/js/*.test.mjs suites"
 
 all_errors = []
-for fpath in prod_js_files + test_js_files:
+prod_sources = {}
+for fpath in prod_js_files:
     with open(fpath, "r", encoding="utf-8") as fh:
         src = fh.read()
-    all_errors.extend(validate_imports(fpath, src))
-    if fpath in prod_js_files:
-        if EMPTY_CATCH_RE.search(src):
-            all_errors.append(f"{fpath}: empty catch block violates RULE-025")
-        if TAUTOLOGY_RE.search(src):
-            all_errors.append(f"{fpath}: tautological boolean predicate found")
-        for deleted_scraper in ("parseEpochFromTicketOutput", "parseExpiresFromTicketOutput"):
-            if deleted_scraper in src:
-                all_errors.append(f"{fpath}: deleted regex scraper {deleted_scraper} still present")
+    prod_sources[fpath] = src
+    cleaned = strip_comments_preserve_strings(src)
+    all_errors.extend(validate_imports(fpath, src, is_prod=True))
+    if EMPTY_CATCH_RE.search(cleaned):
+        all_errors.append(f"{fpath}: empty catch block violates RULE-025")
+    if TAUTOLOGY_RE.search(cleaned):
+        all_errors.append(f"{fpath}: tautological boolean predicate found")
+    for deleted_scraper in ("parseEpochFromTicketOutput", "parseExpiresFromTicketOutput"):
+        if deleted_scraper in cleaned:
+            all_errors.append(f"{fpath}: deleted regex scraper {deleted_scraper} still present")
+
+test_sources = {}
+for fpath in test_js_files:
+    with open(fpath, "r", encoding="utf-8") as fh:
+        src = fh.read()
+    test_sources[fpath] = src
+    all_errors.extend(validate_imports(fpath, src, is_prod=False))
 
 assert not all_errors, "\n".join(all_errors)
 
-# Pure core purity check: subagent-core.mjs must not import I/O built-ins.
-with open(os.path.join(root, "scripts", "lib", "js", "subagent-core.mjs"), "r", encoding="utf-8") as fh:
-    core_src = fh.read()
-for forbidden_io in ("node:fs", "node:child_process", "node:os", "node:net", "node:http", "node:https"):
-    assert forbidden_io not in core_src, f"subagent-core.mjs must stay pure (found {forbidden_io})"
+# Pure core purity check: subagent-core.mjs may ONLY import node:path and CONTROL_OR_BIDI_RE from ./runtime-helpers.mjs,
+# and must perform zero stdout/stderr/console side effects.
+core_path = os.path.join(root, "scripts", "lib", "js", "subagent-core.mjs")
+core_clean = strip_comments_preserve_strings(prod_sources[core_path])
+core_imports = list(STATIC_FROM_RE.finditer(core_clean))
+core_specs = {m.group(1) for m in core_imports}
+assert core_specs == {"node:path", "./runtime-helpers.mjs"}, f"subagent-core.mjs unexpected imports: {core_specs}"
+rh_import = re.search(r"import\s*\{([^}]+)\}\s*from\s*['\"]\./runtime-helpers\.mjs['\"]", core_clean)
+assert rh_import and [tok.strip() for tok in rh_import.group(1).split(",") if tok.strip()] == ["CONTROL_OR_BIDI_RE"], (
+    "subagent-core.mjs may import only CONTROL_OR_BIDI_RE from ./runtime-helpers.mjs"
+)
+for forbidden_side_effect in ("process.stderr", "process.stdout", "console."):
+    assert forbidden_side_effect not in core_clean, f"subagent-core.mjs must stay zero-I/O (found {forbidden_side_effect})"
 
 # OpenCode plugin invariants
 with open(os.path.join(root, ".opencode", "plugins", "index.js"), "r", encoding="utf-8") as fh:
     assert fh.read().strip() == "export { default } from './owo-harness.mjs';"
-with open(os.path.join(root, ".opencode", "plugins", "owo-harness.mjs"), "r", encoding="utf-8") as fh:
-    oc_src = fh.read()
+oc_src = prod_sources[os.path.join(root, ".opencode", "plugins", "owo-harness.mjs")]
 for token in (
     "export default",
     "setup(ctx)",
@@ -344,47 +452,49 @@ for forbidden in ("OPENCODE_GUARD_NOTE", "self-enforced", "no PreToolUse hook"):
 assert "output.system[output.system.length - 1] +=" not in oc_src
 
 # Pi owo-guard.ts + guard-bridge.mjs invariants
-with open(os.path.join(root, ".pi", "extensions", "owo-guard.ts"), "r", encoding="utf-8") as fh:
-    guard_src = fh.read()
-with open(os.path.join(root, "scripts", "lib", "js", "guard-bridge.mjs"), "r", encoding="utf-8") as fh:
-    bridge_src = fh.read()
+guard_src = prod_sources[os.path.join(root, ".pi", "extensions", "owo-guard.ts")]
+bridge_src = prod_sources[os.path.join(root, "scripts", "lib", "js", "guard-bridge.mjs")]
 for token in ("export default function", "pi.on('tool_call'", "pi.on('before_agent_start'", "pi.on('session_start'", "session-checks.sh", "OWO_PI_SUBAGENT", "__PLUGIN_ROOT__", "ponytail", "guard-bridge.mjs"):
     assert token in guard_src, f"owo-guard.ts missing expected token: {token}"
 for token in ("secret-guard.sh", "git-guard.sh", "CLAUDE_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "stripLeadingAtPaths"):
     assert token in bridge_src, f"guard-bridge.mjs missing expected token: {token}"
 
 # Pi owo-telemetry.ts invariants
-with open(os.path.join(root, ".pi", "extensions", "owo-telemetry.ts"), "r", encoding="utf-8") as fh:
-    tel_src = fh.read()
+tel_src = prod_sources[os.path.join(root, ".pi", "extensions", "owo-telemetry.ts")]
 for token in ("export default function", "setStatus", "owo-guard", "registerCommand", "owo-doctor", "owo-sync", "OWO_SESSION_ID", "session_telemetry", "session_start", "turn_start", "turn_end", "session_shutdown"):
     assert token in tel_src, f"owo-telemetry.ts missing expected token: {token}"
 for forbidden in ("\\x1b]", "\\u001b]", "7501", "7577", "21337", "usage.txt", "process.stdout.write"):
     assert forbidden not in tel_src, f"owo-telemetry.ts contains forbidden token: {forbidden!r}"
 
-# Pi owo-subagent.ts + extracted subagent modules invariants + no dead named exports
-with open(os.path.join(root, ".pi", "extensions", "owo-subagent.ts"), "r", encoding="utf-8") as fh:
-    sub_src = fh.read()
+# Pi owo-subagent.ts + extracted subagent modules invariants
+sub_path = os.path.join(root, ".pi", "extensions", "owo-subagent.ts")
+sub_src = prod_sources[sub_path]
 sub_bundle = sub_src
 for mod_name in ("subagent-core.mjs", "subagent-rpc.mjs", "subagent-worktree.mjs", "subagent-tracker.mjs"):
-    with open(os.path.join(root, "scripts", "lib", "js", mod_name), "r", encoding="utf-8") as fh:
-        sub_bundle += "\n" + fh.read()
+    sub_bundle += "\n" + prod_sources[os.path.join(root, "scripts", "lib", "js", mod_name)]
 for token in ("export default function", "owo_dispatch_ticket", "owo_review_fanout", "owo-drive", "OWO_PI_SUBAGENT", "OWO_ACTOR_TYPE", "owo-guard.ts", "--mode", "rpc", "--no-session", "--no-extensions", "ticket.sh", "session_shutdown"):
     assert token in sub_bundle, f"owo-subagent bundle missing expected token: {token}"
 
-all_tests_src = ""
-for tf in test_js_files:
-    with open(tf, "r", encoding="utf-8") as fh:
-        all_tests_src += "\n" + fh.read()
-named_exports = re.findall(r"^export\s+(?:async\s+)?(?:function|class|const)\s+([A-Za-z0-9_]+)\b", sub_src, re.MULTILINE)
-reexports_block = re.findall(r"^export\s*\{([^}]+)\}", sub_src, re.MULTILINE)
-for block in reexports_block:
-    for item in block.split(","):
-        sym = item.strip().split()[-1] if item.strip() else ""
-        if sym:
-            named_exports.append(sym)
-assert named_exports, "expected named exports in owo-subagent.ts"
-for sym in named_exports:
-    assert re.search(rf"\b{re.escape(sym)}\b", all_tests_src), f"dead named export in owo-subagent.ts: {sym}"
+# Zero dead named exports across owo-subagent.ts and all scripts/lib/js/*.mjs modules.
+all_js_sources = {**prod_sources, **test_sources}
+def extract_named_exports(src):
+    syms = re.findall(r"^export\s+(?:async\s+)?(?:function|class|const)\s+([A-Za-z0-9_]+)\b", src, re.MULTILINE)
+    for block in re.findall(r"^export\s*\{([^}]+)\}", src, re.MULTILINE):
+        for item in block.split(","):
+            sym = item.strip().split()[-1] if item.strip() else ""
+            if sym:
+                syms.append(sym)
+    return syms
+
+checked_export_files = [sub_path] + [
+    p for p in prod_js_files if os.path.dirname(p) == os.path.join(root, "scripts", "lib", "js")
+]
+for fpath in checked_export_files:
+    named_exports = extract_named_exports(prod_sources[fpath])
+    assert named_exports, f"expected named exports in {fpath}"
+    other_sources = "\n".join(src for other_path, src in all_js_sources.items() if other_path != fpath)
+    for sym in named_exports:
+        assert re.search(rf"\b{re.escape(sym)}\b", other_sources), f"dead named export in {os.path.relpath(fpath, root)}: {sym}"
 PY
 
 check "docs/DESIGN-SUBAGENT-RUNNER.md documents architecture, decomposed modules, --json contract, security invariants, and non-Pi compatibility" python3 - "$repo_root/docs/DESIGN-SUBAGENT-RUNNER.md" "$repo_root/skills/drive-to-clean-slate/SKILL.md" "$repo_root/skills/ticket-runbook/SKILL.md" <<'PY'
@@ -433,16 +543,12 @@ for skill_path in sys.argv[2:]:
 PY
 
 if command -v node >/dev/null 2>&1; then
-    check "Pure ESM node --test suites pass (runtime-helpers, subagent-core)" \
-        node --test \
-            "$repo_root/scripts/lib/js/runtime-helpers.test.mjs" \
-            "$repo_root/scripts/lib/js/subagent-core.test.mjs"
-
     node_ts_flags=()
-    if node --input-type=module -e 'const x: number = 1; void x;' >/dev/null 2>&1; then
+    # Probe by importing a real .ts extension file (Node --input-type=module -e forces JS syntax even on Node 22/24).
+    if node -e "import(process.argv[1]).then(() => process.exit(0))" "$repo_root/.pi/extensions/owo-guard.ts" >/dev/null 2>&1; then
         node_ts_flags=()
         has_ts_strip=1
-    elif node --experimental-strip-types --input-type=module -e 'const x: number = 1; void x;' >/dev/null 2>&1; then
+    elif node --experimental-strip-types -e "import(process.argv[1]).then(() => process.exit(0))" "$repo_root/.pi/extensions/owo-guard.ts" >/dev/null 2>&1; then
         node_ts_flags=(--experimental-strip-types)
         has_ts_strip=1
     else
@@ -450,13 +556,25 @@ if command -v node >/dev/null 2>&1; then
     fi
 
     if [ "$has_ts_strip" -eq 1 ]; then
-        check "OpenCode + Pi adapter node --test suites pass (guard-bridge parity, owo-telemetry, owo-subagent)" \
+        check "All JS/TS node --test suites pass (runtime-helpers, subagent-core, guard-bridge parity, owo-telemetry, owo-subagent)" \
             node ${node_ts_flags[@]+"${node_ts_flags[@]}"} --test \
+                "$repo_root/scripts/lib/js/runtime-helpers.test.mjs" \
+                "$repo_root/scripts/lib/js/subagent-core.test.mjs" \
                 "$repo_root/scripts/lib/js/guard-bridge.test.mjs" \
                 "$repo_root/scripts/lib/js/owo-telemetry.test.mjs" \
                 "$repo_root/scripts/lib/js/owo-subagent.test.mjs"
     else
-        echo "skip  Pi/OpenCode TS node --test suites require Node >= 22.6 (found $(node -v))" >&2
+        # Pure ESM suites (including OpenCode & guard-bridge unit tests) always run even on Node < 22.6.
+        check "Pure ESM node --test suites pass (runtime-helpers, subagent-core, guard-bridge OpenCode)" \
+            env OWO_SKIP_TS_TESTS=1 node --test \
+                "$repo_root/scripts/lib/js/runtime-helpers.test.mjs" \
+                "$repo_root/scripts/lib/js/subagent-core.test.mjs" \
+                "$repo_root/scripts/lib/js/guard-bridge.test.mjs"
+        if [ "${CI:-}" = "true" ]; then
+            check "Node TypeScript stripping must be available in CI (found $(node -v))" false
+        else
+            echo "skip  Pi TypeScript node --test suites require Node >= 22.6 (found $(node -v))" >&2
+        fi
     fi
 fi
 

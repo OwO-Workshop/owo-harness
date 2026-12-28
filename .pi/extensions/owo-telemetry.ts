@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CONTROL_OR_BIDI_RE,
+  createStderrLogger,
   isExecutableFile,
   resolveOwoHome,
   runBoundedCommand,
@@ -109,11 +110,7 @@ const MAX_COMMAND_OUTPUT_BYTES = 16384;
 // Matches owo-ctl open_protocol::is_safe_token.
 const SAFE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const ALLOWED_SYNC_FLAGS = new Set(['--offline', '--dry-run']);
-
-function logErr(context: string, error: unknown): void {
-  const detail = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`owo-telemetry: ${context}: ${detail}\n`);
-}
+const logErr = createStderrLogger('owo-telemetry');
 
 function safeShortString(value: unknown, maxBytes = MAX_SHORT_FIELD_BYTES): string | undefined {
   if (typeof value !== 'string') return undefined;

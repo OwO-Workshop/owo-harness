@@ -1,8 +1,8 @@
 // Canonical zero-dependency PreToolUse guard-bridge shared by Pi (.pi/extensions/owo-guard.ts)
 // and OpenCode (.opencode/plugins/owo-harness.mjs).
-// Enforces fail-closed alias-conflict rejection, non-object rejection, CLAUDE/CODEX_PLUGIN_ROOT
-// scrubbing, leading-@ path re-checking, and bounded process-group execution of secret-guard.sh
-// and git-guard.sh while preserving the zero-token allow hot path.
+// Enforces fail-closed alias-conflict rejection, host-supported cwd validation, non-object
+// rejection, CLAUDE/CODEX_PLUGIN_ROOT scrubbing, leading-@ path re-checking, and bounded
+// process-group execution of secret-guard.sh and git-guard.sh while keeping the zero-token allow hot path.
 
 import path from 'node:path';
 import {
@@ -11,9 +11,11 @@ import {
   stripTrailingSlashes,
 } from './runtime-helpers.mjs';
 
+/** Per-invocation wall-clock timeout (ms) for secret-guard.sh, git-guard.sh, and session-checks.sh. */
 export const GUARD_TIMEOUT_MS = 5000;
 
-export const PATH_KEYS = Object.freeze([
+/** All tool_input path keys checked for leading `@` file-mention prefixes across harnesses. */
+const PATH_KEYS = Object.freeze([
   'path',
   'file_path',
   'Path',
@@ -24,7 +26,11 @@ export const PATH_KEYS = Object.freeze([
   'SearchDirectory',
 ]);
 
-export const CANONICAL_TOOL_MAP = Object.freeze(
+/** All working-directory alias keys accepted by tool schemas across harnesses. */
+const ALL_CWD_KEYS = Object.freeze(['workdir', 'cwd', 'Cwd']);
+
+/** Canonical lowercase tool-name translation table mapping Pi/OpenCode tool names to guard script names. */
+const CANONICAL_TOOL_MAP = Object.freeze(
   Object.assign(Object.create(null), {
     bash: 'Bash',
     shell: 'Bash',
@@ -44,6 +50,7 @@ export const CANONICAL_TOOL_MAP = Object.freeze(
   }),
 );
 
+/** Expands `~`/`~/` against `safeHomedir` and resolves relative workdirs against `baseCwd`. */
 export function resolveWorkdir(rawWorkdir, baseCwd, env = process.env, logErr) {
   const homeDir = safeHomedir(env, logErr);
   let expanded = rawWorkdir;
@@ -60,7 +67,8 @@ export function resolveWorkdir(rawWorkdir, baseCwd, env = process.env, logErr) {
   return stripTrailingSlashes(resolved);
 }
 
-export function assertNoConflict(toolInput, keyA, keyB, prefix = 'owo-guard') {
+/** Throws fail-closed when both `keyA` and `keyB` are present on `toolInput` with different values. */
+function assertNoConflict(toolInput, keyA, keyB, prefix = 'owo-guard') {
   if (
     toolInput[keyA] !== undefined &&
     toolInput[keyB] !== undefined &&
@@ -72,28 +80,35 @@ export function assertNoConflict(toolInput, keyA, keyB, prefix = 'owo-guard') {
   }
 }
 
-export function copyAliasKey(toolInput, camelKey, snakeKey, prefix = 'owo-guard') {
-  if (toolInput[camelKey] === undefined) return;
-  assertNoConflict(toolInput, camelKey, snakeKey, prefix);
-  toolInput[snakeKey] = toolInput[camelKey];
+/** Copies `sourceKey` onto `targetKey` after asserting they do not conflict. */
+function copyAliasKey(toolInput, sourceKey, targetKey, prefix = 'owo-guard') {
+  if (toolInput[sourceKey] === undefined) return;
+  assertNoConflict(toolInput, sourceKey, targetKey, prefix);
+  toolInput[targetKey] = toolInput[sourceKey];
 }
 
+/**
+ * Normalizes a raw Pi or OpenCode tool invocation into the `{ cwd, tool_name, tool_input }` guard payload.
+ * Fails closed on missing tool names, non-object args, conflicting aliases, empty-vs-nonempty cwd aliases,
+ * non-string cwd aliases, or unsupported cwd aliases (outside `allowedCwdKeys`) that disagree with the effective cwd.
+ */
 export function buildGuardPayload({
   rawTool,
   rawArgs,
   baseCwd,
   prefix = 'owo-guard',
   env = process.env,
-  toolMap = CANONICAL_TOOL_MAP,
+  allowedCwdKeys = ALL_CWD_KEYS,
   logErr,
 }) {
   if (typeof rawTool !== 'string' || rawTool.trim().length === 0) {
     throw new Error(`${prefix}: missing or invalid toolName (fail-closed)`);
   }
   const normalizedTool = rawTool.trim();
-  const toolName = toolMap[normalizedTool.toLowerCase()] ?? normalizedTool;
+  const toolName = CANONICAL_TOOL_MAP[normalizedTool.toLowerCase()] ?? normalizedTool;
 
   let cwd = typeof baseCwd === 'string' && baseCwd.length > 0 ? baseCwd : process.cwd();
+  const resolvedBaseCwd = stripTrailingSlashes(path.resolve(cwd));
   let toolInput;
 
   if (rawArgs === undefined || rawArgs === null) {
@@ -110,27 +125,38 @@ export function buildGuardPayload({
     assertNoConflict(toolInput, 'command', 'CommandLine', prefix);
 
     const cwdAliases = [];
-    for (const key of ['workdir', 'cwd', 'Cwd']) {
+    for (const key of ALL_CWD_KEYS) {
       const value = rawArgs[key];
       if (value === undefined) continue;
       if (typeof value !== 'string') {
         throw new Error(`${prefix}: tool argument '${key}' must be a string (fail-closed)`);
       }
-      if (value.length > 0) {
-        cwdAliases.push([key, resolveWorkdir(value, cwd, env, logErr)]);
-      }
+      const effective =
+        value.length > 0 ? resolveWorkdir(value, cwd, env, logErr) : resolvedBaseCwd;
+      cwdAliases.push({ key, effective, nonEmpty: value.length > 0 });
     }
     if (cwdAliases.length > 0) {
-      const [firstKey, firstResolved] = cwdAliases[0];
-      for (const [otherKey, otherResolved] of cwdAliases.slice(1)) {
-        if (otherResolved !== firstResolved) {
+      const first = cwdAliases[0];
+      for (const other of cwdAliases.slice(1)) {
+        if (other.effective !== first.effective) {
           throw new Error(
-            `${prefix}: conflicting tool arguments '${firstKey}' and '${otherKey}' (fail-closed)`,
+            `${prefix}: conflicting tool arguments '${first.key}' and '${other.key}' (fail-closed)`,
           );
         }
       }
-      cwd = firstResolved;
-      toolInput.Cwd = firstResolved;
+      const supported = cwdAliases.filter((entry) => allowedCwdKeys.includes(entry.key));
+      const effectiveAllowed = supported.length > 0 ? supported[0].effective : resolvedBaseCwd;
+      for (const entry of cwdAliases) {
+        if (!allowedCwdKeys.includes(entry.key) && entry.effective !== effectiveAllowed) {
+          throw new Error(
+            `${prefix}: unsupported tool argument '${entry.key}' disagrees with effective working directory (fail-closed)`,
+          );
+        }
+      }
+      if (supported.some((entry) => entry.nonEmpty)) {
+        cwd = effectiveAllowed;
+        toolInput.Cwd = effectiveAllowed;
+      }
     }
   } else {
     throw new Error(`${prefix}: tool input must be an object (fail-closed)`);
@@ -139,6 +165,7 @@ export function buildGuardPayload({
   return { cwd, tool_name: toolName, tool_input: toolInput };
 }
 
+/** Returns a shallow clone with leading `@` stripped from any `PATH_KEYS` value, or `null` if unchanged. */
 export function stripLeadingAtPaths(payload) {
   let changed = false;
   const nextInput = { ...payload.tool_input };
@@ -152,6 +179,7 @@ export function stripLeadingAtPaths(payload) {
   return changed ? { ...payload, tool_input: nextInput } : null;
 }
 
+/** Pins `PLUGIN_ROOT` and scrubs ambient `CLAUDE_PLUGIN_ROOT`/`CODEX_PLUGIN_ROOT` so decoy roots cannot hijack guards. */
 export function guardChildEnv(pluginRoot, baseEnv = process.env) {
   return {
     ...baseEnv,
@@ -161,6 +189,7 @@ export function guardChildEnv(pluginRoot, baseEnv = process.env) {
   };
 }
 
+/** Parses guard script JSON stdout fail-closed: allows `{}` (or empty stdout when `allowEmptyStdout`), throws on deny or unexpected output. */
 export function parseGuardResponse(scriptName, stdout, allowEmptyStdout, prefix = 'owo-guard') {
   const trimmed = stdout.trim();
   if (trimmed === '{}' || (allowEmptyStdout && trimmed === '')) {
@@ -206,7 +235,8 @@ export function parseGuardResponse(scriptName, stdout, allowEmptyStdout, prefix 
   throw new Error(`${prefix}: ${scriptName} returned unexpected response (fail-closed)`);
 }
 
-export async function runGuardScript({
+/** Spawns a single guard hook script with scrubbed env and fails closed on timeout, spawn/stdin error, nonzero exit, or deny. */
+async function runGuardScript({
   scriptPath,
   payloadJson,
   pluginRoot,
@@ -244,6 +274,7 @@ export async function runGuardScript({
   parseGuardResponse(scriptName, res.stdout, allowEmptyStdout, prefix);
 }
 
+/** Enforces `secret-guard.sh` (plus leading-`@` re-check) and `git-guard.sh` (for `Bash`) fail-closed. */
 export async function enforceToolGuards({
   pluginRoot,
   rawTool,
@@ -252,7 +283,7 @@ export async function enforceToolGuards({
   prefix = 'owo-guard',
   timeoutMs = GUARD_TIMEOUT_MS,
   env = process.env,
-  toolMap = CANONICAL_TOOL_MAP,
+  allowedCwdKeys = ALL_CWD_KEYS,
   logErr,
 }) {
   const payload = buildGuardPayload({
@@ -261,48 +292,37 @@ export async function enforceToolGuards({
     baseCwd,
     prefix,
     env,
-    toolMap,
+    allowedCwdKeys,
     logErr,
   });
   const payloadJson = JSON.stringify(payload);
   const secretGuardPath = path.join(pluginRoot, 'scripts', 'secret-guard.sh');
   const gitGuardPath = path.join(pluginRoot, 'scripts', 'git-guard.sh');
+  const common = { pluginRoot, prefix, timeoutMs, env, logErr };
 
   await runGuardScript({
+    ...common,
     scriptPath: secretGuardPath,
     payloadJson,
-    pluginRoot,
     allowEmptyStdout: false,
-    prefix,
-    timeoutMs,
-    env,
-    logErr,
   });
 
   const atStripped = stripLeadingAtPaths(payload);
   if (atStripped) {
     await runGuardScript({
+      ...common,
       scriptPath: secretGuardPath,
       payloadJson: JSON.stringify(atStripped),
-      pluginRoot,
       allowEmptyStdout: false,
-      prefix,
-      timeoutMs,
-      env,
-      logErr,
     });
   }
 
   if (payload.tool_name === 'Bash') {
     await runGuardScript({
+      ...common,
       scriptPath: gitGuardPath,
       payloadJson,
-      pluginRoot,
       allowEmptyStdout: true,
-      prefix,
-      timeoutMs,
-      env,
-      logErr,
     });
   }
 }

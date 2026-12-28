@@ -1,4 +1,4 @@
-// Pi RPC session transport adapter: verified guard loading (INV-1), recursion caps (INV-2),
+// Pi RPC session transport adapter: verified guard & helper loading (INV-1), recursion caps (INV-2),
 // active-process tracking, strict 0x0A JSONL framing, and bounded abort -> SIGTERM -> SIGKILL
 // process-group teardown (INV-6).
 
@@ -7,6 +7,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  appendBounded,
+  createStderrLogger,
   destroyChildStreams,
   isErrnoCode,
   terminateProcessGroup,
@@ -28,16 +30,29 @@ import {
   validatePositiveMs,
 } from './subagent-core.mjs';
 
-function logSubagentErr(context, error) {
-  const detail = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`owo-subagent: ${context}: ${detail}\n`);
-}
+/** Byte length of random hex suffixes appended to outbound RPC prompt/abort request IDs. */
+const RANDOM_ID_BYTES = 4;
 
+/** Shared guard helper modules imported by `.pi/extensions/owo-guard.ts` verified as regular non-symlinks (INV-1). */
+const GUARD_HELPER_FILES = Object.freeze(['guard-bridge.mjs', 'runtime-helpers.mjs']);
+/** Shared helper modules imported by `.pi/extensions/owo-subagent.ts` verified as regular non-symlinks (INV-1). */
+const SUBAGENT_HELPER_FILES = Object.freeze([
+  'runtime-helpers.mjs',
+  'subagent-core.mjs',
+  'subagent-rpc.mjs',
+  'subagent-worktree.mjs',
+  'subagent-tracker.mjs',
+]);
+
+const logSubagentErr = createStderrLogger('owo-subagent');
+
+/** Tracks active Pi RPC child sessions so parent `session_shutdown` or `AbortSignal` drains every worker cleanly. */
 export class ActiveProcessRegistry {
   constructor() {
     this.entries = new Set();
   }
 
+  /** Registers an abort handle and returns an idempotent unregister callback. */
   register(entry) {
     this.entries.add(entry);
     return () => {
@@ -45,12 +60,14 @@ export class ActiveProcessRegistry {
     };
   }
 
+  /** Aborts every active child concurrently and waits for all exit promises to settle. */
   async shutdownAll() {
     const active = [...this.entries];
     await Promise.allSettled(active.map((entry) => entry.abort()));
   }
 }
 
+/** Verifies `extPath` exists as a regular non-symlink file via `lstatSync` (fail-closed `GUARD_UNAVAILABLE`). */
 export function verifyRegularExtensionFile(extPath, label) {
   const resolved = path.resolve(extPath);
   let stats;
@@ -61,6 +78,7 @@ export function verifyRegularExtensionFile(extPath, label) {
     throw new SubagentError(
       'GUARD_UNAVAILABLE',
       `required ${label} extension unavailable at ${resolved}: ${detail}`,
+      { cause: error },
     );
   }
   if (stats.isSymbolicLink()) {
@@ -78,6 +96,27 @@ export function verifyRegularExtensionFile(extPath, label) {
   return resolved;
 }
 
+/** Verifies `.pi/extensions/owo-guard.ts` and its shared `scripts/lib/js/` guard modules are regular non-symlinks. */
+export function verifyGuardExtensionBundle(guardExtensionPath) {
+  const verifiedGuard = verifyRegularExtensionFile(guardExtensionPath, 'owo-guard.ts');
+  const jsLibDir = path.resolve(path.dirname(verifiedGuard), '../../scripts/lib/js');
+  for (const helperFile of GUARD_HELPER_FILES) {
+    verifyRegularExtensionFile(path.join(jsLibDir, helperFile), helperFile);
+  }
+  return verifiedGuard;
+}
+
+/** Verifies `.pi/extensions/owo-subagent.ts` and its shared `scripts/lib/js/` helper modules are regular non-symlinks. */
+export function verifySubagentExtensionBundle(subagentExtensionPath) {
+  const verifiedSubagent = verifyRegularExtensionFile(subagentExtensionPath, 'owo-subagent.ts');
+  const jsLibDir = path.resolve(path.dirname(verifiedSubagent), '../../scripts/lib/js');
+  for (const helperFile of SUBAGENT_HELPER_FILES) {
+    verifyRegularExtensionFile(path.join(jsLibDir, helperFile), helperFile);
+  }
+  return verifiedSubagent;
+}
+
+/** Parses `OWO_PI_SUBAGENT_DEPTH` (or `OWO_PI_SUBAGENT=1` fallback) into the current nesting depth (`0`, `1`, `2`). */
 export function resolveCurrentDepth(env) {
   const raw = env.OWO_PI_SUBAGENT_DEPTH;
   if (raw !== undefined && /^\d+$/.test(raw.trim())) {
@@ -86,7 +125,8 @@ export function resolveCurrentDepth(env) {
   return env.OWO_PI_SUBAGENT === '1' ? 1 : 0;
 }
 
-export function writeRpcLine(child, payload, logErr = logSubagentErr) {
+/** Serializes one JSON command + `0x0A` LF frame onto `child.stdin`, returning false if unwritable or write throws. */
+function writeRpcLine(child, payload, logErr = logSubagentErr) {
   if (!child.stdin || child.stdin.destroyed || !child.stdin.writable) {
     return false;
   }
@@ -100,6 +140,11 @@ export function writeRpcLine(child, payload, logErr = logSubagentErr) {
   }
 }
 
+/**
+ * Spawns one isolated `pi --mode rpc --no-session --no-extensions` child with verified `owo-guard.ts`,
+ * forced subagent env (`OWO_PI_SUBAGENT=1`, `OWO_ACTOR_TYPE=agent`, `OWO_SESSION_ID` deleted),
+ * strict `0x0A` JSONL decoding, and bounded `abort` -> `SIGTERM` -> `SIGKILL` process-group teardown.
+ */
 export async function runPiRpcSession(options, runtime) {
   const startedAt = Date.now();
   const nextDepth = options.depth ?? runtime.currentDepth + 1;
@@ -110,10 +155,10 @@ export async function runPiRpcSession(options, runtime) {
     );
   }
 
-  const verifiedGuard = verifyRegularExtensionFile(runtime.guardExtensionPath, 'owo-guard.ts');
+  const verifiedGuard = verifyGuardExtensionBundle(runtime.guardExtensionPath);
   const verifiedSubagent =
     nextDepth < MAX_SUBAGENT_DEPTH
-      ? verifyRegularExtensionFile(runtime.subagentExtensionPath, 'owo-subagent.ts')
+      ? verifySubagentExtensionBundle(runtime.subagentExtensionPath)
       : null;
 
   const model = validateModelName(options.model);
@@ -189,7 +234,7 @@ export async function runPiRpcSession(options, runtime) {
     let termGraceTimer = null;
 
     const decoder = new LfJsonlDecoder(MAX_RPC_LINE_BYTES);
-    const promptReqId = `prompt-${crypto.randomBytes(4).toString('hex')}`;
+    const promptReqId = `prompt-${crypto.randomBytes(RANDOM_ID_BYTES).toString('hex')}`;
 
     const clearEscalationTimers = () => {
       if (abortGraceTimer) clearTimeout(abortGraceTimer);
@@ -258,7 +303,7 @@ export async function runPiRpcSession(options, runtime) {
         clearTimeout(settleTimer);
         settleTimer = null;
       }
-      const abortReqId = `abort-${crypto.randomBytes(4).toString('hex')}`;
+      const abortReqId = `abort-${crypto.randomBytes(RANDOM_ID_BYTES).toString('hex')}`;
       abortSent = writeRpcLine(child, { id: abortReqId, type: 'abort' });
       armEscalationTimers();
     };
@@ -483,11 +528,7 @@ export async function runPiRpcSession(options, runtime) {
     });
 
     child.stderr?.on('data', (chunk) => {
-      if (stderrBytes >= MAX_HELPER_OUTPUT_BYTES) return;
-      const remaining = MAX_HELPER_OUTPUT_BYTES - stderrBytes;
-      const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
-      stderrChunks.push(slice);
-      stderrBytes += slice.length;
+      stderrBytes = appendBounded(stderrChunks, stderrBytes, chunk, MAX_HELPER_OUTPUT_BYTES);
     });
 
     child.stdin?.on('error', (error) => {

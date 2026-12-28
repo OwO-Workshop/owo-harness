@@ -1,21 +1,32 @@
 // Shared zero-dependency runtime helpers for OwO Harness JS/TS adapters (Pi & OpenCode).
-// Uses Node built-ins only; consolidates HOME/OWO_HOME resolution, path checks,
-// safe process-group teardown (pid > 0, clean ESRCH handling), and bounded command execution.
+// Uses Node built-ins only; consolidates stderr logging, HOME/OWO_HOME resolution, path checks,
+// safe process-group teardown (pid > 0, grandchild cleanup, clean ESRCH handling), and bounded command execution.
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+/** Matches ASCII/C1 control characters and Unicode bidi/line-separator controls rejected in identifiers and paths. */
 export const CONTROL_OR_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
 
+/** Default wall-clock timeout (ms) for bounded helper commands when caller omits timeoutMs. */
 const DEFAULT_BOUNDED_TIMEOUT_MS = 30_000;
 
-function defaultLogErr(context, error) {
-  const detail = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`owo-runtime: ${context}: ${detail}\n`);
+/** Post-SIGKILL wait (ms) allowing kernel waitpid/close to settle before resolving on stuck pipe holders. */
+const REAP_FALLBACK_MS = 250;
+
+/** Returns a `<prefix>: <context>: <detail>` stderr logger so adapters never duplicate error formatting. */
+export function createStderrLogger(prefix) {
+  return (context, error) => {
+    const detail = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`${prefix}: ${context}: ${detail}\n`);
+  };
 }
 
+const defaultLogErr = createStderrLogger('owo-runtime');
+
+/** Removes redundant trailing `/` characters from a path while preserving filesystem root `/`. */
 export function stripTrailingSlashes(candidate) {
   let result = candidate;
   while (result.length > 1 && result.endsWith('/')) {
@@ -24,26 +35,31 @@ export function stripTrailingSlashes(candidate) {
   return result;
 }
 
+/** Returns true when `error` is a non-null object carrying errno `code`. */
 export function isErrnoCode(error, code) {
   return Boolean(error && typeof error === 'object' && 'code' in error && error.code === code);
 }
 
+/** Returns true when `error` is an `ESRCH` errno object (process or process group already exited). */
 export function isEsrchError(error) {
   return isErrnoCode(error, 'ESRCH');
 }
 
+/** Resolves the user's home directory from `env.HOME` or `os.homedir()`, returning `null` on failure. */
 export function safeHomedir(env = process.env, logErr = defaultLogErr) {
   if (env.HOME && env.HOME.length > 0) {
     return env.HOME;
   }
   try {
-    return os.homedir();
+    const dir = os.homedir();
+    return dir.length > 0 ? dir : null;
   } catch (error) {
     logErr('failed to resolve home directory', error);
-    return '';
+    return null;
   }
 }
 
+/** Returns true if `targetPath` exists on disk (including broken symlinks via `lstatSync`). */
 export function pathExistsOrSymlink(targetPath, logErr = defaultLogErr) {
   try {
     fs.lstatSync(targetPath);
@@ -57,6 +73,7 @@ export function pathExistsOrSymlink(targetPath, logErr = defaultLogErr) {
   }
 }
 
+/** Returns true if `targetPath` resolves to an existing executable regular file (`X_OK`). */
 export function isExecutableFile(targetPath, logErr = defaultLogErr) {
   try {
     if (!fs.statSync(targetPath).isFile()) return false;
@@ -75,6 +92,7 @@ export function isExecutableFile(targetPath, logErr = defaultLogErr) {
   }
 }
 
+/** Resolves `$OWO_HOME` (`env.OWO_HOME`, then `~/.owo`, then legacy `~/context`, else `~/.owo`), or `null` without HOME. */
 export function resolveOwoHome(env = process.env, logErr = defaultLogErr) {
   if (env.OWO_HOME && env.OWO_HOME.length > 0) {
     return stripTrailingSlashes(env.OWO_HOME);
@@ -88,22 +106,26 @@ export function resolveOwoHome(env = process.env, logErr = defaultLogErr) {
   return dotOwo;
 }
 
+/** Destroys optional stdio streams on a `ChildProcess` so lingering pipes cannot keep the event loop alive. */
 export function destroyChildStreams(child) {
   child?.stdin?.destroy();
   child?.stdout?.destroy();
   child?.stderr?.destroy();
 }
 
+/**
+ * Signals a child's detached process group (`-pid`) and/or the direct child without risking `kill(0)` or `ESRCH` noise.
+ * Attempts `-pid` even if the direct child already exited so detached grandchildren holding open pipes are reaped;
+ * falls back to `child.kill(signal)` only while the direct child has not yet exited (avoiding PID reuse).
+ */
 export function terminateProcessGroup(child, signal = 'SIGKILL', options = {}) {
   const { processGroup = true, logErr = defaultLogErr } = options;
   // Guard pid > 0: signaling pid 0 or negative kills the caller's process group.
   if (
     !child ||
     typeof child.pid !== 'number' ||
-    !Number.isFinite(child.pid) ||
-    child.pid <= 0 ||
-    child.exitCode !== null ||
-    child.signalCode !== null
+    !Number.isSafeInteger(child.pid) ||
+    child.pid <= 0
   ) {
     return;
   }
@@ -112,10 +134,14 @@ export function terminateProcessGroup(child, signal = 'SIGKILL', options = {}) {
       process.kill(-child.pid, signal);
       return;
     } catch (error) {
-      if (isEsrchError(error)) {
-        return;
+      // Non-ESRCH/EPERM errors fall through to direct child.kill() if still live outside PGID child.pid.
+      if (!isEsrchError(error) && !isErrnoCode(error, 'EPERM')) {
+        logErr(`failed to signal process group -${child.pid}`, error);
       }
     }
+  }
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
   }
   try {
     child.kill(signal);
@@ -126,7 +152,8 @@ export function terminateProcessGroup(child, signal = 'SIGKILL', options = {}) {
   }
 }
 
-function appendBounded(chunks, currentBytes, chunk, maxOutputBytes) {
+/** Appends `chunk` into `chunks` up to `maxOutputBytes` (or unbounded when undefined) and returns the new byte count. */
+export function appendBounded(chunks, currentBytes, chunk, maxOutputBytes) {
   if (maxOutputBytes === undefined) {
     chunks.push(chunk);
     return currentBytes + chunk.length;
@@ -138,6 +165,10 @@ function appendBounded(chunks, currentBytes, chunk, maxOutputBytes) {
   return currentBytes + slice.length;
 }
 
+/**
+ * Runs a subprocess with optional stdin, wall-clock timeout, optional output byte cap, and detached process-group teardown.
+ * Throws `RangeError` if `maxOutputBytes` is specified with a non-positive or non-integer value.
+ */
 export function runBoundedCommand(cmd, args, options = {}) {
   const {
     cwd,
@@ -150,11 +181,15 @@ export function runBoundedCommand(cmd, args, options = {}) {
     logErr = defaultLogErr,
   } = options;
 
+  if (
+    maxOutputBytes !== undefined &&
+    (typeof maxOutputBytes !== 'number' || !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes <= 0)
+  ) {
+    throw new RangeError(`maxOutputBytes must be a positive safe integer, got ${String(maxOutputBytes)}`);
+  }
+
   const hasStdin = stdin !== undefined;
-  const cap =
-    typeof maxOutputBytes === 'number' && Number.isSafeInteger(maxOutputBytes) && maxOutputBytes > 0
-      ? maxOutputBytes
-      : undefined;
+  const cap = maxOutputBytes;
 
   return new Promise((resolve) => {
     let settled = false;
@@ -195,7 +230,10 @@ export function runBoundedCommand(cmd, args, options = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (reapFallbackTimer) clearTimeout(reapFallbackTimer);
+      if (reapFallbackTimer) {
+        clearTimeout(reapFallbackTimer);
+        reapFallbackTimer = null;
+      }
       resolve({
         code,
         signal,
@@ -208,15 +246,23 @@ export function runBoundedCommand(cmd, args, options = {}) {
       });
     };
 
+    const armReapFallback = (onTimeout) => {
+      if (reapFallbackTimer) {
+        clearTimeout(reapFallbackTimer);
+      }
+      // Wait for kernel waitpid/close so caller never observes a lingering zombie PID.
+      reapFallbackTimer = setTimeout(onTimeout, REAP_FALLBACK_MS);
+      reapFallbackTimer.unref();
+    };
+
     const timer = setTimeout(() => {
+      if (settled || timedOutFlag || stdinError !== undefined) return;
       timedOutFlag = true;
       terminateProcessGroup(child, 'SIGKILL', { processGroup: detached, logErr });
       destroyChildStreams(child);
-      // Wait for kernel waitpid/close so caller never observes a lingering zombie PID.
-      reapFallbackTimer = setTimeout(() => {
+      armReapFallback(() => {
         finish(null, 'SIGKILL', true, `${cmd} timed out after ${timeoutMs}ms`, 'timeout');
-      }, 250);
-      reapFallbackTimer.unref();
+      });
     }, timeoutMs);
 
     child.stdout?.on('data', (chunk) => {
@@ -236,13 +282,14 @@ export function runBoundedCommand(cmd, args, options = {}) {
     if (hasStdin) {
       child.stdin?.on('error', (error) => {
         if (isErrnoCode(error, 'EPIPE')) return;
+        if (settled || timedOutFlag || stdinError !== undefined) return;
+        clearTimeout(timer);
         stdinError = error instanceof Error ? error.message : String(error);
         terminateProcessGroup(child, 'SIGKILL', { processGroup: detached, logErr });
         destroyChildStreams(child);
-        reapFallbackTimer = setTimeout(() => {
+        armReapFallback(() => {
           finish(null, null, false, stdinError, 'stdin');
-        }, 250);
-        reapFallbackTimer.unref();
+        });
       });
     }
 

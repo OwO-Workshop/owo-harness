@@ -2,7 +2,7 @@
 // Parses structured JSON from ticket.sh claim|handoff|renew|verify|release --json directly
 // and fails closed on malformed or incomplete responses without prose regex scraping.
 
-import { isExecutableFile, runBoundedCommand } from './runtime-helpers.mjs';
+import { createStderrLogger, isExecutableFile, runBoundedCommand } from './runtime-helpers.mjs';
 import {
   DEFAULT_CMD_TIMEOUT_MS,
   MAX_HELPER_OUTPUT_BYTES,
@@ -11,25 +11,48 @@ import {
   sanitizeSlug,
 } from './subagent-core.mjs';
 
-export const JSON_TICKET_SUBCOMMANDS = new Set(['claim', 'handoff', 'renew', 'release', 'verify']);
+/** Subcommands of `ticket.sh` that accept `--json` and emit structured lease envelopes. */
+const JSON_TICKET_SUBCOMMANDS = new Set(['claim', 'handoff', 'renew', 'release', 'verify']);
 
-function logTrackerErr(context, error) {
-  const detail = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`owo-subagent: ${context}: ${detail}\n`);
-}
+/** Value-taking options on `ticket.sh` so flag detection never conflates an option value (e.g. `--reason --json`) with `--json`. */
+const TICKET_VALUE_FLAGS = new Set(['--actor', '--driver', '--to', '--reason', '--ttl', '--repo']);
 
-export function mapTicketExitCode(code) {
+/** Maximum prefix length taken from a GitHub issue title when deriving a fallback branch slug. */
+const MAX_TITLE_SLUG_CHARS = 48;
+
+const logTrackerErr = createStderrLogger('owo-subagent');
+
+/** Maps `ticket.sh` exit codes (`3` conflict, `5` fenced, else transport/CLI error) to `SubagentErrorCode`. */
+function mapTicketExitCode(code) {
   if (code === 3) return 'CLAIM_CONFLICT';
   if (code === 5) return 'CLAIM_FENCED';
   return 'CLAIM_ERROR';
 }
 
+/** Maps a `ClaimOutcome` error code to the corresponding `DispatchTicketResult.status`. */
 export function claimStatusFromCode(code) {
   if (code === 'CLAIM_FENCED') return 'fenced';
   if (code === 'CLAIM_CONFLICT') return 'claim_conflict';
   return 'failed';
 }
 
+/** Returns true if `--json` already appears as a flag (not as the value of a preceding option) in `args`. */
+function hasJsonFlag(args) {
+  for (let i = 1; i < args.length; i += 1) {
+    const token = args[i];
+    if (token === '--json') return true;
+    if (TICKET_VALUE_FLAGS.has(token)) {
+      i += 1;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates and extracts lease metadata from `ticket.sh {claim,handoff,renew,release,verify} --json`.
+ * Fails closed on empty/non-JSON/non-object output, mismatched `action`, missing `status`, invalid `issue`/`actor`/`lease_epoch`,
+ * missing or invalid `expires_at`, or missing `from_actor`/`to_actor` on `handoff`.
+ */
 export function parseTicketJsonOutput(subcommand, stdout) {
   const trimmed = typeof stdout === 'string' ? stdout.trim() : '';
   if (!trimmed) {
@@ -46,23 +69,18 @@ export function parseTicketJsonOutput(subcommand, stdout) {
     return { ok: false, error: `ticket.sh ${subcommand} --json returned non-object JSON (fail-closed)` };
   }
 
+  if (parsed.action !== subcommand) {
+    return {
+      ok: false,
+      error: `ticket.sh ${subcommand} --json action mismatch: expected '${subcommand}', got '${String(parsed.action)}' (fail-closed)`,
+    };
+  }
+  if (typeof parsed.status !== 'string' || parsed.status.trim().length === 0) {
+    return { ok: false, error: `ticket.sh ${subcommand} --json missing valid 'status' (fail-closed)` };
+  }
   if (typeof parsed.issue !== 'number' || !Number.isSafeInteger(parsed.issue) || parsed.issue <= 0) {
     return { ok: false, error: `ticket.sh ${subcommand} --json missing valid 'issue' (fail-closed)` };
   }
-
-  const allowNullLease =
-    (subcommand === 'verify' && parsed.status === 'closed_unclaimed') ||
-    (subcommand === 'release' && parsed.status === 'noop');
-
-  if (allowNullLease) {
-    return {
-      ok: true,
-      epoch: parsed.lease_epoch ?? undefined,
-      expiresAt: parsed.expires_at ?? null,
-      data: parsed,
-    };
-  }
-
   if (typeof parsed.actor !== 'string' || parsed.actor.trim().length === 0) {
     return { ok: false, error: `ticket.sh ${subcommand} --json missing valid 'actor' (fail-closed)` };
   }
@@ -80,6 +98,14 @@ export function parseTicketJsonOutput(subcommand, stdout) {
   ) {
     return { ok: false, error: `ticket.sh ${subcommand} --json missing valid 'expires_at' (fail-closed)` };
   }
+  if (subcommand === 'handoff') {
+    if (typeof parsed.from_actor !== 'string' || parsed.from_actor.trim().length === 0) {
+      return { ok: false, error: "ticket.sh handoff --json missing valid 'from_actor' (fail-closed)" };
+    }
+    if (typeof parsed.to_actor !== 'string' || parsed.to_actor.trim().length === 0) {
+      return { ok: false, error: "ticket.sh handoff --json missing valid 'to_actor' (fail-closed)" };
+    }
+  }
 
   return {
     ok: true,
@@ -89,10 +115,11 @@ export function parseTicketJsonOutput(subcommand, stdout) {
   };
 }
 
+/** Runs `ticket.sh`, automatically appending `--json` on lease subcommands and failing closed on malformed JSON. */
 export async function runTicketCli(runtime, args, cwd) {
   const subcommand = args[0];
   const expectsJson = JSON_TICKET_SUBCOMMANDS.has(subcommand);
-  const fullArgs = expectsJson && !args.includes('--json') ? [...args, '--json'] : args;
+  const fullArgs = expectsJson && !hasJsonFlag(args) ? [...args, '--json'] : args;
 
   const cmdOptions = {
     cwd,
@@ -159,6 +186,11 @@ export async function runTicketCli(runtime, args, cwd) {
   };
 }
 
+/**
+ * Surveys open dispatchable GitHub issues via `ticket.sh survey` and enriches missing bodies/blockers via `gh`.
+ * Honors `options.skipIssues` to avoid re-fetching already-attempted issues, fetches body & blockers concurrently
+ * per issue, and fails closed on any failed `gh` read (`RULE-018`).
+ */
 export async function surveyGitHubTickets(runtime, cwd, options) {
   const args = ['survey'];
   if (options.includeOthers) args.push('--include-others');
@@ -177,14 +209,16 @@ export async function surveyGitHubTickets(runtime, cwd, options) {
     parsed = JSON.parse(surveyOutcome.stdout);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new SubagentError('CLAIM_ERROR', `ticket.sh survey returned invalid JSON: ${detail}`);
+    throw new SubagentError('CLAIM_ERROR', `ticket.sh survey returned invalid JSON: ${detail}`, {
+      cause: error,
+    });
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new SubagentError('CLAIM_ERROR', 'ticket.sh survey returned non-object JSON');
   }
 
   const rawIssues = Array.isArray(parsed.issues) ? parsed.issues : [];
-  const candidates = [];
+  const skipIssues = options.skipIssues;
   const repoApi = options.repo ?? '{owner}/{repo}';
   const ghOpts = {
     cwd,
@@ -195,10 +229,12 @@ export async function surveyGitHubTickets(runtime, cwd, options) {
     logErr: logTrackerErr,
   };
 
+  const eligibleItems = [];
   for (const item of rawIssues) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const num = typeof item.number === 'number' ? item.number : typeof item.issue === 'number' ? item.issue : NaN;
     if (!Number.isSafeInteger(num) || num <= 0) continue;
+    if (skipIssues && skipIssues.has(num)) continue;
 
     // Match tools/ticket/ownership.py:cmd_survey schema (blocked, ready-for-human, active vs expired claim).
     const labels = Array.isArray(item.labels)
@@ -213,77 +249,91 @@ export async function surveyGitHubTickets(runtime, cwd, options) {
         continue;
       }
     }
+    eligibleItems.push({ item, num });
+  }
 
-    const title = typeof item.title === 'string' ? item.title : `ticket-${num}`;
-    let body = typeof item.body === 'string' ? item.body : '';
-    if (!body) {
-      const ghArgs = ['issue', 'view', String(num), '--json', 'body,title'];
-      if (options.repo) ghArgs.push('-R', options.repo);
-      const ghRes = await runBoundedCommand('gh', ghArgs, ghOpts);
-      if (ghRes.code !== 0 || ghRes.error) {
-        throw new SubagentError(
-          'CLAIM_ERROR',
-          `gh issue view #${num} failed (RULE-018 stop on failed reads): ${ghRes.stderr.trim() || ghRes.error || `exit ${ghRes.code}`}`,
-        );
-      }
-      try {
-        const detail = JSON.parse(ghRes.stdout.trim());
-        body = typeof detail.body === 'string' ? detail.body : '';
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        throw new SubagentError('CLAIM_ERROR', `gh issue view #${num} returned invalid JSON: ${detail}`);
-      }
-    }
+  return Promise.all(
+    eligibleItems.map(async ({ item, num }) => {
+      const title = typeof item.title === 'string' ? item.title : `ticket-${num}`;
 
-    let blockers = [];
-    if (Array.isArray(item.blockers)) {
-      blockers = item.blockers.filter((b) => typeof b === 'number' && Number.isSafeInteger(b) && b > 0);
-    } else {
-      const depRes = await runBoundedCommand(
-        'gh',
-        ['api', `repos/${repoApi}/issues/${num}/dependencies/blocked_by`],
-        ghOpts,
-      );
-      if (depRes.code !== 0 || depRes.error) {
-        throw new SubagentError(
-          'CLAIM_ERROR',
-          `gh api blocked_by for #${num} failed (RULE-018 stop on failed reads): ${depRes.stderr.trim() || depRes.error || `exit ${depRes.code}`}`,
+      const fetchBody = async () => {
+        if (typeof item.body === 'string' && item.body.length > 0) {
+          return item.body;
+        }
+        const ghArgs = ['issue', 'view', String(num), '--json', 'body,title'];
+        if (options.repo) ghArgs.push('-R', options.repo);
+        const ghRes = await runBoundedCommand('gh', ghArgs, ghOpts);
+        if (ghRes.code !== 0 || ghRes.error) {
+          throw new SubagentError(
+            'CLAIM_ERROR',
+            `gh issue view #${num} failed (RULE-018 stop on failed reads): ${ghRes.stderr.trim() || ghRes.error || `exit ${ghRes.code}`}`,
+          );
+        }
+        try {
+          const detail = JSON.parse(ghRes.stdout.trim());
+          return typeof detail.body === 'string' ? detail.body : '';
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new SubagentError('CLAIM_ERROR', `gh issue view #${num} returned invalid JSON: ${detail}`, {
+            cause: error,
+          });
+        }
+      };
+
+      const fetchBlockers = async () => {
+        if (Array.isArray(item.blockers)) {
+          return item.blockers.filter((b) => typeof b === 'number' && Number.isSafeInteger(b) && b > 0);
+        }
+        const depRes = await runBoundedCommand(
+          'gh',
+          ['api', `repos/${repoApi}/issues/${num}/dependencies/blocked_by`],
+          ghOpts,
         );
-      }
-      try {
-        const deps = JSON.parse(depRes.stdout.trim() || '[]');
-        if (Array.isArray(deps)) {
-          for (const dep of deps) {
-            if (dep && typeof dep === 'object' && !Array.isArray(dep)) {
-              if (dep.state === 'open' && typeof dep.number === 'number' && Number.isSafeInteger(dep.number)) {
-                blockers.push(dep.number);
+        if (depRes.code !== 0 || depRes.error) {
+          throw new SubagentError(
+            'CLAIM_ERROR',
+            `gh api blocked_by for #${num} failed (RULE-018 stop on failed reads): ${depRes.stderr.trim() || depRes.error || `exit ${depRes.code}`}`,
+          );
+        }
+        try {
+          const deps = JSON.parse(depRes.stdout.trim() || '[]');
+          const out = [];
+          if (Array.isArray(deps)) {
+            for (const dep of deps) {
+              if (dep && typeof dep === 'object' && !Array.isArray(dep)) {
+                if (dep.state === 'open' && typeof dep.number === 'number' && Number.isSafeInteger(dep.number)) {
+                  out.push(dep.number);
+                }
               }
             }
           }
+          return out;
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new SubagentError('CLAIM_ERROR', `gh api blocked_by for #${num} returned invalid JSON: ${detail}`, {
+            cause: error,
+          });
         }
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        throw new SubagentError('CLAIM_ERROR', `gh api blocked_by for #${num} returned invalid JSON: ${detail}`);
-      }
-    }
+      };
 
-    const ownedFiles = parseOwnedFilesFromIssueBody(body, logTrackerErr);
-    const slug = sanitizeSlug(
-      title.slice(0, 48).replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '') || `ticket-${num}`,
-    );
-    const tierMatch = /\bTier:\s*(Small|Standard|Operational|Research)\b/i.exec(body);
-    const tier = tierMatch ? tierMatch[1] : 'Standard';
+      const [body, blockers] = await Promise.all([fetchBody(), fetchBlockers()]);
+      const ownedFiles = parseOwnedFilesFromIssueBody(body, logTrackerErr);
+      const slug = sanitizeSlug(
+        title.slice(0, MAX_TITLE_SLUG_CHARS).replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '') ||
+          `ticket-${num}`,
+      );
+      const tierMatch = /\bTier:\s*(Small|Standard|Operational|Research)\b/i.exec(body);
+      const tier = tierMatch ? tierMatch[1] : 'Standard';
 
-    candidates.push({
-      issue: num,
-      slug,
-      tier,
-      ownedFiles,
-      blockers,
-      title,
-      body,
-    });
-  }
-
-  return candidates;
+      return {
+        issue: num,
+        slug,
+        tier,
+        ownedFiles,
+        blockers,
+        title,
+        body,
+      };
+    }),
+  );
 }

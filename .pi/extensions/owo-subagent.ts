@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createStderrLogger } from '../../scripts/lib/js/runtime-helpers.mjs';
 import {
   DEFAULT_ABORT_GRACE_MS,
   DEFAULT_MAX_CONCURRENCY,
@@ -27,6 +28,7 @@ import {
   compactDispatchSummary,
   effectiveOwnedFiles,
   extractRatchetCandidates,
+  findActiveCollisions,
   hasFileCollision,
   mapTierToThinking,
   normalizeOwnedFile,
@@ -48,7 +50,8 @@ import {
   ActiveProcessRegistry,
   resolveCurrentDepth,
   runPiRpcSession as runPiRpcSessionImpl,
-  verifyRegularExtensionFile,
+  verifyGuardExtensionBundle,
+  verifySubagentExtensionBundle,
 } from '../../scripts/lib/js/subagent-rpc.mjs';
 import {
   claimStatusFromCode,
@@ -257,7 +260,7 @@ interface ReviewFanoutResult {
 }
 
 interface DriveLoopOptions<T extends TicketCandidate = TicketCandidate> {
-  survey: () => Promise<T[]>;
+  survey: (attempted: ReadonlySet<number>) => Promise<T[]>;
   dispatch: (
     ticket: T,
     activeSlots: ReadonlyArray<ActiveSlot>,
@@ -349,11 +352,11 @@ const currentDir = path.dirname(currentFilePath);
 const pluginRoot = path.resolve(currentDir, '../..');
 const defaultGuardExtensionPath = path.join(pluginRoot, '.pi', 'extensions', 'owo-guard.ts');
 const defaultTicketScriptPath = path.join(pluginRoot, 'tools', 'ticket', 'ticket.sh');
-
-function logErr(context: string, error: unknown): void {
-  const detail = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`owo-subagent: ${context}: ${detail}\n`);
-}
+/** Random byte length appended to default worker actor IDs to guarantee uniqueness across parallel dispatches. */
+const WORKER_ACTOR_SUFFIX_BYTES = 3;
+/** Owner-only permissions for per-ticket scratchpad and reviews directories. */
+const PRIVATE_DIR_MODE = 0o700;
+const logErr = createStderrLogger('owo-subagent');
 
 function resolveCtxCwd(ctx?: PiContext): string {
   if (typeof ctx?.cwd === 'string' && ctx.cwd.trim().length > 0) {
@@ -362,6 +365,7 @@ function resolveCtxCwd(ctx?: PiContext): string {
   return process.cwd();
 }
 
+/** Builds a `SubagentRuntime` binding binaries, extension paths, depth, env, active slots, and process registry. */
 export function createSubagentRuntime(options: SubagentRuntimeOptions = {}): SubagentRuntime {
   const env = options.env ?? process.env;
   return {
@@ -376,6 +380,7 @@ export function createSubagentRuntime(options: SubagentRuntimeOptions = {}): Sub
   };
 }
 
+/** Spawns an isolated `pi --mode rpc` session via `scripts/lib/js/subagent-rpc.mjs`. */
 export function runPiRpcSession(
   options: PiRpcSessionOptions,
   runtime: SubagentRuntime = createSubagentRuntime(),
@@ -383,6 +388,7 @@ export function runPiRpcSession(
   return runPiRpcSessionImpl(options, runtime) as Promise<PiRpcResult>;
 }
 
+/** Removes an orphan worktree/branch and releases the worker's ticket claim (unless already fenced). */
 async function cleanupFailedDispatch(params: {
   runtime: SubagentRuntime;
   repoPath: string;
@@ -418,6 +424,7 @@ async function cleanupFailedDispatch(params: {
   }
 }
 
+/** Validates inputs, gates collisions, acquires a `--json` lease, creates an isolated worktree, runs a Pi RPC worker, and verifies/hands off the lease. */
 export async function dispatchTicket(
   options: DispatchTicketOptions,
   runtime: SubagentRuntime = createSubagentRuntime(),
@@ -454,7 +461,8 @@ export async function dispatchTicket(
     'driver',
   );
   const workerActor = validateActorId(
-    options.workerActor ?? `${branchHandle}@${hostSlug}/pi-w${issue}-${crypto.randomBytes(3).toString('hex')}`,
+    options.workerActor ??
+      `${branchHandle}@${hostSlug}/pi-w${issue}-${crypto.randomBytes(WORKER_ACTOR_SUFFIX_BYTES).toString('hex')}`,
     'worker',
   );
 
@@ -480,43 +488,29 @@ export async function dispatchTicket(
   );
   const scratchDir = resolveContainedPath(scratchpadRoot, `${issue}-${slug}`);
 
-  verifyRegularExtensionFile(runtime.guardExtensionPath, 'owo-guard.ts');
-  verifyRegularExtensionFile(runtime.subagentExtensionPath, 'owo-subagent.ts');
+  verifyGuardExtensionBundle(runtime.guardExtensionPath);
+  verifySubagentExtensionBundle(runtime.subagentExtensionPath);
 
   const allActive: ActiveSlot[] = [
     ...runtime.activeSlots.values(),
     ...(options.activeTickets ?? []).filter((slot) => !runtime.activeSlots.has(slot.issue)),
   ];
-  const collidingIssues: number[] = [];
-  const collidingFilesSet = new Set<string>();
-  for (const active of allActive) {
-    if (active.issue === issue) {
-      collidingIssues.push(issue);
-      collidingFilesSet.add('*');
-      continue;
-    }
-    const overlaps = hasFileCollision(
-      effectiveFiles,
-      effectiveOwnedFiles(active.ownedFiles, resolvedRepoPath),
-      resolvedRepoPath,
-    );
-    if (overlaps.length > 0) {
-      collidingIssues.push(active.issue);
-      for (const overlap of overlaps) {
-        collidingFilesSet.add(overlap);
-      }
-    }
-  }
-  if (collidingIssues.length > 0) {
+  const { collidingWithIssues, collidingFiles } = findActiveCollisions(
+    issue,
+    effectiveFiles,
+    allActive,
+    resolvedRepoPath,
+  );
+  if (collidingWithIssues.length > 0) {
     return {
       ok: false,
       status: 'collision',
       code: 'FILE_COLLISION',
       issue,
       thinking,
-      collidingWithIssues: collidingIssues.sort((a, b) => a - b),
-      collidingFiles: [...collidingFilesSet].sort(),
-      error: `file collision with active ticket(s) ${collidingIssues.join(', ')}: ${[...collidingFilesSet].join(', ')}`,
+      collidingWithIssues,
+      collidingFiles,
+      error: `file collision with active ticket(s) ${collidingWithIssues.join(', ')}: ${collidingFiles.join(', ')}`,
     };
   }
 
@@ -530,12 +524,55 @@ export async function dispatchTicket(
 
   let claimAcquired = false;
   let worktreeCreated = false;
+  let claim: ClaimOutcome | undefined;
 
   const repoArgs = repoSlug ? ['--repo', repoSlug] : [];
   const ttlArgs = ttlMinutes !== undefined ? ['--ttl', String(ttlMinutes)] : [];
+  const baseFields = {
+    issue,
+    branch,
+    worktreePath,
+    scratchDir,
+    thinking,
+    workerActor,
+    driverActor,
+  };
+
+  const failDispatch = async (details: {
+    status: DispatchTicketResult['status'];
+    code: SubagentErrorCode;
+    error: string;
+    releaseClaim: boolean;
+    rpc?: PiRpcResult;
+    handoff?: ClaimOutcome;
+  }): Promise<DispatchTicketResult> => {
+    await cleanupFailedDispatch({
+      runtime,
+      repoPath: resolvedRepoPath,
+      worktreePath,
+      branch,
+      worktreeCreated,
+      claimAcquired: details.releaseClaim && claimAcquired,
+      issue,
+      workerActor,
+      repoArgs,
+    });
+    worktreeCreated = false;
+    claimAcquired = false;
+    return {
+      ok: false,
+      status: details.status,
+      code: details.code,
+      ...baseFields,
+      claim,
+      handoff: details.handoff,
+      rpc: details.rpc,
+      error: details.error,
+    };
+  };
 
   try {
-    const claim = (await runTicketCli(
+    claim = (await runTicketCli(
       runtime,
       ['claim', String(issue), '--actor', workerActor, '--driver', driverActor, ...ttlArgs, ...repoArgs],
       resolvedRepoPath,
@@ -568,7 +605,7 @@ export async function dispatchTicket(
     );
     worktreeCreated = true;
 
-    fs.mkdirSync(scratchDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(scratchDir, { recursive: true, mode: PRIVATE_DIR_MODE });
 
     const prompt =
       options.prompt ??
@@ -608,41 +645,19 @@ export async function dispatchTicket(
     );
 
     if (!rpc.ok) {
-      await cleanupFailedDispatch({
-        runtime,
-        repoPath: resolvedRepoPath,
-        worktreePath,
-        branch,
-        worktreeCreated,
-        claimAcquired,
-        issue,
-        workerActor,
-        repoArgs,
-      });
-      worktreeCreated = false;
-      claimAcquired = false;
-
       const status =
         rpc.status === 'aborted'
           ? 'aborted'
           : rpc.status === 'timed_out'
             ? 'timed_out'
             : 'failed';
-      return {
-        ok: false,
+      return failDispatch({
         status,
         code: rpc.errorCode ?? 'WORKER_EXITED_EARLY',
-        issue,
-        branch,
-        worktreePath,
-        scratchDir,
-        thinking,
-        workerActor,
-        driverActor,
-        claim,
-        rpc,
         error: rpc.error ?? `worker ${status}`,
-      };
+        releaseClaim: true,
+        rpc,
+      });
     }
 
     // Verify the worker was not fenced mid-run before accepting PR-ready or handing off.
@@ -652,33 +667,13 @@ export async function dispatchTicket(
       resolvedRepoPath,
     )) as ClaimOutcome;
     if (!verified.ok) {
-      await cleanupFailedDispatch({
-        runtime,
-        repoPath: resolvedRepoPath,
-        worktreePath,
-        branch,
-        worktreeCreated,
-        claimAcquired: false,
-        issue,
-        workerActor,
-        repoArgs,
-      });
-      worktreeCreated = false;
-      return {
-        ok: false,
+      return failDispatch({
         status: claimStatusFromCode(verified.code),
         code: verified.code ?? 'CLAIM_FENCED',
-        issue,
-        branch,
-        worktreePath,
-        scratchDir,
-        thinking,
-        workerActor,
-        driverActor,
-        claim,
-        rpc,
         error: verified.stderr || 'worker lease lost or fenced before handoff',
-      };
+        releaseClaim: false,
+        rpc,
+      });
     }
 
     let handoff: ClaimOutcome | undefined;
@@ -692,92 +687,47 @@ export async function dispatchTicket(
           driverActor,
           '--to',
           driverActor,
-          '--reason',
-          handoffReason ?? 'Mode 2 merge train handoff',
+          `--reason=${handoffReason ?? 'Mode 2 merge train handoff'}`,
           ...ttlArgs,
           ...repoArgs,
         ],
         resolvedRepoPath,
       )) as ClaimOutcome;
       if (!handoff.ok) {
-        await cleanupFailedDispatch({
-          runtime,
-          repoPath: resolvedRepoPath,
-          worktreePath,
-          branch,
-          worktreeCreated,
-          claimAcquired: handoff.code !== 'CLAIM_FENCED',
-          issue,
-          workerActor,
-          repoArgs,
-        });
-        worktreeCreated = false;
-        claimAcquired = false;
-        return {
-          ok: false,
+        return failDispatch({
           status: claimStatusFromCode(handoff.code),
           code: handoff.code ?? 'CLAIM_ERROR',
-          issue,
-          branch,
-          worktreePath,
-          scratchDir,
-          thinking,
-          workerActor,
-          driverActor,
-          claim,
-          handoff,
-          rpc,
           error: handoff.stderr || 'Mode 2 ticket.sh handoff failed',
-        };
+          releaseClaim: handoff.code !== 'CLAIM_FENCED',
+          rpc,
+          handoff,
+        });
       }
     }
 
     return {
       ok: true,
       status: 'pr_ready',
-      issue,
-      branch,
-      worktreePath,
-      scratchDir,
-      thinking,
-      workerActor,
-      driverActor,
+      ...baseFields,
       claim,
       handoff,
       rpc,
     };
   } catch (error) {
-    await cleanupFailedDispatch({
-      runtime,
-      repoPath: resolvedRepoPath,
-      worktreePath,
-      branch,
-      worktreeCreated,
-      claimAcquired,
-      issue,
-      workerActor,
-      repoArgs,
-    });
     const code = (error instanceof SubagentError ? error.code : 'WORKTREE_ERROR') as SubagentErrorCode;
     const message = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
+    return failDispatch({
       status: 'failed',
       code,
-      issue,
-      branch,
-      worktreePath,
-      scratchDir,
-      thinking,
-      workerActor,
-      driverActor,
       error: message,
-    };
+      releaseClaim: true,
+    });
   } finally {
     runtime.activeSlots.delete(issue);
   }
 }
 
+/** Runs Step-4 independent diff review lanes in parallel depth-2 Pi RPC workers and writes atomic markdown files (`INV-7`). */
 export async function runReviewFanout(
   options: ReviewFanoutOptions,
   runtime: SubagentRuntime = createSubagentRuntime(),
@@ -816,7 +766,7 @@ export async function runReviewFanout(
     }
   }
 
-  verifyRegularExtensionFile(runtime.guardExtensionPath, 'owo-guard.ts');
+  verifyGuardExtensionBundle(runtime.guardExtensionPath);
   if (runtime.currentDepth >= MAX_SUBAGENT_DEPTH) {
     throw new SubagentError(
       'RECURSION_BLOCKED',
@@ -830,7 +780,7 @@ export async function runReviewFanout(
   if (!isSameOrInsidePath(canonicalBefore, resolvedScratchRoot)) {
     throw new SubagentError('INVALID_INPUT', `refusing symlinked path outside scratchpadRoot: ${reviewsDir}`);
   }
-  fs.mkdirSync(reviewsDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(reviewsDir, { recursive: true, mode: PRIVATE_DIR_MODE });
   const realScratchRoot = fs.realpathSync(resolvedScratchRoot);
   const realReviewsDir = fs.realpathSync(reviewsDir);
   if (fs.lstatSync(reviewsDir).isSymbolicLink() || !isSameOrInsidePath(realReviewsDir, realScratchRoot)) {
@@ -927,6 +877,7 @@ export async function runReviewFanout(
   };
 }
 
+/** Drives ready tickets continuously via `Promise.race` DAG refill without wave barriers, draining active children on abort. */
 export async function runDriveLoop<T extends TicketCandidate>(
   options: DriveLoopOptions<T>,
   runtime: SubagentRuntime = createSubagentRuntime(),
@@ -974,7 +925,7 @@ export async function runDriveLoop<T extends TicketCandidate>(
 
   try {
     while (!options.signal?.aborted) {
-      const rawCandidates = await options.survey();
+      const rawCandidates = await options.survey(attempted);
       const activeSnapshot = mergedActiveSlots();
       const activeIds = new Set(activeSnapshot.map((s) => s.issue));
       const eligible = rawCandidates.filter((c) => !attempted.has(c.issue) && !activeIds.has(c.issue));
@@ -1287,10 +1238,11 @@ export default function owoSubagentExtension(
           const summary = await runDriveLoop(
             {
               maxConcurrency: parsed.maxConcurrency,
-              survey: () =>
+              survey: (attempted) =>
                 surveyGitHubTickets(runtime, cwd, {
                   repo: parsed.repo,
                   includeOthers: parsed.includeOthers,
+                  skipIssues: attempted,
                 }) as Promise<TicketCandidate[]>,
               dispatch: (ticket, activeSlots) =>
                 dispatchTicket(
@@ -1308,7 +1260,7 @@ export default function owoSubagentExtension(
                   },
                   runtime,
                 ) as unknown as Promise<Record<string, unknown> & { ok: boolean; status?: string }>,
-              onHandoff: async (ticket) => {
+              onHandoff: async (ticket, result) => {
                 const outcome = await runTicketCli(
                   runtime,
                   [
@@ -1318,13 +1270,26 @@ export default function owoSubagentExtension(
                     driverActor,
                     '--to',
                     driverActor,
-                    '--reason',
-                    'Mode 2 merge train handoff',
+                    '--reason=Mode 2 merge train handoff',
                     ...repoArgs,
                   ],
                   cwd,
                 );
                 if (!outcome.ok) {
+                  const worktreePath = typeof result.worktreePath === 'string' ? result.worktreePath : '';
+                  const branch = typeof result.branch === 'string' ? result.branch : '';
+                  const workerActor = typeof result.workerActor === 'string' ? result.workerActor : '';
+                  await cleanupFailedDispatch({
+                    runtime,
+                    repoPath: cwd,
+                    worktreePath,
+                    branch,
+                    worktreeCreated: worktreePath.length > 0,
+                    claimAcquired: outcome.code !== 'CLAIM_FENCED' && workerActor.length > 0,
+                    issue: ticket.issue,
+                    workerActor,
+                    repoArgs,
+                  });
                   throw new SubagentError(
                     outcome.code ?? 'CLAIM_ERROR',
                     outcome.stderr || `ticket.sh handoff failed for #${ticket.issue}`,

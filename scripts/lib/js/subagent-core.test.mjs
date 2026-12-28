@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   LfJsonlDecoder,
+  SubagentError,
   extractRatchetCandidates,
+  findActiveCollisions,
   hasFileCollision,
   mapTierToThinking,
   normalizeOwnedFile,
@@ -13,6 +15,13 @@ import {
 } from './subagent-core.mjs';
 
 describe('subagent-core (pure scheduling, collision, validation, 0x0A JSONL)', () => {
+  it('preserves error code and ES cause on SubagentError', () => {
+    const rootCause = new Error('enoent');
+    const err = new SubagentError('GUARD_UNAVAILABLE', 'missing guard', { cause: rootCause });
+    assert.equal(err.code, 'GUARD_UNAVAILABLE');
+    assert.equal(err.cause, rootCause);
+  });
+
   it('maps ticket tiers to Pi thinking levels and rejects unknown tiers', () => {
     assert.equal(mapTierToThinking('Small'), 'low');
     assert.equal(mapTierToThinking('small'), 'low');
@@ -39,6 +48,19 @@ describe('subagent-core (pure scheduling, collision, validation, 0x0A JSONL)', (
     assert.deepEqual(hasFileCollision(['src/auth/login.ts'], ['src/auth/']), ['src/auth/login.ts']);
     assert.deepEqual(hasFileCollision(['src/a.ts'], ['src/ab.ts']), []);
     assert.ok(hasFileCollision(['*'], ['src/a.ts']).length > 0);
+
+    const activeOverlap = findActiveCollisions(
+      20,
+      ['src/shared.ts'],
+      [
+        { issue: 15, ownedFiles: ['src/other.ts'] },
+        { issue: 10, ownedFiles: ['src/shared.ts'] },
+      ],
+    );
+    assert.deepEqual(activeOverlap, {
+      collidingWithIssues: [10],
+      collidingFiles: ['src/shared.ts'],
+    });
   });
 
   it('selects dispatchable tickets with lower-issue precedence, blocker gating, dedup, and empty-list exclusivity', () => {
@@ -80,17 +102,33 @@ describe('subagent-core (pure scheduling, collision, validation, 0x0A JSONL)', (
     assert.equal(selDup.held.length, 0);
   });
 
-  it('parses ## Owned Files sections, BRANCH_HANDLE lines, ratchet candidates, and /owo-drive args', () => {
-    const parsedOwned = parseOwnedFilesFromIssueBody(`
+  it('parses ## Owned Files without direct stderr I/O, plus BRANCH_HANDLE lines, ratchet candidates, and /owo-drive args', () => {
+    const logged = [];
+    const origStderr = process.stderr.write.bind(process.stderr);
+    let stderrText = '';
+    process.stderr.write = (chunk) => {
+      stderrText += String(chunk);
+      return true;
+    };
+    let parsedOwned;
+    try {
+      parsedOwned = parseOwnedFilesFromIssueBody(`
 ## Context
 Test issue
 ## Owned Files
 - \`.pi/extensions/owo-subagent.ts\` (new)
+- \`../outside-ignored.ts\` (bad)
 - \`docs/DESIGN-SUBAGENT-RUNNER.md\` (new)
 - \`scripts/test-plugin.sh\` (mock RPC tests)
 ## Requirements
 - Keep things clean
 `);
+      parseOwnedFilesFromIssueBody('## Owned Files\n- `../bad.ts`\n', (ctx) => logged.push(ctx));
+    } finally {
+      process.stderr.write = origStderr;
+    }
+    assert.equal(stderrText, '', 'pure core must emit zero stderr when logErr is omitted');
+    assert.equal(logged.length, 1);
     assert.deepEqual(parsedOwned, [
       '.pi/extensions/owo-subagent.ts',
       'docs/DESIGN-SUBAGENT-RUNNER.md',

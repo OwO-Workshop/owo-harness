@@ -5,12 +5,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { enforceToolGuards } from '../../scripts/lib/js/guard-bridge.mjs';
+import { createStderrLogger } from '../../scripts/lib/js/runtime-helpers.mjs';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = path.resolve(currentDir, '../..');
 const rulesFilePath = path.join(pluginRoot, 'rules', 'AGENTS.md');
 const skillsDirectoryPath = path.join(pluginRoot, 'skills');
+/** OpenCode built-in tools only honor `workdir`; unsupported `cwd`/`Cwd` overrides fail closed. */
+const OPENCODE_CWD_KEYS = Object.freeze(['workdir']);
+const logErr = createStderrLogger('owo-harness');
 
+/** Reads `rules/AGENTS.md` and expands `__PLUGIN_ROOT__` to the installed harness root. */
 function loadExpandedRules(rootPath, rulesPath) {
   let rawRules;
   try {
@@ -25,12 +30,13 @@ function loadExpandedRules(rootPath, rulesPath) {
   return `${expanded}\n`;
 }
 
-async function enforceOpenCodeToolGuards(first, second, defaultCwd) {
-  const rawTool = first?.tool ?? first?.name ?? '';
-  const rawArgs = second?.args !== undefined ? second.args : (first?.args ?? first?.input);
+/** Routes OpenCode V2 (`execute.before`) and V1 (`tool.execute.before`) calls through shared `guard-bridge.mjs`. */
+async function enforceOpenCodeToolGuards(toolContext, hookOutput, defaultCwd) {
+  const rawTool = toolContext?.tool ?? toolContext?.name ?? '';
+  const rawArgs = hookOutput?.args ?? toolContext?.args ?? toolContext?.input;
   const baseCwd =
-    (typeof first?.cwd === 'string' && first.cwd) ||
-    (typeof first?.directory === 'string' && first.directory) ||
+    (typeof toolContext?.cwd === 'string' && toolContext.cwd) ||
+    (typeof toolContext?.directory === 'string' && toolContext.directory) ||
     (typeof defaultCwd === 'string' && defaultCwd) ||
     process.cwd();
 
@@ -40,9 +46,12 @@ async function enforceOpenCodeToolGuards(first, second, defaultCwd) {
     rawArgs,
     baseCwd,
     prefix: 'owo-harness',
+    allowedCwdKeys: OPENCODE_CWD_KEYS,
+    logErr,
   });
 }
 
+/** Removes matching outer single or double quotes from a YAML frontmatter scalar. */
 function stripWrappingQuotes(value) {
   const trimmed = value.trim();
   if (
@@ -55,6 +64,7 @@ function stripWrappingQuotes(value) {
   return trimmed;
 }
 
+/** Parses one `SKILL.md` file with optional YAML frontmatter into OpenCode's V2 skill descriptor. */
 function parseSkillMarkdown(rawContent, fallbackId, filePath) {
   const normalized = rawContent.replace(/\r\n/g, '\n');
   if (!normalized.startsWith('---\n')) {
@@ -91,6 +101,7 @@ function parseSkillMarkdown(rawContent, fallbackId, filePath) {
   };
 }
 
+/** Loads all `skills/<name>/SKILL.md` definitions from `skillsDir` for OpenCode V2 registration. */
 function loadSkills(skillsDir) {
   let entries;
   try {

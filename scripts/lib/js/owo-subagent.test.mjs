@@ -19,7 +19,7 @@ after(() => {
 });
 
 describe('subagent-tracker --json contract & fail-closed parsing (Acceptance Criterion 3)', () => {
-  it('parses valid claim/handoff/renew/verify/release JSON and fails closed on prose or missing lease_epoch', () => {
+  it('parses valid claim/handoff/renew/verify/release JSON and fails closed on prose, mismatched action, null leases, or missing fields', () => {
     const valid = parseTicketJsonOutput(
       'claim',
       JSON.stringify({
@@ -66,23 +66,46 @@ describe('subagent-tracker --json contract & fail-closed parsing (Acceptance Cri
     // Counterexample: omitting lease_epoch fails closed
     const missingEpoch = parseTicketJsonOutput(
       'claim',
-      JSON.stringify({ issue: 195, actor: 'ck@host/a1', expires_at: '2099-01-01T00:00:00Z' }),
+      JSON.stringify({ action: 'claim', status: 'claimed', issue: 195, actor: 'ck@host/a1', expires_at: '2099-01-01T00:00:00Z' }),
     );
     assert.equal(missingEpoch.ok, false);
     assert.match(missingEpoch.error, /lease_epoch/);
 
-    // Counterexample: omitting issue or actor fails closed
+    // Counterexample: null-lease closed_unclaimed / noop responses must NOT bypass actor/epoch checks
+    const closedUnclaimed = parseTicketJsonOutput(
+      'verify',
+      JSON.stringify({ action: 'verify', status: 'closed_unclaimed', issue: 195, actor: null, lease_epoch: null, expires_at: null }),
+    );
+    assert.equal(closedUnclaimed.ok, false);
+    assert.match(closedUnclaimed.error, /actor/);
+
+    const noopRelease = parseTicketJsonOutput(
+      'release',
+      JSON.stringify({ action: 'release', status: 'noop', issue: 195, actor: 'ck@host/a1', lease_epoch: null, expires_at: null }),
+    );
+    assert.equal(noopRelease.ok, false);
+    assert.match(noopRelease.error, /lease_epoch/);
+
+    // Counterexample: mismatched action, missing status, or handoff missing from_actor/to_actor fail closed
     assert.equal(
-      parseTicketJsonOutput('handoff', JSON.stringify({ actor: 'drv@host/1', lease_epoch: 2, expires_at: '2099-01-01T00:00:00Z' })).ok,
+      parseTicketJsonOutput('verify', JSON.stringify({ action: 'claim', status: 'ok', issue: 195, actor: 'ck@host/a1', lease_epoch: 1, expires_at: '2099-01-01T00:00:00Z' })).ok,
       false,
     );
     assert.equal(
-      parseTicketJsonOutput('verify', JSON.stringify({ issue: 195, lease_epoch: 1, expires_at: '2099-01-01T00:00:00Z' })).ok,
+      parseTicketJsonOutput('verify', JSON.stringify({ action: 'verify', issue: 195, actor: 'ck@host/a1', lease_epoch: 1, expires_at: '2099-01-01T00:00:00Z' })).ok,
+      false,
+    );
+    assert.equal(
+      parseTicketJsonOutput('handoff', JSON.stringify({ action: 'handoff', status: 'handed_off', issue: 195, actor: 'drv@host/1', lease_epoch: 2, expires_at: '2099-01-01T00:00:00Z' })).ok,
+      false,
+    );
+    assert.equal(
+      parseTicketJsonOutput('verify', JSON.stringify({ action: 'verify', status: 'ok', issue: 195, lease_epoch: 1, expires_at: '2099-01-01T00:00:00Z' })).ok,
       false,
     );
   });
 
-  it('integrates directly with real tools/ticket/ticket.sh --json against a bare git remote', async () => {
+  it('integrates directly with real tools/ticket/ticket.sh --json against a bare git remote (including --reason=--json)', async () => {
     const mod = await import(pathToFileURL(subagentExtPath).href);
     const { createSubagentRuntime } = mod;
 
@@ -148,9 +171,10 @@ exit 1
     assert.equal(verified.ok, true, verified.stderr);
     assert.equal(verified.epoch, 1);
 
+    // Passing literal '--json' as a --reason value must still append the real --json flag.
     const handed = await runTicketCli(
       rt,
-      ['handoff', '195', '--driver', 'drv@host/0001', '--to', 'drv@host/0001', '--reason', 'Mode 2', '--repo', 'o/r'],
+      ['handoff', '195', '--driver', 'drv@host/0001', '--to', 'drv@host/0001', '--reason=--json', '--repo', 'o/r'],
       workDir,
     );
     assert.equal(handed.ok, true, handed.stderr);
@@ -348,8 +372,11 @@ const issue = args[1];
 const wantsJson = args.includes('--json');
 
 const getFlag = (flag) => {
-  const i = args.indexOf(flag);
-  return i !== -1 && i + 1 < args.length ? args[i + 1] : undefined;
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === flag && i + 1 < args.length) return args[i + 1];
+    if (args[i].startsWith(flag + '=')) return args[i].slice(flag.length + 1);
+  }
+  return undefined;
 };
 
 fs.appendFileSync(logPath, JSON.stringify({ cmd, issue, wantsJson, args }) + '\\n');
@@ -412,8 +439,9 @@ if (cmd === 'verify') {
 
 if (cmd === 'handoff') {
   if (process.env.FAKE_TICKET_HANDOFF_FAIL === issue) {
-    process.stderr.write('ticket: handoff fenced\\n');
-    process.exit(5);
+    const code = Number(process.env.FAKE_TICKET_HANDOFF_FAIL_CODE || '5');
+    process.stderr.write(\`ticket: handoff failed (exit \${code})\\n\`);
+    process.exit(code);
   }
   const driver = getFlag('--driver') || '';
   const to = getFlag('--to') || '';
@@ -533,12 +561,19 @@ process.exit(2);
     assert.equal(piRec1[0].OWO_PI_SUBAGENT_DEPTH, '1');
     assert.equal(piRec1[0].OWO_ACTOR_TYPE, 'agent');
     assert.equal(piRec1[0].OWO_SESSION_ID, null);
+    assert.ok(piRec1[0].args.includes('--mode'));
+    assert.ok(piRec1[0].args.includes('rpc'));
+    assert.ok(piRec1[0].args.includes('--no-session'));
     assert.ok(piRec1[0].args.includes('--no-extensions'));
+    const thinkingIdx1 = piRec1[0].args.indexOf('--thinking');
+    assert.equal(piRec1[0].args[thinkingIdx1 + 1], 'high');
+    assert.equal(fs.realpathSync(piRec1[0].cwd), fs.realpathSync(res1.worktreePath));
     const extIndices1 = piRec1[0].args.map((a, idx) => (a === '--extension' ? piRec1[0].args[idx + 1] : null)).filter(Boolean);
     assert.deepEqual(extIndices1, [guardExtPath, subagentExtPath]);
     execFileSync('git', ['-C', repoDir, 'worktree', 'remove', '--force', res1.worktreePath]);
 
-    // 2. Malformed non-JSON output from ticket.sh claim fails closed (no worktree / no Pi)
+    // 2. Malformed non-JSON output from ticket.sh claim fails closed (zero worktree / zero Pi side effects)
+    const recordMalformed = path.join(stateDir, 'pi-record-malformed.jsonl');
     const runtimeMalformed = createSubagentRuntime({
       piBin: fakePiPath,
       ticketScriptPath: fakeTicketSh,
@@ -560,6 +595,7 @@ process.exit(2);
         branchHandle: 'tester',
         baseRef: 'main',
         skipFetch: true,
+        extraEnv: { FAKE_PI_RECORD: recordMalformed },
       },
       runtimeMalformed,
     );
@@ -567,12 +603,15 @@ process.exit(2);
     assert.equal(resMalformed.status, 'failed');
     assert.equal(resMalformed.code, 'CLAIM_ERROR');
     assert.match(resMalformed.error, /invalid JSON/i);
+    assert.equal(fs.existsSync(recordMalformed), false, 'malformed claim must not spawn Pi');
+    assert.equal(fs.existsSync(path.join(worktreesRoot, 'repo-112-malformed-claim')), false, 'malformed claim must not create worktree');
 
     // 3. Claim conflict, transport error, mid-run verify fencing, failed handoff, and FILE_COLLISION
     const foreignClaims = JSON.parse(fs.readFileSync(claimStoreFile, 'utf8'));
     foreignClaims['102'] = { actor: 'other@host/foreign', driver: null, epoch: 1, expires_at: '2099-01-01T00:00:00Z' };
     fs.writeFileSync(claimStoreFile, JSON.stringify(foreignClaims));
 
+    const recordConflict = path.join(stateDir, 'pi-record-conflict.jsonl');
     const resConflict = await dispatchTicket(
       {
         issue: 102,
@@ -587,11 +626,14 @@ process.exit(2);
         branchHandle: 'tester',
         baseRef: 'main',
         skipFetch: true,
+        extraEnv: { FAKE_PI_RECORD: recordConflict },
       },
       runtime1,
     );
     assert.equal(resConflict.status, 'claim_conflict');
     assert.equal(resConflict.code, 'CLAIM_CONFLICT');
+    assert.equal(fs.existsSync(recordConflict), false, 'claim conflict must not spawn Pi');
+    assert.equal(fs.existsSync(path.join(worktreesRoot, 'repo-102-conflict-case')), false, 'claim conflict must not create worktree');
 
     const runtimeErr = createSubagentRuntime({
       piBin: fakePiPath,
@@ -642,6 +684,7 @@ process.exit(2);
     );
     assert.equal(resFenced.status, 'fenced');
     assert.equal(fs.existsSync(resFenced.worktreePath), false);
+    assert.equal(JSON.parse(fs.readFileSync(claimStoreFile, 'utf8'))['106'].actor, 'hijacker@host/other');
     const logAfterFence = fs.readFileSync(ticketLogFile, 'utf8').trim().split('\n').slice(logLinesBeforeFence).map((l) => JSON.parse(l));
     assert.equal(logAfterFence.some((c) => c.cmd === 'release' && c.issue === '106'), false);
 
@@ -693,8 +736,9 @@ process.exit(2);
     );
     assert.equal(resCollision.status, 'collision');
     assert.equal(resCollision.code, 'FILE_COLLISION');
+    assert.deepEqual(resCollision.collidingWithIssues, [99]);
 
-    // 4. Security & RPC protocol fail-closed checks
+    // 4. Security & RPC protocol fail-closed checks (including symlinked guard-bridge.mjs)
     const symlinkGuard = path.join(stateDir, 'symlink-guard.ts');
     fs.symlinkSync(guardExtPath, symlinkGuard);
     await assert.rejects(
@@ -704,6 +748,51 @@ process.exit(2);
       ),
       /GUARD_UNAVAILABLE|symlink/i,
     );
+
+    const poisonedBundleRoot = path.join(stateDir, 'poisoned-guard-bundle');
+    fs.mkdirSync(path.join(poisonedBundleRoot, '.pi', 'extensions'), { recursive: true });
+    fs.mkdirSync(path.join(poisonedBundleRoot, 'scripts', 'lib', 'js'), { recursive: true });
+    const bundleGuardCopy = path.join(poisonedBundleRoot, '.pi', 'extensions', 'owo-guard.ts');
+    fs.copyFileSync(guardExtPath, bundleGuardCopy);
+    fs.symlinkSync(path.join(currentDir, 'guard-bridge.mjs'), path.join(poisonedBundleRoot, 'scripts', 'lib', 'js', 'guard-bridge.mjs'));
+    fs.copyFileSync(path.join(currentDir, 'runtime-helpers.mjs'), path.join(poisonedBundleRoot, 'scripts', 'lib', 'js', 'runtime-helpers.mjs'));
+    await assert.rejects(
+      () => runPiRpcSession(
+        { prompt: 'test', cwd: repoDir, thinking: 'low' },
+        createSubagentRuntime({ piBin: fakePiPath, ticketScriptPath: fakeTicketSh, guardExtensionPath: bundleGuardCopy, subagentExtensionPath: subagentExtPath }),
+      ),
+      /GUARD_UNAVAILABLE|symlink/i,
+    );
+
+    const poisonedSubagentRoot = path.join(stateDir, 'poisoned-subagent-bundle');
+    fs.mkdirSync(path.join(poisonedSubagentRoot, '.pi', 'extensions'), { recursive: true });
+    fs.mkdirSync(path.join(poisonedSubagentRoot, 'scripts', 'lib', 'js'), { recursive: true });
+    const bundleSubagentCopy = path.join(poisonedSubagentRoot, '.pi', 'extensions', 'owo-subagent.ts');
+    fs.copyFileSync(subagentExtPath, bundleSubagentCopy);
+    for (const helper of ['runtime-helpers.mjs', 'subagent-core.mjs', 'subagent-rpc.mjs', 'subagent-worktree.mjs', 'subagent-tracker.mjs']) {
+      const dest = path.join(poisonedSubagentRoot, 'scripts', 'lib', 'js', helper);
+      if (helper === 'subagent-core.mjs') {
+        fs.symlinkSync(path.join(currentDir, helper), dest);
+      } else {
+        fs.copyFileSync(path.join(currentDir, helper), dest);
+      }
+    }
+    await assert.rejects(
+      () => runPiRpcSession(
+        { prompt: 'test', cwd: repoDir, thinking: 'low' },
+        createSubagentRuntime({
+          piBin: fakePiPath,
+          ticketScriptPath: fakeTicketSh,
+          guardExtensionPath: guardExtPath,
+          subagentExtensionPath: bundleSubagentCopy,
+        }),
+      ),
+      /GUARD_UNAVAILABLE|symlink/i,
+    );
+    const rpcMod = await import(pathToFileURL(path.join(currentDir, 'subagent-rpc.mjs')).href);
+    assert.equal(typeof rpcMod.verifySubagentExtensionBundle, 'function');
+    assert.equal(typeof rpcMod.verifyRegularExtensionFile, 'function');
+    assert.equal(typeof rpcMod.verifyGuardExtensionBundle, 'function');
 
     const guardedHome = path.join(subRoot, 'guarded-home');
     const guardedOwo = path.join(guardedHome, '.owo');
@@ -771,6 +860,10 @@ process.exit(2);
     assert.equal(resAbort.rpc?.escalatedSignal, null);
     assert.equal(fs.existsSync(resAbort.worktreePath), false);
     assert.equal(JSON.parse(fs.readFileSync(claimStoreFile, 'utf8'))['103'], undefined);
+    const abortRecLines = fs.readFileSync(abortRecord, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.ok(abortRecLines.some((r) => r.cmd?.type === 'abort'), 'graceful abort must deliver {"type":"abort"}');
+    const abortPid = Number(fs.readFileSync(abortPidFile, 'utf8').trim());
+    assert.throws(() => process.kill(abortPid, 0), /ESRCH/);
 
     const stubbornRecord = path.join(stateDir, 'pi-record-stubborn.jsonl');
     const stubbornPidFile = path.join(stateDir, 'stubborn.pid');
@@ -796,8 +889,10 @@ process.exit(2);
       runtime1,
     );
     assert.equal(resTimeout.code, 'WORKER_TIMED_OUT');
+    assert.equal(resTimeout.rpc?.abortSent, true);
     assert.equal(resTimeout.rpc?.escalatedSignal, 'SIGKILL');
     assert.equal(fs.existsSync(resTimeout.worktreePath), false);
+    assert.equal(JSON.parse(fs.readFileSync(claimStoreFile, 'utf8'))['104'], undefined);
     const wtListAfterTimeout = execFileSync('git', ['-C', repoDir, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' });
     assert.ok(!wtListAfterTimeout.includes('104-timeout-case'));
     const stubbornPid = Number(fs.readFileSync(stubbornPidFile, 'utf8').trim());
@@ -805,7 +900,7 @@ process.exit(2);
     const stubbornEvents = fs.readFileSync(stubbornRecord, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.ok(stubbornEvents.some((ev) => ev.event === 'sigterm_ignored'));
 
-    // 6. Continuous DAG refill + surveyGitHubTickets
+    // 6. Continuous DAG refill + AbortSignal worker draining + surveyGitHubTickets
     const timeline = [];
     let surveyCalls = 0;
     const fakeTickets = [
@@ -846,6 +941,27 @@ process.exit(2);
     assert.ok(startOf(203) < endOf(201));
     assert.ok(surveyCalls >= 2);
 
+    // AbortSignal in runDriveLoop drains active workers cleanly
+    const driveAbortAc = new AbortController();
+    let drainedWorker = false;
+    const abortedDrive = await runDriveLoop(
+      {
+        maxConcurrency: 2,
+        signal: driveAbortAc.signal,
+        survey: async () => [{ issue: 250, slug: 'abortable', tier: 'Small', ownedFiles: ['src/a250.ts'] }],
+        dispatch: async () => {
+          setTimeout(() => driveAbortAc.abort(), 30);
+          await new Promise((r) => setTimeout(r, 90));
+          drainedWorker = true;
+          return { ok: false, status: 'aborted' };
+        },
+      },
+      runtime1,
+    );
+    assert.equal(abortedDrive.aborted, true);
+    assert.equal(drainedWorker, true);
+    assert.deepEqual(abortedDrive.failed.map((f) => f.issue), [250]);
+
     const surveyFixtureFile = path.join(stateDir, 'survey-fixture.json');
     fs.writeFileSync(
       surveyFixtureFile,
@@ -862,9 +978,11 @@ process.exit(2);
         prs: [],
       }),
     );
+    const ghLogFile = path.join(stateDir, 'gh-survey.log');
     fs.writeFileSync(
       path.join(binDir, 'gh'),
       `#!/bin/bash
+printf '%s\\n' "$*" >> ${JSON.stringify(ghLogFile)}
 if [ "$1" = "issue" ] && [ "$2" = "view" ]; then
   if [ "\${FAKE_GH_FAIL:-}" = "1" ]; then echo "gh down" >&2; exit 1; fi
   node -e 'console.log(JSON.stringify({body: "Tier: Small\\n## Owned Files\\n- \`src/f" + process.argv[1] + ".ts\`\\n", title: "T" + process.argv[1]}))' "$3"
@@ -893,6 +1011,16 @@ exit 0
     assert.deepEqual(surveyed.map((c) => c.issue), [303, 304]);
     assert.deepEqual(surveyed[0].ownedFiles, ['src/f303.ts']);
     assert.deepEqual(surveyed[1].blockers, [303]);
+
+    // skipIssues avoids redundant gh queries for already-attempted issues
+    fs.writeFileSync(ghLogFile, '');
+    const surveyedSkipped = await surveyGitHubTickets(surveyRuntime, repoDir, {
+      repo: 'o/r',
+      includeOthers: false,
+      skipIssues: new Set([303]),
+    });
+    assert.deepEqual(surveyedSkipped.map((c) => c.issue), [304]);
+    assert.ok(!fs.readFileSync(ghLogFile, 'utf8').includes('303'));
 
     await assert.rejects(
       () => surveyGitHubTickets(
@@ -941,8 +1069,17 @@ exit 0
 
     const reviewRecs = fs.readFileSync(reviewRecord, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     const reviewPrompts = reviewRecs.filter((r) => r.cmd?.type === 'prompt');
+    const reviewUiCancels = reviewRecs.filter((r) => r.cmd?.type === 'extension_ui_response' && r.cmd?.cancelled === true);
     assert.equal(reviewPrompts.length, 4);
+    assert.equal(reviewUiCancels.length, 4, 'headless depth-2 review workers must cancel extension_ui_request');
     for (const r of reviewPrompts) {
+      assert.equal(r.OWO_PI_SUBAGENT, '1');
+      assert.equal(r.OWO_PI_SUBAGENT_DEPTH, '2');
+      assert.equal(r.OWO_ACTOR_TYPE, 'agent');
+      assert.equal(r.OWO_SESSION_ID, null);
+      assert.ok(r.args.includes('--no-extensions'));
+      const tIdx = r.args.indexOf('--thinking');
+      assert.equal(r.args[tIdx + 1], 'medium');
       const exts = r.args.map((a, idx) => (a === '--extension' ? r.args[idx + 1] : null)).filter(Boolean);
       assert.deepEqual(exts, [guardExtPath]);
     }
@@ -955,7 +1092,7 @@ exit 0
       /symlink|outside|escapes/i,
     );
 
-    // 8. Depth-gated registration, tool execute wrappers, /owo-drive validation, session_shutdown reaping
+    // 8. Depth-gated registration, tool execute wrappers, /owo-drive validation & failed-handoff cleanup, session_shutdown reaping
     const registerWithRuntime = (rt) => {
       const tools = Object.create(null);
       const commands = Object.create(null);
@@ -969,10 +1106,14 @@ exit 0
     };
 
     const d0 = registerWithRuntime(runtime1);
+    const d1 = registerWithRuntime(depth1Runtime);
+    const d2 = registerWithRuntime(depth2Runtime);
     assert.deepEqual(Object.keys(d0.tools).sort(), ['owo_dispatch_ticket', 'owo_review_fanout']);
     assert.deepEqual(Object.keys(d0.commands), ['owo-drive']);
-    assert.deepEqual(Object.keys(registerWithRuntime(depth1Runtime).tools), ['owo_review_fanout']);
-    assert.deepEqual(Object.keys(registerWithRuntime(depth2Runtime).tools), []);
+    assert.deepEqual(Object.keys(d1.tools), ['owo_review_fanout']);
+    assert.deepEqual(Object.keys(d1.commands), []);
+    assert.deepEqual(Object.keys(d2.tools), []);
+    assert.deepEqual(Object.keys(d2.commands), []);
 
     const toolDispatchRes = await d0.tools.owo_dispatch_ticket.execute(
       'call-1',
@@ -1015,6 +1156,41 @@ exit 0
       ui: { notify: (msg, level) => driveNotices.push({ msg, level }) },
     });
     assert.equal(driveNotices[0].level, 'warning');
+
+    // Failed /owo-drive onHandoff (transport exit 4) must clean up orphan worktree, branch, and worker claim
+    const driveCleanupSurveyFile = path.join(stateDir, 'drive-cleanup-survey.json');
+    fs.writeFileSync(
+      driveCleanupSurveyFile,
+      JSON.stringify({
+        login: 'testuser',
+        issues: [{ number: 309, title: 'cleanup-case', labels: [], blocked: false, claim: null }],
+        prs: [],
+      }),
+    );
+    const driveCleanupRuntime = createSubagentRuntime({
+      piBin: fakePiPath,
+      ticketScriptPath: fakeTicketSh,
+      guardExtensionPath: guardExtPath,
+      subagentExtensionPath: subagentExtPath,
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH || ''}`,
+        OWO_HANDLE: 'tester',
+        FAKE_TICKET_SURVEY_FILE: driveCleanupSurveyFile,
+        FAKE_TICKET_HANDOFF_FAIL: '309',
+        FAKE_TICKET_HANDOFF_FAIL_CODE: '4',
+      },
+    });
+    const dCleanup = registerWithRuntime(driveCleanupRuntime);
+    const cleanupNotices = [];
+    await dCleanup.commands['owo-drive'].handler('--repo o/r --max-concurrency 1', {
+      cwd: repoDir,
+      ui: { notify: (msg, level) => cleanupNotices.push({ msg, level }) },
+    });
+    assert.ok(cleanupNotices.some((n) => n.msg.includes('failed=1')));
+    const expectedOrphanWt = path.join(path.dirname(repoDir), '.worktrees', 'repo-309-cleanup-case');
+    assert.equal(fs.existsSync(expectedOrphanWt), false, 'failed /owo-drive handoff must remove orphan worktree');
+    assert.equal(JSON.parse(fs.readFileSync(claimStoreFile, 'utf8'))['309'], undefined, 'non-fenced failed /owo-drive handoff must release worker claim');
 
     const shutdownPidFile = path.join(stateDir, 'shutdown.pid');
     let promptAckedResolve;

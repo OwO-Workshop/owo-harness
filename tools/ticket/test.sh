@@ -624,6 +624,43 @@ for raw, expected_action in zip(sys.argv[1:], ("claim", "renew", "verify", "rele
     assert d["actor_type"] == "human" and d["lease_epoch"] == 1 and d["expires_at"] is None, d
 PY
 
+# Edge branches for --json: verify --renew, release --if-owned (unclaimed & foreign),
+# release --force, verify --allow-closed-unclaimed, envelope overwrite protection, and error empty stdout.
+reset_fixture
+claim_edge_json=$(cd "$tmp/work" && bash "$here/ticket.sh" claim 78 --actor "wrk-e@host/00000001" --ttl 15 --json --repo o/r)
+verify_renew_json=$(cd "$tmp/work" && bash "$here/ticket.sh" verify 78 --actor "wrk-e@host/00000001" --renew --ttl 120 --json --repo o/r)
+release_foreign_noop_json=$(cd "$tmp/work" && bash "$here/ticket.sh" release 78 --actor "other@host/00000002" --if-owned --json --repo o/r)
+release_force_json=$(cd "$tmp/work" && bash "$here/ticket.sh" release 78 --actor "admin@host/00000003" --force --reason "audit reset" --json --repo o/r)
+release_unclaimed_noop_json=$(cd "$tmp/work" && bash "$here/ticket.sh" release 78 --actor "wrk-e@host/00000001" --if-owned --json --repo o/r)
+closed_unclaimed_json=$(cd "$tmp/work" && ISSUE_STATE=closed bash "$here/ticket.sh" verify 78 --actor "wrk-e@host/00000001" --allow-closed-unclaimed --json --repo o/r)
+python3 - "$claim_edge_json" "$verify_renew_json" "$release_foreign_noop_json" "$release_force_json" "$release_unclaimed_noop_json" "$closed_unclaimed_json" <<'PY' || { echo "FAIL --json edge branches"; failures=$((failures + 1)); }
+import json, sys
+c, vr, rfn, rf, run, cu = (json.loads(s) for s in sys.argv[1:])
+assert vr["action"] == "verify" and vr["status"] == "ok" and vr["renewed"] is True, vr
+assert vr["expires_at"] != c["expires_at"], (vr["expires_at"], c["expires_at"])
+assert rfn["action"] == "release" and rfn["status"] == "noop" and rfn["lease_epoch"] is None, rfn
+assert rf["action"] == "release" and rf["status"] == "released" and rf["forced"] is True and rf["released_by"] == "admin@host/00000003", rf
+assert run["action"] == "release" and run["status"] == "noop" and run["lease_epoch"] is None, run
+assert cu["action"] == "verify" and cu["status"] == "closed_unclaimed" and cu["actor"] is None and cu["lease_epoch"] is None, cu
+PY
+
+# Stored ref payload with spoofed status/action cannot overwrite CLI envelope fields.
+seed_claim_ref 78 '{"v":1,"issue":78,"actor":"wrk-e@host/00000001","actor_type":"agent","driver":null,"lease_epoch":1,"branch":"main","claimed_at":"2026-12-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","gh_user":"me","status":"spoof","action":"bogus"}' >/dev/null
+spoof_verify_json=$(cd "$tmp/work" && bash "$here/ticket.sh" verify 78 --actor "wrk-e@host/00000001" --json --repo o/r)
+python3 - "$spoof_verify_json" <<'PY' || { echo "FAIL --json envelope overwrite guard"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["action"] == "verify" and d["status"] == "ok", d
+PY
+
+# Non-zero exit with --json emits empty stdout (errors go to stderr only).
+set +e
+err_stdout=$(cd "$tmp/work" && bash "$here/ticket.sh" claim 78 --actor "intruder@host/00000009" --json --repo o/r 2>/dev/null)
+err_rc=$?
+set -e
+assert_eq "--json conflict exits 3" "$err_rc" "3"
+assert_eq "--json conflict emits empty stdout" "$err_stdout" ""
+
 if [ "$failures" = 0 ]; then
   echo "all checks passed"
 else

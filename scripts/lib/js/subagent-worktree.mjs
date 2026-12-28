@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CONTROL_OR_BIDI_RE,
+  createStderrLogger,
   isErrnoCode,
   resolveOwoHome,
   runBoundedCommand,
@@ -22,13 +23,19 @@ import {
   validateRefName,
 } from './subagent-core.mjs';
 
+/** Owner-only directory permissions for isolated worktrees and scratchpad folders. */
+const PRIVATE_DIR_MODE = 0o700;
+/** Owner-only file permissions for atomically written Step-4 review outputs. */
+const PRIVATE_FILE_MODE = 0o600;
+/** Random byte length for temporary file suffixes during atomic rename writes. */
+const TEMP_SUFFIX_BYTES = 4;
+/** Maximum length of the sanitized hostname slug embedded in default actor IDs. */
+const MAX_HOST_SLUG_LENGTH = 32;
+
 const defaultPluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+const logWorktreeErr = createStderrLogger('owo-subagent');
 
-function logWorktreeErr(context, error) {
-  const detail = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`owo-subagent: ${context}: ${detail}\n`);
-}
-
+/** Runs a bounded `git` subprocess and returns trimmed stdout/stderr alongside exit metadata. */
 async function runGitCommand(args, env) {
   const res = await runBoundedCommand('git', args, {
     env,
@@ -44,7 +51,7 @@ async function runGitCommand(args, env) {
   };
 }
 
-// Resolve canonical path through the deepest existing ancestor so macOS /tmp->/private/tmp and ancestor symlinks are normalized.
+/** Resolves the canonical path through the deepest existing ancestor so `/tmp -> /private/tmp` and ancestor symlinks normalize consistently. */
 export function canonicalizePath(targetPath) {
   const resolved = path.resolve(targetPath);
   const trailing = [];
@@ -56,7 +63,9 @@ export function canonicalizePath(targetPath) {
     } catch (error) {
       if (!isErrnoCode(error, 'ENOENT')) {
         const detail = error instanceof Error ? error.message : String(error);
-        throw new SubagentError('INVALID_INPUT', `cannot resolve path '${targetPath}': ${detail}`);
+        throw new SubagentError('INVALID_INPUT', `cannot resolve path '${targetPath}': ${detail}`, {
+          cause: error,
+        });
       }
       const parent = path.dirname(cursor);
       if (parent === cursor) {
@@ -68,12 +77,14 @@ export function canonicalizePath(targetPath) {
   }
 }
 
+/** Returns true when `candidate` equals `ancestor` or sits strictly inside `ancestor` (case-insensitive for APFS). */
 export function isSameOrInsidePath(candidate, ancestor) {
   const a = candidate.toLowerCase();
   const b = ancestor.toLowerCase();
   return a === b || a.startsWith(`${b}${path.sep}`);
 }
 
+/** Resolves `segments` beneath `rootDir` and throws `INVALID_INPUT` if the resolved path escapes `rootDir`. */
 export function resolveContainedPath(rootDir, ...segments) {
   const resolvedRoot = path.resolve(rootDir);
   const target = path.resolve(resolvedRoot, ...segments);
@@ -83,7 +94,10 @@ export function resolveContainedPath(rootDir, ...segments) {
   return target;
 }
 
-// Enforce RULE-036/RULE-039 on filesystem-writing custom Pi tools (owo-guard.ts secret-guard.sh does not inspect custom tool keys).
+/**
+ * Enforces `RULE-036`/`RULE-039` writable-root containment on custom Pi tool filesystem outputs
+ * (`owo-guard.ts` `secret-guard.sh` does not inspect custom tool schema keys).
+ */
 export function assertSafeWritableRoot(targetPath, label, env, pluginRoot = defaultPluginRoot) {
   if (typeof targetPath !== 'string' || targetPath.trim().length === 0 || CONTROL_OR_BIDI_RE.test(targetPath)) {
     throw new SubagentError('INVALID_INPUT', `invalid ${label} path`);
@@ -126,6 +140,7 @@ export function assertSafeWritableRoot(targetPath, label, env, pluginRoot = defa
   return canonical;
 }
 
+/** Verifies `worktreePath` is safe to write and sits completely outside `repoPath` (`RULE-034`). */
 export function assertWorktreeOutsideRepo(repoPath, worktreePath, env, pluginRoot = defaultPluginRoot) {
   const canonicalRepo = canonicalizePath(repoPath);
   const canonicalWorktree = assertSafeWritableRoot(worktreePath, 'worktreePath', env, pluginRoot);
@@ -138,12 +153,14 @@ export function assertWorktreeOutsideRepo(repoPath, worktreePath, env, pluginRoo
   return { canonicalRepo, canonicalWorktree };
 }
 
-export async function gitRefExists(repoPath, ref, env) {
+/** Returns true if git ref `ref` resolves inside `repoPath`. */
+async function gitRefExists(repoPath, ref, env) {
   const res = await runGitCommand(['-C', repoPath, 'rev-parse', '--verify', '--quiet', ref], env);
   return res.code === 0;
 }
 
-export async function resolveWorktreeBaseRef(repoPath, explicitBaseRef, skipFetch, env) {
+/** Fetches `origin` (unless `skipFetch`) and resolves the worktree base ref (`explicitBaseRef`, `origin/main`, `main`, or `HEAD`). */
+async function resolveWorktreeBaseRef(repoPath, explicitBaseRef, skipFetch, env) {
   const remoteCheck = await runGitCommand(['-C', repoPath, 'remote'], env);
   const hasOrigin =
     remoteCheck.code === 0 &&
@@ -177,6 +194,7 @@ export async function resolveWorktreeBaseRef(repoPath, explicitBaseRef, skipFetc
   throw new SubagentError('WORKTREE_ERROR', `unable to resolve base ref in ${repoPath}`);
 }
 
+/** Creates an isolated git worktree on a new branch outside `repoPath` (`INV-4`). */
 export async function createTicketWorktree(options, env = process.env, pluginRoot = defaultPluginRoot) {
   const branch = validateRefName(options.branch, 'branch');
   if (!branch) {
@@ -199,7 +217,7 @@ export async function createTicketWorktree(options, env = process.env, pluginRoo
     env,
   );
 
-  fs.mkdirSync(path.dirname(canonicalWorktree), { recursive: true, mode: 0o700 });
+  fs.mkdirSync(path.dirname(canonicalWorktree), { recursive: true, mode: PRIVATE_DIR_MODE });
   const addRes = await runGitCommand(
     ['-C', canonicalRepo, 'worktree', 'add', '-b', branch, '--', canonicalWorktree, baseRef],
     env,
@@ -213,6 +231,7 @@ export async function createTicketWorktree(options, env = process.env, pluginRoo
   return { worktreePath: canonicalWorktree, branch, baseRef };
 }
 
+/** Force-removes a ticket worktree, prunes stale worktree metadata, and optionally deletes its local branch. */
 export async function removeTicketWorktree(options, env = process.env, pluginRoot = defaultPluginRoot) {
   const { canonicalRepo, canonicalWorktree } = assertWorktreeOutsideRepo(
     options.repoPath,
@@ -248,11 +267,15 @@ export async function removeTicketWorktree(options, env = process.env, pluginRoo
   }
 }
 
+/** Writes UTF-8 `content` to a sibling temp file (`0600`) and atomically renames it onto `targetPath` (`INV-7`). */
 export function writeFileAtomically(targetPath, content, logErr = logWorktreeErr) {
   const dir = path.dirname(targetPath);
-  const tmpPath = path.join(dir, `.tmp-${path.basename(targetPath)}-${crypto.randomBytes(4).toString('hex')}`);
+  const tmpPath = path.join(
+    dir,
+    `.tmp-${path.basename(targetPath)}-${crypto.randomBytes(TEMP_SUFFIX_BYTES).toString('hex')}`,
+  );
   try {
-    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
     fs.renameSync(tmpPath, targetPath);
   } catch (error) {
     try {
@@ -264,6 +287,7 @@ export function writeFileAtomically(targetPath, content, logErr = logWorktreeErr
   }
 }
 
+/** Resolves the branch handle prefix (`explicit` -> `OWO_HANDLE` -> `$OWO_HOME/machine.env` -> `USER`/`LOGNAME` -> `'agent'`). */
 export function resolveBranchHandle(explicit, env, logErr = logWorktreeErr) {
   if (explicit !== undefined) {
     const clean = explicit.trim().toLowerCase();
@@ -300,9 +324,10 @@ export function resolveBranchHandle(explicit, env, logErr = logWorktreeErr) {
   return HANDLE_RE.test(user) ? user : 'agent';
 }
 
+/** Returns a sanitized lowercase hostname slug (`<= MAX_HOST_SLUG_LENGTH` chars), falling back to `'localhost'`. */
 export function defaultHostSlug(logErr = logWorktreeErr) {
   try {
-    const host = os.hostname().toLowerCase().replace(/[^a-z0-9.-]/g, '').slice(0, 32);
+    const host = os.hostname().toLowerCase().replace(/[^a-z0-9.-]/g, '').slice(0, MAX_HOST_SLUG_LENGTH);
     return host || 'localhost';
   } catch (error) {
     logErr('failed to resolve hostname', error);

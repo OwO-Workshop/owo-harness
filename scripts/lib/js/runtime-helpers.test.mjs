@@ -5,6 +5,8 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import {
   CONTROL_OR_BIDI_RE,
+  appendBounded,
+  createStderrLogger,
   destroyChildStreams,
   isErrnoCode,
   isEsrchError,
@@ -23,6 +25,31 @@ after(() => {
 });
 
 describe('runtime-helpers', () => {
+  it('formats prefixed stderr messages via createStderrLogger and caps buffers via appendBounded', () => {
+    const origWrite = process.stderr.write.bind(process.stderr);
+    let captured = '';
+    process.stderr.write = (chunk) => {
+      captured += String(chunk);
+      return true;
+    };
+    try {
+      const log = createStderrLogger('test-prefix');
+      log('ctx-a', new Error('boom'));
+      log('ctx-b', 'plain');
+    } finally {
+      process.stderr.write = origWrite;
+    }
+    assert.equal(captured, 'test-prefix: ctx-a: boom\ntest-prefix: ctx-b: plain\n');
+
+    const chunks = [];
+    let bytes = 0;
+    bytes = appendBounded(chunks, bytes, Buffer.from('abcdef'), 8);
+    bytes = appendBounded(chunks, bytes, Buffer.from('123456'), 8);
+    bytes = appendBounded(chunks, bytes, Buffer.from('ignored'), 8);
+    assert.equal(bytes, 8);
+    assert.equal(Buffer.concat(chunks).toString('utf8'), 'abcdef12');
+  });
+
   it('strips trailing slashes while preserving root slash', () => {
     assert.equal(stripTrailingSlashes('/tmp/foo///'), '/tmp/foo');
     assert.equal(stripTrailingSlashes('/'), '/');
@@ -77,7 +104,7 @@ describe('runtime-helpers', () => {
     assert.equal(CONTROL_OR_BIDI_RE.test('bad\x00null'), true);
   });
 
-  it('suppresses ESRCH on fallback child.kill() with zero stderr noise and guards pid <= 0', () => {
+  it('suppresses ESRCH on fallback child.kill(), falls back on pgid ESRCH, kills exited pgids, and guards pid <= 0', () => {
     // Regression counterexample for .pi/extensions/owo-subagent.ts:1044 inverted typeof check.
     const logged = [];
     const origKill = process.kill;
@@ -89,9 +116,10 @@ describe('runtime-helpers', () => {
     };
 
     const killCalls = [];
+    let pgKillErr = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
     process.kill = (pid, sig) => {
       killCalls.push([pid, sig]);
-      throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+      throw pgKillErr;
     };
 
     try {
@@ -116,7 +144,45 @@ describe('runtime-helpers', () => {
       assert.deepEqual(logged, [], 'ESRCH on fallback child.kill() must not invoke logErr');
       assert.equal(stderrOut, '', 'ESRCH on fallback child.kill() must produce zero stderr noise');
 
+      // When process.kill(-pid) throws ESRCH but direct child is still live in another pgroup, child.kill() still runs.
+      killCalls.length = 0;
+      fallbackCalls = 0;
+      pgKillErr = Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+      terminateProcessGroup(
+        {
+          pid: 424244,
+          exitCode: null,
+          signalCode: null,
+          kill() {
+            fallbackCalls += 1;
+          },
+        },
+        'SIGKILL',
+        { processGroup: true, logErr: (ctx, err) => logged.push([ctx, err]) },
+      );
+      assert.deepEqual(killCalls, [[-424244, 'SIGKILL']]);
+      assert.equal(fallbackCalls, 1);
+
+      // When direct child already exited (exitCode === 0), -pid IS still signaled for grandchildren, but child.kill() is skipped.
+      killCalls.length = 0;
+      fallbackCalls = 0;
+      terminateProcessGroup(
+        {
+          pid: 424245,
+          exitCode: 0,
+          signalCode: null,
+          kill() {
+            fallbackCalls += 1;
+          },
+        },
+        'SIGKILL',
+        { processGroup: true, logErr: (ctx, err) => logged.push([ctx, err]) },
+      );
+      assert.deepEqual(killCalls, [[-424245, 'SIGKILL']]);
+      assert.equal(fallbackCalls, 0);
+
       // Non-ESRCH fallback error IS logged.
+      pgKillErr = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
       const permChild = {
         pid: 424243,
         exitCode: null,
@@ -133,7 +199,7 @@ describe('runtime-helpers', () => {
 
       // Guard pid <= 0 or non-number: never signals process group 0!
       killCalls.length = 0;
-      for (const badPid of [undefined, null, 0, -1, NaN]) {
+      for (const badPid of [undefined, null, 0, -1, NaN, 1.5]) {
         terminateProcessGroup({ pid: badPid, exitCode: null, signalCode: null, kill() { throw new Error('must not kill'); } });
       }
       assert.deepEqual(killCalls, []);
@@ -153,7 +219,11 @@ describe('runtime-helpers', () => {
     assert.deepEqual(destroyed, ['stdin', 'stderr']);
   });
 
-  it('runs bounded commands with stdin, output capping, and timeout process-group kill', async () => {
+  it('runs bounded commands with stdin, output capping, invalid cap rejection, and detached grandchild timeout teardown', async () => {
+    for (const badCap of [0, -1, 1.5, '64']) {
+      assert.throws(() => runBoundedCommand('true', [], { maxOutputBytes: badCap }), RangeError);
+    }
+
     const okRes = await runBoundedCommand(
       process.execPath,
       ['-e', 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>process.stdout.write("echo:"+d))'],
@@ -184,5 +254,18 @@ describe('runtime-helpers', () => {
     const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
     assert.ok(Number.isSafeInteger(pid) && pid > 0);
     assert.throws(() => process.kill(pid, 0), /ESRCH/);
+
+    // Detached direct shell exits immediately while background grandchild holds stdout open:
+    // timeout must STILL kill the detached process group so the grandchild is reaped.
+    const grandchildPidFile = path.join(scratchDir, 'grandchild.pid');
+    const gcRes = await runBoundedCommand(
+      '/bin/sh',
+      ['-c', 'sleep 30 & printf "%s" "$!" > "$1"; exit 0', '_', grandchildPidFile],
+      { timeoutMs: 250, detached: true },
+    );
+    assert.equal(gcRes.timedOut, true);
+    const gcPid = Number(fs.readFileSync(grandchildPidFile, 'utf8').trim());
+    assert.ok(Number.isSafeInteger(gcPid) && gcPid > 0);
+    assert.throws(() => process.kill(gcPid, 0), /ESRCH/);
   });
 });

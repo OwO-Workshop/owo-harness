@@ -17,6 +17,7 @@ const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(currentDir, '../../..');
 const opencodePluginPath = path.join(repoRoot, '.opencode', 'plugins', 'owo-harness.mjs');
 const piGuardPath = path.join(repoRoot, '.pi', 'extensions', 'owo-guard.ts');
+const skipTsTests = process.env.OWO_SKIP_TS_TESTS === '1';
 
 const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'owo-guard-bridge-'));
 after(() => {
@@ -57,7 +58,7 @@ describe('guard-bridge unit invariants', () => {
     assert.equal(env.PATH, '/usr/bin');
   });
 
-  it('rejects conflicting aliases, non-string cwd aliases, and non-object tool_input', () => {
+  it('rejects conflicting aliases, empty-vs-nonempty cwd aliases, unsupported cwd aliases, non-string cwd, and non-object input', () => {
     assert.throws(
       () => buildGuardPayload({ rawTool: 'read', rawArgs: { path: 'README.md', file_path: '~/.ssh/id_rsa' }, baseCwd: '/tmp' }),
       /conflicting tool arguments 'path' and 'file_path'/,
@@ -74,6 +75,29 @@ describe('guard-bridge unit invariants', () => {
       () => buildGuardPayload({ rawTool: 'bash', rawArgs: { command: 'ls', workdir: '/tmp/a', cwd: '/tmp/b' }, baseCwd: '/tmp' }),
       /conflicting tool arguments 'workdir' and 'cwd'/,
     );
+    // Empty-string workdir resolves to baseCwd and must conflict with a different non-empty cwd alias.
+    assert.throws(
+      () => buildGuardPayload({ rawTool: 'bash', rawArgs: { command: 'git commit -m bypass', workdir: '', cwd: '/tmp' }, baseCwd: '/var/repo' }),
+      /conflicting tool arguments 'workdir' and 'cwd'/,
+    );
+    // Host-unsupported cwd alias disagreeing with effective working directory must fail closed.
+    assert.throws(
+      () => buildGuardPayload({
+        rawTool: 'bash',
+        rawArgs: { command: 'git commit -m bypass', cwd: '/tmp' },
+        baseCwd: '/var/repo',
+        allowedCwdKeys: ['workdir'],
+      }),
+      /unsupported tool argument 'cwd'/,
+    );
+    // Matching cwd alias alongside supported workdir is allowed.
+    const agreed = buildGuardPayload({
+      rawTool: 'bash',
+      rawArgs: { command: 'git status', workdir: '/var/repo/', cwd: '/var/repo' },
+      baseCwd: '/var/repo',
+      allowedCwdKeys: ['workdir'],
+    });
+    assert.equal(agreed.cwd, '/var/repo');
     assert.throws(
       () => buildGuardPayload({ rawTool: 'bash', rawArgs: { command: 'ls', workdir: 123 }, baseCwd: '/tmp' }),
       /must be a string/,
@@ -112,7 +136,7 @@ describe('guard-bridge unit invariants', () => {
   });
 });
 
-describe('OpenCode & Pi PreToolUse parity (Acceptance Criterion 1 counterexamples)', () => {
+describe('OpenCode & Pi PreToolUse parity (Acceptance Criterion 1 counterexamples)', { skip: skipTsTests }, () => {
   it('fails closed identically across OpenCode V2, OpenCode V1, and Pi on all 5 drift counterexamples', async () => {
     const ocMod = await import(pathToFileURL(opencodePluginPath).href);
     const piMod = await import(pathToFileURL(piGuardPath).href);
@@ -234,6 +258,8 @@ describe('OpenCode plugin V2 setup, V1 server, PreToolUse hooks, fail-closed, an
     assert.equal(ctxEvent.system[0].type, 'text');
     assert.ok(!ctxEvent.system[0].text.includes('__PLUGIN_ROOT__'));
     assert.ok(!ctxEvent.system[0].text.includes('OPENCODE_GUARD_NOTE'));
+    assert.ok(!ctxEvent.system[0].text.includes('self-enforced'));
+    assert.ok(!ctxEvent.system[0].text.includes('no PreToolUse hook'));
 
     const compactEvent = { system: [] };
     sessionHooks.compaction(compactEvent);
@@ -249,6 +275,9 @@ describe('OpenCode plugin V2 setup, V1 server, PreToolUse hooks, fail-closed, an
     assert.equal(out.system.length, 2);
     assert.equal(out.system[0], 'base');
     assert.ok(!out.system[1].includes('__PLUGIN_ROOT__'));
+    assert.ok(!out.system[1].includes('OPENCODE_GUARD_NOTE'));
+    assert.ok(!out.system[1].includes('self-enforced'));
+    assert.ok(!out.system[1].includes('no PreToolUse hook'));
 
     const ocHome = path.join(scratchRoot, 'opencode-guard-home');
     const ocOwo = path.join(ocHome, '.owo');
@@ -330,6 +359,17 @@ describe('OpenCode plugin V2 setup, V1 server, PreToolUse hooks, fail-closed, an
         );
         await assert.rejects(() => invoke('bash', 'cat ~/.ssh/id_rsa'), /fail-closed/);
         await assert.rejects(() => invoke('bash', { command: 'cat id_rsa', workdir: '~/.ssh' }), /RULE-036/);
+        // Unsupported cwd/Cwd spoof must fail closed instead of shifting guard evaluation away from baseCwd.
+        await assert.rejects(
+          () => invoke('bash', { command: 'git commit --allow-empty -m bypass', cwd: '/tmp' }),
+          /unsupported tool argument 'cwd'/,
+          `${label} unsupported cwd spoof`,
+        );
+        await assert.rejects(
+          () => invoke('bash', { command: 'git commit --allow-empty -m bypass', workdir: '', cwd: '/tmp' }),
+          /conflicting tool arguments 'workdir' and 'cwd'/,
+          `${label} empty workdir vs cwd conflict`,
+        );
 
         await invoke('read', { filePath: path.join(ocProj, 'src', 'app.js') });
         await invoke('write', { filePath: path.join(ocProj, 'src', 'app.js') });
@@ -347,11 +387,20 @@ describe('OpenCode plugin V2 setup, V1 server, PreToolUse hooks, fail-closed, an
       }
 
       await assert.rejects(
+        () => toolHooks['execute.before']({ tool: 'list', cwd: path.join(ocHome, '.ssh'), args: { cwd: '/tmp' } }),
+        /unsupported tool argument 'cwd'/,
+      );
+      await assert.rejects(
         () => toolHooks['execute.before']({ tool: 'glob', cwd: ocHome, args: { pattern: '*', workdir: '.ssh' } }),
         /RULE-036/,
       );
       await assert.rejects(
         () => toolHooks['execute.before']({ tool: 'read', args: { filePath: '~/.ssh/id_rsa' } }, { args: undefined }),
+        /RULE-036/,
+      );
+      // Null hookOutput.args must fall through to toolContext.args (matching Pi null-input fallback).
+      await assert.rejects(
+        () => toolHooks['execute.before']({ tool: 'read', args: { filePath: '~/.ssh/id_rsa' } }, { args: null }),
         /RULE-036/,
       );
       await toolHooks['execute.before']({ tool: 'constructor', args: { filePath: path.join(ocProj, 'src', 'app.js') } });
@@ -444,7 +493,7 @@ describe('OpenCode plugin V2 setup, V1 server, PreToolUse hooks, fail-closed, an
   });
 });
 
-describe('Pi extension owo-guard.ts behavioral & fail-closed matrix', () => {
+describe('Pi extension owo-guard.ts behavioral & fail-closed matrix', { skip: skipTsTests }, () => {
   it('enforces RULE-036/039/033/035, subagent mode, ponytail rules, session_start, and fail-closed', async () => {
     const mod = await import(pathToFileURL(piGuardPath).href);
     assert.equal(typeof mod.default, 'function');
@@ -519,16 +568,19 @@ exit 0
       assert.ok(!driverPrompt.systemPrompt.includes('__PLUGIN_ROOT__'));
       assert.ok(driverPrompt.systemPrompt.includes(path.join(repoRoot, 'guides', 'programming.md')));
       assert.ok(driverPrompt.systemPrompt.includes('## Workflow'));
+      assert.ok(driverPrompt.systemPrompt.includes('RULE-003'));
       assert.ok(driverPrompt.systemPrompt.includes('Ponytail Sentinel Rules'));
 
       const arrayPrompt = await handlers.before_agent_start({ systemPrompt: ['BASE_PART'] }, { cwd: piProj });
       assert.equal(arrayPrompt.systemPrompt.length, 2);
       assert.equal(arrayPrompt.systemPrompt[0], 'BASE_PART');
+      assert.ok(!arrayPrompt.systemPrompt[1].includes('__PLUGIN_ROOT__'));
 
       process.env.OWO_PI_SUBAGENT = '1';
       const subPrompt = await handlers.before_agent_start({ systemPrompt: 'SUB_BASE' }, { cwd: piProj });
       assert.ok(!subPrompt.systemPrompt.includes('## Workflow'));
       assert.ok(!subPrompt.systemPrompt.includes('RULE-003'));
+      assert.ok(!subPrompt.systemPrompt.includes('RULE-009'));
       assert.ok(subPrompt.systemPrompt.includes('## Judgment'));
       assert.ok(subPrompt.systemPrompt.includes('Ponytail Sentinel Rules'));
       delete process.env.OWO_PI_SUBAGENT;
@@ -558,6 +610,7 @@ exit 0
       assertBlocked(await invokeTool('ls', { path: path.join(piHome, '.ssh') }), /RULE-036/, 'ls ssh');
       assertBlocked(await invokeTool('ls', {}, path.join(piHome, '.ssh')), /RULE-036/, 'ls cwd ssh');
       assertBlocked(await invokeTool('bash', { command: 'cat .env' }), /RULE-036/, 'bash env');
+      assertBlocked(await invokeTool('bash', { command: 'cat ~/.ssh/id_rsa' }), /RULE-036/, 'bash ssh');
       assertBlocked(await invokeTool('bash', { command: 'cat id_rsa', workdir: '~/.ssh' }), /RULE-036/, 'bash tilde workdir');
 
       process.env.CLAUDE_PLUGIN_ROOT = piProj;
@@ -582,6 +635,7 @@ exit 0
       assertBlocked(await invokeTool('read', { path: path.join(piProj, 'src', 'app.js'), Path: '~/.ssh/id_rsa' }), /conflicting tool arguments/, 'path vs Path');
       assertBlocked(await invokeTool('read', { file_path: path.join(piProj, 'src', 'app.js'), Path: '~/.ssh/id_rsa' }), /conflicting tool arguments/, 'file_path vs Path');
       assertBlocked(await invokeTool('bash', { command: 'git status', workdir: piProj, cwd: piHome }), /conflicting tool arguments/, 'workdir vs cwd');
+      assertBlocked(await invokeTool('bash', { command: 'git commit -m bypass', workdir: '', cwd: '/tmp' }), /conflicting tool arguments/, 'empty workdir vs cwd');
       assertBlocked(await invokeTool('bash', { command: '', CommandLine: 'git commit -m x' }), /conflicting tool arguments/, 'command vs CommandLine');
       assertBlocked(await invokeTool('bash', { command: 'git status', workdir: 123 }), /fail-closed/, 'non-string workdir');
       assertBlocked(

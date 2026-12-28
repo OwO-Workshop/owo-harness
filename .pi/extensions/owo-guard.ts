@@ -12,6 +12,7 @@ import {
   guardChildEnv,
 } from '../../scripts/lib/js/guard-bridge.mjs';
 import {
+  createStderrLogger,
   isErrnoCode,
   resolveOwoHome,
   runBoundedCommand,
@@ -76,16 +77,14 @@ const pluginRoot = path.resolve(currentDir, '../..');
 const rulesFilePath = path.join(pluginRoot, 'rules', 'AGENTS.md');
 const sessionChecksPath = path.join(pluginRoot, 'scripts', 'session-checks.sh');
 const WORKFLOW_SECTION_RE = /^## Workflow[ \t]*(?:\r?\n|$)[\s\S]*?(?=^#{1,2} |(?![\s\S]))/gm;
+const logGuardErr = createStderrLogger('owo-guard');
 
-function logGuardErr(context: string, error: unknown): void {
-  const detail = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`owo-guard: ${context}: ${detail}\n`);
-}
-
+/** Strips the driver-only `## Workflow` section from `rules/AGENTS.md` for `OWO_PI_SUBAGENT=1` workers. */
 function stripDriverWorkflow(text: string): string {
   return text.replace(WORKFLOW_SECTION_RE, '').replace(/\n{3,}/g, '\n\n');
 }
 
+/** Loads optional `$OWO_HOME/packs/ponytail/AGENTS.md` rules, returning `null` when absent or unreadable. */
 function loadPonytailRules(): string | null {
   const owoHome = resolveOwoHome(process.env, logGuardErr);
   if (!owoHome) return null;
@@ -102,6 +101,7 @@ function loadPonytailRules(): string | null {
   }
 }
 
+/** Reads `rules/AGENTS.md`, strips driver workflow when `isSubagent`, expands `__PLUGIN_ROOT__`, and appends ponytail rules. */
 function loadInjectedRules(isSubagent: boolean): string {
   let rawRules: string;
   try {
@@ -118,6 +118,7 @@ function loadInjectedRules(isSubagent: boolean): string {
   return ponytailRules ? `${expanded}\n\n${ponytailRules}\n` : `${expanded}\n`;
 }
 
+/** Resolves working directory preferring Pi `ctx.cwd`, then `event.cwd`, then `process.cwd()`. */
 function resolveEventCwd(
   event: PiToolCallEvent | PiSessionStartEvent | undefined,
   ctx?: PiContext,
@@ -127,6 +128,7 @@ function resolveEventCwd(
   return process.cwd();
 }
 
+/** Validates a Pi `tool_call` event through shared `guard-bridge.mjs` fail-closed. */
 async function enforcePiToolGuards(
   event: PiToolCallEvent | undefined,
   ctx?: PiContext,
@@ -144,6 +146,7 @@ async function enforcePiToolGuards(
   });
 }
 
+/** Runs local `scripts/session-checks.sh pi` for driver sessions and returns any non-empty notice text. */
 async function runSessionChecks(cwd: string): Promise<string | null> {
   try {
     const res = await runBoundedCommand('bash', [sessionChecksPath, 'pi'], {
