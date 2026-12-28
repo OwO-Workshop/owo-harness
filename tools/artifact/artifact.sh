@@ -145,7 +145,6 @@ _artifact_read_harness_toml() {
     py_bin="$(_artifact_find_tomllib_python)" || return 0
     "$py_bin" "$_artifact_lib" parse-harness-toml "$cfg_file"
 }
-}
 
 # Parses allowlisted workspace/artifact keys from v2 `owo config get` JSON output.
 _artifact_parse_config_json() {
