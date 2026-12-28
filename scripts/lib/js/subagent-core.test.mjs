@@ -3,8 +3,10 @@ import { describe, it } from 'node:test';
 import {
   LfJsonlDecoder,
   SubagentError,
+  classifyDriveProgress,
   extractRatchetCandidates,
   findActiveCollisions,
+  formatDriveProgressBar,
   hasFileCollision,
   mapTierToThinking,
   normalizeOwnedFile,
@@ -152,6 +154,118 @@ Test issue
     assert.equal(parsedDrive.includeOthers, true);
     assert.equal(parsedDrive.timeoutMs, 5000);
     assert.equal(parseDriveCommandArgs('--bogus').ok, false);
+  });
+
+  it('formats a 20-cell 4-state drive bar and classifies survey buckets without counting foreign claims closed', () => {
+    const mixed = formatDriveProgressBar({
+      closed: Array.from({ length: 8 }, (_, i) => ({ id: `#${i + 1}`, note: 'closed' })),
+      active: [
+        { id: '#9', note: 'runbook:06-test' },
+        { id: '#10', note: 'runbook:01-plan' },
+        { id: '#11', note: 'active' },
+      ],
+      needsAttention: Array.from({ length: 4 }, (_, i) => ({ id: `#${i + 12}`, note: 'ready-for-human' })),
+      hopper: Array.from({ length: 5 }, (_, i) => ({ id: `#${i + 16}`, note: 'queued' })),
+      mainSha: '9b7f6f3',
+    });
+    const mixedBar = mixed.split('\n')[0];
+    const mixedCells = mixedBar.slice(mixedBar.indexOf('[') + 1, mixedBar.indexOf(']'));
+    assert.equal([...mixedCells].length, 20);
+    assert.equal([...mixedCells].filter((ch) => ch === '█').length, 8);
+    assert.equal([...mixedCells].filter((ch) => ch === '▓').length, 3);
+    assert.equal([...mixedCells].filter((ch) => ch === '▒').length, 4);
+    assert.equal([...mixedCells].filter((ch) => ch === '░').length, 5);
+    assert.match(mixed, /8\/20 \(40%\)/);
+    assert.match(mixed, /4 needs attention \(20%\)/);
+    assert.match(mixed, /Legend: █ closed/);
+    assert.match(mixed, /main at 9b7f6f3/);
+
+    const empty = formatDriveProgressBar({ closed: [], active: [], needsAttention: [], hopper: [] });
+    const emptyBar = empty.split('\n')[0];
+    const emptyCells = emptyBar.slice(emptyBar.indexOf('[') + 1, emptyBar.indexOf(']'));
+    assert.equal([...emptyCells].length, 20);
+    assert.match(empty, /0\/0 \(0%\)/);
+
+    const tinyNeeds = formatDriveProgressBar({
+      closed: [],
+      active: [],
+      needsAttention: [{ id: '#1', note: 'ready-for-human' }],
+      hopper: Array.from({ length: 49 }, (_, i) => ({ id: `#${i + 2}`, note: 'queued' })),
+    });
+    const tinyNeedsCells = tinyNeeds.split('\n')[0].slice(
+      tinyNeeds.split('\n')[0].indexOf('[') + 1,
+      tinyNeeds.split('\n')[0].indexOf(']'),
+    );
+    assert.equal([...tinyNeedsCells].length, 20);
+    assert.ok([...tinyNeedsCells].filter((ch) => ch === '▒').length >= 1);
+
+    const tinyActive = formatDriveProgressBar({
+      closed: [],
+      active: [{ id: '#1', note: 'runbook:01-plan' }],
+      needsAttention: [],
+      hopper: Array.from({ length: 49 }, (_, i) => ({ id: `#${i + 2}`, note: 'queued' })),
+    });
+    const tinyActiveCells = tinyActive.split('\n')[0].slice(
+      tinyActive.split('\n')[0].indexOf('[') + 1,
+      tinyActive.split('\n')[0].indexOf(']'),
+    );
+    assert.equal([...tinyActiveCells].length, 20);
+    assert.ok([...tinyActiveCells].filter((ch) => ch === '▓').length >= 1);
+
+    const allNeeds = formatDriveProgressBar({
+      closed: [],
+      active: [],
+      needsAttention: Array.from({ length: 5 }, (_, i) => ({ id: `#${i + 1}`, note: 'ready-for-human' })),
+      hopper: [],
+    });
+    const allNeedsCells = allNeeds.split('\n')[0].slice(
+      allNeeds.split('\n')[0].indexOf('[') + 1,
+      allNeeds.split('\n')[0].indexOf(']'),
+    );
+    assert.equal([...allNeedsCells].length, 20);
+    assert.equal([...allNeedsCells].every((ch) => ch === '▒'), true);
+    assert.match(allNeeds, /5 needs attention \(100%\)/);
+
+    const classified = classifyDriveProgress({
+      startKeys: ['issue:1', 'issue:2', 'issue:3', 'issue:4', 'issue:5'],
+      survey: {
+        login: 'constdecimalserrno',
+        issues: [
+          {
+            number: 2,
+            labels: ['runbook:06-test'],
+            blocked: true,
+            claim: { actor: 'other@host/w', expired: false },
+            assignees: ['constdecimalserrno'],
+          },
+          {
+            number: 3,
+            labels: ['ready-for-human'],
+            blocked: true,
+            claim: null,
+            assignees: ['constdecimalserrno'],
+          },
+          { number: 4, labels: [], blocked: false, claim: null, assignees: ['constdecimalserrno'] },
+          {
+            number: 5,
+            labels: [],
+            blocked: true,
+            claim: { actor: 'foreign@host/w', expired: false },
+            assignees: ['someone-else'],
+          },
+        ],
+        prs: [],
+      },
+    });
+    assert.deepEqual(
+      classified.closed.map((item) => item.id),
+      ['#1'],
+    );
+    assert.equal(classified.active.some((item) => item.id === '#2'), true);
+    assert.equal(classified.needsAttention.some((item) => item.id === '#3'), true);
+    assert.equal(classified.hopper.some((item) => item.id === '#4'), true);
+    assert.equal(classified.closed.some((item) => item.id === '#5'), false);
+    assert.equal(classified.n, 5);
   });
 
   it('decodes strict 0x0A LF JSONL without splitting on U+2028/U+2029 and enforces byte caps', () => {

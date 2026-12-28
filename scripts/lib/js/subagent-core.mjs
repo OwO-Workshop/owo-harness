@@ -505,6 +505,204 @@ export function extractRatchetCandidates(markdown) {
   return found;
 }
 
+/** Compact 20-cell drive progress bar width. */
+const DRIVE_BAR_CELLS = 20;
+/** Stable largest-remainder bucket order for the 4-state drive bar. */
+const DRIVE_BAR_BUCKETS = Object.freeze(['closed', 'active', 'needsAttention', 'hopper']);
+/** Glyphs for Closed / Active / Needs Attention / Hopper. */
+const DRIVE_BAR_GLYPHS = Object.freeze({
+  closed: '█',
+  active: '▓',
+  needsAttention: '▒',
+  hopper: '░',
+});
+
+/** Returns a finite non-negative integer count, treating invalid values as 0. */
+function driveCount(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+/** Returns snapshot item arrays, treating missing values as empty lists. */
+function driveItems(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+/** Formats `k/N (pct%)` with a zero-safe denominator. */
+function driveShare(part, total) {
+  if (total <= 0) return '0%';
+  return `${Math.round((part / total) * 100)}%`;
+}
+
+/** Renders one itemized progress bullet list. */
+function formatDriveBucketLine(label, items, extra) {
+  const rendered =
+    items.length === 0
+      ? 'none'
+      : items
+          .map((item) => {
+            const id = typeof item?.id === 'string' && item.id.trim() ? item.id.trim() : '?';
+            const note = typeof item?.note === 'string' && item.note.trim() ? item.note.trim() : '';
+            return note ? `${id} (${note})` : id;
+          })
+          .join(', ');
+  return `• ${label} (${items.length}): ${rendered}${extra ?? ''}`;
+}
+
+/**
+ * Allocates exactly `totalCells` bar cells across the four drive buckets.
+ * Uses largest-remainder rounding and guarantees `>= 1` cell for any non-zero
+ * `active` or `needsAttention` count so those items stay visible.
+ */
+function allocateDriveProgressCells(counts, totalCells = DRIVE_BAR_CELLS) {
+  const closed = driveCount(counts.closed);
+  const active = driveCount(counts.active);
+  const needsAttention = driveCount(counts.needsAttention);
+  const hopper = driveCount(counts.hopper);
+  const total = closed + active + needsAttention + hopper;
+  const cells = { closed: 0, active: 0, needsAttention: 0, hopper: 0 };
+  if (total === 0) {
+    cells.hopper = totalCells;
+    return cells;
+  }
+
+  const exact = {
+    closed: (closed / total) * totalCells,
+    active: (active / total) * totalCells,
+    needsAttention: (needsAttention / total) * totalCells,
+    hopper: (hopper / total) * totalCells,
+  };
+  for (const bucket of DRIVE_BAR_BUCKETS) {
+    cells[bucket] = Math.floor(exact[bucket]);
+  }
+  let used = DRIVE_BAR_BUCKETS.reduce((sum, bucket) => sum + cells[bucket], 0);
+  const remainders = DRIVE_BAR_BUCKETS.map((bucket, index) => ({
+    bucket,
+    remainder: exact[bucket] - cells[bucket],
+    index,
+  })).sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+  let cursor = 0;
+  while (used < totalCells) {
+    cells[remainders[cursor % remainders.length].bucket] += 1;
+    used += 1;
+    cursor += 1;
+  }
+
+  const rawCounts = { closed, active, needsAttention, hopper };
+  for (const must of ['active', 'needsAttention']) {
+    if (rawCounts[must] > 0 && cells[must] === 0) {
+      const donor = DRIVE_BAR_BUCKETS.filter((bucket) => {
+        if (bucket === must) return false;
+        const reserved = (bucket === 'active' || bucket === 'needsAttention') && rawCounts[bucket] > 0 ? 1 : 0;
+        return cells[bucket] > reserved;
+      }).sort((a, b) => cells[b] - cells[a] || DRIVE_BAR_BUCKETS.indexOf(a) - DRIVE_BAR_BUCKETS.indexOf(b))[0];
+      if (donor) {
+        cells[donor] -= 1;
+        cells[must] += 1;
+      }
+    }
+  }
+  return cells;
+}
+
+/**
+ * Classifies a `ticket.sh survey` snapshot into Closed / Active / Needs Attention / Hopper.
+ * Closed this run is start-snapshot keys missing from the current open survey.
+ * Foreign claims and reassigned items stay open and are never counted closed.
+ */
+export function classifyDriveProgress(input) {
+  const survey = input?.survey && typeof input.survey === 'object' && !Array.isArray(input.survey) ? input.survey : {};
+  const startKeys = new Set(Array.isArray(input?.startKeys) ? input.startKeys : [...(input?.startKeys ?? [])]);
+  const activeIssueNumbers = new Set(
+    Array.isArray(input?.activeIssueNumbers) ? input.activeIssueNumbers : [...(input?.activeIssueNumbers ?? [])],
+  );
+  const login = typeof survey.login === 'string' ? survey.login : '';
+  const openKeys = new Set();
+  const closed = [];
+  const active = [];
+  const needsAttention = [];
+  const hopper = [];
+
+  const visit = (kind, rows) => {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+      const num = row.number;
+      if (!Number.isSafeInteger(num) || num <= 0) continue;
+      const key = `${kind}:${num}`;
+      openKeys.add(key);
+      const id = kind === 'pr' ? `PR#${num}` : `#${num}`;
+      const labels = Array.isArray(row.labels) ? row.labels.filter((label) => typeof label === 'string') : [];
+      if (labels.includes('ready-for-human')) {
+        needsAttention.push({ id, note: 'ready-for-human' });
+        continue;
+      }
+      const claim = row.claim && typeof row.claim === 'object' && !Array.isArray(row.claim) ? row.claim : null;
+      const liveClaim = Boolean(claim) && claim.expired !== true;
+      const runbook = labels.find((label) => label.startsWith('runbook:'));
+      const inSlot = kind === 'issue' && activeIssueNumbers.has(num);
+      if (liveClaim || runbook || inSlot) {
+        active.push({ id, note: runbook ?? (liveClaim ? 'active claim' : 'active') });
+        continue;
+      }
+      const assignees = Array.isArray(row.assignees) ? row.assignees.filter((name) => typeof name === 'string') : [];
+      const reassigned = Boolean(login) && assignees.some((name) => name !== login);
+      hopper.push({
+        id,
+        note: reassigned ? 'reassigned; still counts, blocked' : row.blocked === true ? 'blocked' : 'queued',
+      });
+    }
+  };
+
+  visit('issue', survey.issues);
+  visit('pr', survey.prs);
+
+  for (const key of startKeys) {
+    if (typeof key !== 'string' || openKeys.has(key)) continue;
+    const match = /^(issue|pr):([1-9][0-9]*)$/.exec(key);
+    if (!match) continue;
+    closed.push({ id: match[1] === 'pr' ? `PR#${match[2]}` : `#${match[2]}`, note: 'closed' });
+  }
+
+  return {
+    closed,
+    active,
+    needsAttention,
+    hopper,
+    n: closed.length + openKeys.size,
+  };
+}
+
+/**
+ * Formats the compact 4-state clean-slate progress bar, legend, and itemized bullets.
+ * The bar is always exactly 20 cells.
+ */
+export function formatDriveProgressBar(snapshot = {}) {
+  const closed = driveItems(snapshot.closed);
+  const active = driveItems(snapshot.active);
+  const needsAttention = driveItems(snapshot.needsAttention);
+  const hopper = driveItems(snapshot.hopper);
+  const counts = {
+    closed: closed.length,
+    active: active.length,
+    needsAttention: needsAttention.length,
+    hopper: hopper.length,
+  };
+  const total = counts.closed + counts.active + counts.needsAttention + counts.hopper;
+  const cells = allocateDriveProgressCells(counts);
+  const bar = DRIVE_BAR_BUCKETS.map((bucket) => DRIVE_BAR_GLYPHS[bucket].repeat(cells[bucket])).join('');
+  const mainSha = typeof snapshot.mainSha === 'string' && snapshot.mainSha.trim() ? snapshot.mainSha.trim() : '';
+  const closedExtra = mainSha ? ` (main at ${mainSha})` : '';
+  return [
+    `Clean Slate Progress: [${bar}] ${counts.closed}/${total} (${driveShare(counts.closed, total)}) · ${counts.active} active · ${counts.needsAttention} needs attention (${driveShare(counts.needsAttention, total)}) · ${counts.hopper} hopper`,
+    'Legend: █ closed  ▓ active  ▒ needs attention  ░ hopper',
+    '',
+    formatDriveBucketLine('Closed', closed, closedExtra),
+    formatDriveBucketLine('Active', active),
+    formatDriveBucketLine('Needs Attention', needsAttention),
+    formatDriveBucketLine('Hopper', hopper),
+  ].join('\n');
+}
+
 /** Parses and validates `/owo-drive` command-line flags, returning `{ ok: true, ... }` or `{ ok: false, error }`. */
 export function parseDriveCommandArgs(rawArgs) {
   const tokens =
@@ -612,6 +810,8 @@ export function buildTicketWorkerPrompt(params) {
     'Active sibling agents (do not touch their branches or files, RULE-034):',
     siblingLines,
     `Stop at Mode 2 PR-ready (PR open with Refs #${params.issue}, step 4 reviews and step 6 tests green) and report status, PR URL, branch, and test summary.`,
+    'On PR-ready or parked exit, leave a conversation-free handoff note: outcome, remaining gate, and the check that proves it.',
+    'If you repeatedly rediscover the same constraint or lose the target outcome, stop thrashing and ask the driver to spawn a fresh worker on a narrower sub-question.',
   ]
     .filter((line) => line.length > 0)
     .join('\n');
