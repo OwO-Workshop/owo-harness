@@ -68,8 +68,10 @@ write_env() {
   tmp="$(umask 077 && mktemp "$dir/.machine.env.XXXXXX")"
   grep -vE "^${key}=" "$ENV_FILE" > "$tmp" || true
   printf "%s='%s'\n" "$key" "${value//\'/$sq}" >> "$tmp"
-  chmod 0600 "$tmp"
-  mv "$tmp" "$ENV_FILE"
+  if ! chmod 0600 "$tmp" || ! mv "$tmp" "$ENV_FILE"; then
+    rm -f "$tmp"
+    exit 1
+  fi
   printf -v "$key" '%s' "$value"
   WRITTEN_ENV+=("$key")
   printf '  %s✓ wrote%s %s → %s\n' "$GREEN" "$RESET" "$key" "$ENV_FILE"
@@ -196,6 +198,8 @@ show_card() {
 run_wizard() {
 
 ENV_FILE="$OWO_HOME/machine.env"
+refuse_symlink "$OWO_HOME"
+refuse_symlink "$ENV_FILE"
 
 set_found WIPE_OLD_CONTEXT no default
 found_or_default HARNESSES "$(agent_commands_on_path)" ""
