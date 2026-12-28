@@ -129,7 +129,7 @@ def replay(root, core):
                 assert state["five_hour_pct"] == product["agent_usage"]["five_hour_pct"] == 32
                 # Already-running work may complete after the deadline. Never replay it.
                 time.sleep(0.6)
-                # Epoch 1 leaves 3 baseline syncs; epoch 2 must not add effects after drain.
+                # Epoch 1 leaves 3 baseline syncs; epoch 2 reconnect must not add writes.
                 expected_effects = 3 if epoch == 1 else 4
                 assert marker.read_text() == "sync\n" * expected_effects
                 if epoch == 1:
