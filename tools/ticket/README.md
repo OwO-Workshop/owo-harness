@@ -58,6 +58,7 @@ Nothing to build or install: runs directly from the plugin root or `$OWO_HOME/ha
 
 ```sh
 bash tools/ticket/test.sh
+python3 -m unittest discover -s tools/ticket -p 'test_*.py'
 ```
 
-Prints `all checks passed`. Runs against a real local bare Git origin and a fake `gh` stub, touching no remote repo.
+Prints `all checks passed`. Runs against a real local bare Git origin and a fake `gh` stub, touching no remote repo. `tick` parses `## Rollout` through `tools/ticket/rollout.py`.

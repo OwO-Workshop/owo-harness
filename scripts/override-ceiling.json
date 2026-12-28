@@ -5,6 +5,6 @@
     "scripts/secret-guard.sh",
     "scripts/git-guard.sh"
   ],
-  "max_inline_python_guard_loc": 120,
+  "max_inline_python_guard_loc": 2,
   "hand_rolled_toml_parser_allowlist": []
 }

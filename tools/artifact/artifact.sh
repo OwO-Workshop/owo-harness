@@ -11,6 +11,7 @@ while [ -L "$_owo_script" ]; do
     case "$_owo_script" in /*) ;; *) _owo_script="$_owo_dir/$_owo_script" ;; esac
 done
 _owo_lib_dir="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")/.." && pwd)/lib"
+_artifact_lib="$(CDPATH='' cd -P -- "$(dirname -- "$_owo_script")" && pwd)/artifact_lib.py"
 _owo_env_home="${OWO_HOME:-}"
 _owo_env_opener="${OWO_ARTIFACT_OPENER:-}"
 _owo_env_history_dir="${OWO_ARTIFACT_HISTORY_DIR:-}"
@@ -126,95 +127,15 @@ _artifact_find_tomllib_python() {
 
 # Parses [workspace].owo_home and [artifact] keys from ~/.config/owo/harness.toml when schema_version = 1.
 # Uses Python stdlib tomllib; emits allowlisted KEY=VALUE lines and never evaluates shell code.
-_artifact_parse_harness_toml() {
+_artifact_read_harness_toml() {
     local cfg_file="$1" py_bin
     py_bin="$(_artifact_find_tomllib_python)" || return 0
-    "$py_bin" - "$cfg_file" <<'PY'
-import sys
-import tomllib
-
-path = sys.argv[1]
-try:
-    with open(path, "rb") as fh:
-        data = tomllib.load(fh)
-except (OSError, tomllib.TOMLDecodeError):
-    raise SystemExit(0)
-
-sv = data.get("schema_version")
-if isinstance(sv, bool) or sv != 1:
-    raise SystemExit(0)
-
-ws = data.get("workspace")
-if isinstance(ws, dict):
-    auto_exec = ws.get("auto_execute_in_zone_b")
-    if auto_exec is not None and auto_exec is not False:
-        raise SystemExit(0)
-
-def emit(key, val):
-    if "\n" in val or "\r" in val or "\0" in val:
-        return
-    sys.stdout.write(f"{key}={val}\n")
-
-if isinstance(ws, dict) and isinstance(ws.get("owo_home"), str):
-    emit("OWO_HOME", ws["owo_home"])
-
-art = data.get("artifact")
-if isinstance(art, dict):
-    if isinstance(art.get("opener"), str):
-        emit("OPENER", art["opener"])
-    if isinstance(art.get("history_dir"), str):
-        emit("HISTORY_DIR", art["history_dir"])
-    dedup = art.get("dedup_window_secs")
-    if isinstance(dedup, int) and not isinstance(dedup, bool):
-        emit("DEDUP", str(dedup))
-    csp = art.get("strict_csp")
-    if isinstance(csp, bool):
-        emit("STRICT_CSP", "true" if csp else "false")
-PY
+    "$py_bin" "$_artifact_lib" parse-harness-toml "$cfg_file"
 }
 
 # Parses allowlisted workspace/artifact keys from v2 `owo config get` JSON output.
 _artifact_parse_config_json() {
-    python3 - "$1" <<'PY'
-import json
-import sys
-
-try:
-    data = json.loads(sys.argv[1])
-except (ValueError, TypeError):
-    raise SystemExit(0)
-
-if not isinstance(data, dict):
-    raise SystemExit(0)
-
-cfg = data.get("config") if isinstance(data.get("config"), dict) else data
-
-def lookup(section, field):
-    dotted = f"{section}.{field}"
-    if dotted in cfg:
-        return cfg[dotted]
-    sub = cfg.get(section)
-    return sub.get(field) if isinstance(sub, dict) else None
-
-for section, field, env_key, kind in (
-    ("workspace", "owo_home", "OWO_HOME", "str"),
-    ("artifact", "opener", "OWO_ARTIFACT_OPENER", "str"),
-    ("artifact", "history_dir", "OWO_ARTIFACT_HISTORY_DIR", "str"),
-    ("artifact", "dedup_window_secs", "OWO_ARTIFACT_DEDUP_WINDOW_SECS", "int"),
-    ("artifact", "strict_csp", "OWO_ARTIFACT_STRICT_CSP", "bool"),
-):
-    val = lookup(section, field)
-    if kind == "str" and isinstance(val, str):
-        out = val
-    elif kind == "int" and isinstance(val, int) and not isinstance(val, bool):
-        out = str(val)
-    elif kind == "bool" and isinstance(val, bool):
-        out = "true" if val else "false"
-    else:
-        continue
-    if "\n" not in out and "\r" not in out and "\0" not in out:
-        sys.stdout.write(f"{env_key}={out}\n")
-PY
+    python3 "$_artifact_lib" parse-config-json "$1"
 }
 
 # Loads declarative config with precedence: explicit runtime env > owo config get > harness.toml > defaults.
@@ -235,7 +156,7 @@ _artifact_load_config() {
                 STRICT_CSP) toml_strict_csp="$v" ;;
             esac
         done <<EOF
-$(_artifact_parse_harness_toml "${HOME%/}/.config/owo/harness.toml" 2>/dev/null || true)
+$(_artifact_read_harness_toml "${HOME%/}/.config/owo/harness.toml" 2>/dev/null || true)
 EOF
     fi
 
@@ -438,88 +359,7 @@ write_opened_stamp() {
 open_in_control() {
     local owo_cli="$1"
     local target_file="$2"
-    python3 - "$owo_cli" "$target_file" <<'PY'
-import json
-import os
-import subprocess
-import sys
-
-owo_cli, target = sys.argv[1], sys.argv[2]
-abs_path = os.path.abspath(target)
-payload = json.dumps({"path": abs_path})
-
-try:
-    proc = subprocess.run(
-        [owo_cli, "ptyd", "artifact_open", "--json", payload],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-    )
-except OSError:
-    sys.exit(2)
-
-if proc.returncode == 0:
-    try:
-        reply = json.loads(proc.stdout)
-    except ValueError:
-        sys.stderr.write("Invalid artifact response from OwO Control\n")
-        sys.exit(1)
-    if isinstance(reply, dict) and reply.get("opened") is True and reply.get("path") == abs_path:
-        sys.exit(0)
-    sys.stderr.write("OwO Control did not confirm the requested file\n")
-    sys.exit(1)
-
-err_lower = (proc.stderr or "").lower()
-security_or_timeout = (
-    "timeout",
-    "timed out",
-    "resource temporarily unavailable",
-    "would block",
-    "wouldblock",
-    "eagain",
-    "ewouldblock",
-    "unexpected eof",
-    "unexpected end of file",
-    "broken pipe",
-    "connection reset",
-    "read frame",
-    "write frame",
-    "peerauth",
-    "peer_auth",
-    "pty_ancestry_denied",
-    "approval_required",
-    "secret_rejected",
-    "forbidden",
-    "symlink",
-    "insecure",
-    "permission denied",
-    "unauthorized",
-    "policy",
-    "uid mismatch",
-    "artifact unavailable",
-)
-offline_markers = (
-    "service_unavailable",
-    "unavailable:",
-    "connection refused",
-    "no such file or directory",
-    "start the target service",
-    "no registered service",
-    "not registered",
-    "was not found",
-    "is offline",
-)
-if (
-    proc.returncode != 124
-    and not any(tok in err_lower for tok in security_or_timeout)
-    and any(tok in err_lower for tok in offline_markers)
-):
-    sys.exit(2)
-
-if proc.stderr:
-    sys.stderr.write(proc.stderr)
-sys.exit(1)
-PY
+    python3 "$_artifact_lib" open-in-control "$owo_cli" "$target_file"
 }
 
 open_in_browser() {
