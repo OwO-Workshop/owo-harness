@@ -223,13 +223,19 @@ check "guides/audits.md documents disable-model-invocation fallback for improve-
 for rule_id in RULE-027 RULE-028 RULE-029; do
     check "guides/programming.md defines $rule_id" has_rule_header "$programming_md" "$rule_id"
 done
-check_programming_figma_section() {
-    local websites sub
-    websites="$(awk '/^## Websites$/{flag=1; next} /^## /{flag=0} flag' "$programming_md")"
-    sub="$(awk '/^### Design & Figma MCP$/{flag=1; next} /^### /{flag=0} flag' <<< "$websites")"
-    [ -n "$sub" ] && grep -q "RULE-055" <<< "$sub" && grep -qi "Figma MCP" <<< "$sub" && grep -q "PROG-025" <<< "$sub"
-}
-check "guides/programming.md adds ### Design & Figma MCP under ## Websites referencing RULE-055" check_programming_figma_section
+check "guides/programming.md defines PROG-105, PROG-106, and PROG-107" bash -c '
+    has_rule_header() { [ -f "$1" ] && grep -qE "^\\*\\*${2} - " "$1"; }
+    has_rule_header "$1" PROG-105 && has_rule_header "$1" PROG-106 && has_rule_header "$1" PROG-107
+' _ "$programming_md"
+check "guides/programming.md stays <= 28672 bytes" bash -c '
+    [ -f "$1" ] && [ "$(wc -c < "$1" | tr -d "[:space:]")" -le 28672 ]
+' _ "$programming_md"
+check "guides/programming.md names two-change sketch and reason-to-change ownership" bash -c '
+    grep -q "two-change" "$1" && grep -q "reason" "$1"
+' _ "$programming_md"
+check "guides/programming.md drops duplicate ### Design & Figma MCP section" bash -c '
+    ! grep -q "^### Design & Figma MCP$" "$1"
+' _ "$programming_md"
 
 # 5d. guides/voice.md
 check "guides/voice.md defines RULE-043" has_rule_header "$voice_md" "RULE-043"
@@ -241,6 +247,18 @@ check "guides/voice.md cross-references RULE-054 in VOICE-027 Layer 2" bash -c '
 ' _ "$voice_md"
 check "guides/voice.md cross-references RULE-055 in VOICE-027 Layer 2" bash -c '
     grep -q "Layer 2 (Artifact).*RULE-055" "$1"
+' _ "$voice_md"
+check "guides/voice.md drops at least 1500 bytes from 10496 and stays <= 9216" bash -c '
+    [ -f "$1" ] || exit 1
+    bytes="$(wc -c < "$1" | tr -d "[:space:]")"
+    [ "$bytes" -le 8996 ] && [ "$bytes" -le 9216 ]
+' _ "$voice_md"
+check "guides/voice.md VOICE-026 requires a disproof condition" bash -c '
+    section=$(awk "/^\\*\\*VOICE-026 - /{flag=1; next} /^\\*\\*VOICE-|^## /{flag=0} flag" "$1")
+    grep -qiE "disproof|refute" <<< "$section"
+' _ "$voice_md"
+check "guides/voice.md drops the Kalshi anecdote" bash -c '
+    ! grep -q "Kalshi" "$1"
 ' _ "$voice_md"
 
 # 5e. skills/artifact/SKILL.md
