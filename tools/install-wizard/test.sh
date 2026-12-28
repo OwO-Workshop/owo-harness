@@ -96,4 +96,76 @@ check "warns on unknown setting BOGUS_KEY" grep -q "no setting called BOGUS_KEY"
 check "rejects direct WIPE_OLD_CONTEXT edit" grep -q "no setting called WIPE_OLD_CONTEXT" <<<"$out4"
 check "EOF leaves machine.env absent" test ! -e "$owo4/machine.env"
 
+# 5. Custom non-key lines survive a re-run, and a drifted mode is restored to 0600
+home5="$tmp_dir/home5"
+owo5="$home5/.owo"
+mkdir -p "$owo5"
+cat > "$owo5/machine.env" <<'EOF'
+CUSTOM_KEEP='stay'
+# machine-local comment
+WIPE_OLD_CONTEXT='no'
+HARNESSES='claude'
+MACROS_HARNESS='claude'
+WORKSPACE_FOLDER='/custom/ws'
+PROJECT_ROOT='dev'
+BRANCH_HANDLE='keepme'
+VOICE_SAMPLES='default'
+REFERENCE_REPOS='none'
+DELETE_SECOND_RULES_FILES='no'
+REPLACE_STATUS_LINE='no'
+EOF
+chmod 0644 "$owo5/machine.env"
+out5="$(printf 'install\n' \
+    | env -i HOME="$home5" OWO_HOME="$owo5" USER="fallback" PATH="$base_path" bash "$wizard" 2>&1)"
+check "re-run preserves custom key CUSTOM_KEEP" grep -qx "CUSTOM_KEEP='stay'" "$owo5/machine.env"
+check "re-run preserves machine-local comment" grep -qx "# machine-local comment" "$owo5/machine.env"
+mode5="$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$owo5/machine.env")"
+check "re-run restores machine.env mode 0600" test "$mode5" = "600"
+check "read-back prints saved machine.env path" grep -q "$owo5/machine.env" <<<"$out5"
+check "final screen prints Step 3 behavioral canary prompt" grep -q "I want a keyboard shortcut for an existing button" <<<"$out5"
+check "saved machine.env is valid bash" bash -n "$owo5/machine.env"
+check "saved machine.env still holds 10 ANSWER_KEYS" test "$(grep -cE '^(WIPE_OLD_CONTEXT|HARNESSES|MACROS_HARNESS|WORKSPACE_FOLDER|PROJECT_ROOT|BRANCH_HANDLE|VOICE_SAMPLES|REFERENCE_REPOS|DELETE_SECOND_RULES_FILES|REPLACE_STATUS_LINE)=' "$owo5/machine.env")" = "10"
+
+# 6. Symlinked machine.env is refused fail-closed and the target stays untouched
+home6="$tmp_dir/home6"
+owo6="$home6/.owo"
+victim6="$tmp_dir/victim6.env"
+mkdir -p "$owo6"
+printf 'SECRET_KEEP=untouched\n' > "$victim6"
+chmod 0644 "$victim6"
+before6="$(cat "$victim6")"
+ln -s "$victim6" "$owo6/machine.env"
+rc6=0
+out6="$(printf 'BRANCH_HANDLE tester\ninstall\n' \
+    | env -i HOME="$home6" OWO_HOME="$owo6" USER="fallback" PATH="$base_path" bash "$wizard" 2>&1)" || rc6=$?
+check "symlinked machine.env exits non-zero" test "$rc6" -ne 0
+check "symlinked machine.env leaves victim bytes untouched" test "$(cat "$victim6")" = "$before6"
+check "symlinked machine.env leaves victim mode 0644" test "$(python3 -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777)[2:])' "$victim6")" = "644"
+check "symlinked machine.env stays a symlink" test -L "$owo6/machine.env"
+if grep -q "Setup complete" <<<"$out6"; then
+    fail "symlink refusal does not print Setup complete"
+else
+    pass "symlink refusal does not print Setup complete"
+fi
+
+# 7. Symlinked $OWO_HOME is refused fail-closed and the real directory stays untouched
+home7="$tmp_dir/home7"
+real7="$tmp_dir/real-owo7"
+mkdir -p "$home7" "$real7"
+ln -s "$real7" "$home7/.owo"
+rc7=0
+out7="$(printf 'BRANCH_HANDLE tester\ninstall\n' \
+    | env -i HOME="$home7" OWO_HOME="$home7/.owo" USER="fallback" PATH="$base_path" bash "$wizard" 2>&1)" || rc7=$?
+check "symlinked OWO_HOME exits non-zero" test "$rc7" -ne 0
+check "symlinked OWO_HOME leaves real directory without machine.env" test ! -e "$real7/machine.env"
+check "symlinked OWO_HOME stays a symlink" test -L "$home7/.owo"
+
+# 8. Dead /wizard scaffold is gone, live detector stays, and the script dropped >= 90 lines
+if grep -q '^banner()' "$wizard"; then fail "dead banner helper is gone"; else pass "dead banner helper is gone"; fi
+if grep -q '^set_secret()' "$wizard"; then fail "dead set_secret helper is gone"; else pass "dead set_secret helper is gone"; fi
+if grep -q '^set_var()' "$wizard"; then fail "dead set_var helper is gone"; else pass "dead set_var helper is gone"; fi
+check "live agent_commands_on_path stays" grep -q '^agent_commands_on_path()' "$wizard"
+wizard_lines="$(wc -l < "$wizard" | tr -d ' ')"
+check "install-wizard.sh dropped at least 90 lines from 348" test "$wizard_lines" -le 258
+
 echo "tools/install-wizard/test.sh: all checks passed."

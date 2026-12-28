@@ -212,6 +212,7 @@ Done, and the check that proves it
 ✓ done       3  rules copy at ~/.agent-one/AGENTS.md,
                 25 skills linked, 2 hooks wired
                 fresh session names a branch jd/fix-login
+                canary traces owner before editing
 ✓ done       4  packs: mattpocock-skills, ponytail
                 fresh session has tdd, wayfinder,
                 ponytail-review
