@@ -215,12 +215,12 @@ run_helper 'owo_ctl_state mux caffeine' "OWO_BIN=$stub_owo" "OWO_CTL_SOCK=$safe_
 assert_last_argv "owo_ctl_state invokes owo --state <service> <key>" --state mux caffeine
 
 rm -f "$call_log"
-run_helper 'owo_ctl_config_get display.mode' "OWO_BIN=$stub_owo" "OWO_CTL_SOCK=$safe_sock" >/dev/null
-assert_last_argv "owo_ctl_config_get invokes owo config get <key>" config get display.mode
+run_helper 'owo_ctl_config_get display.biome' "OWO_BIN=$stub_owo" "OWO_CTL_SOCK=$safe_sock" >/dev/null
+assert_last_argv "owo_ctl_config_get invokes owo config get <key>" config get display.biome
 
 rm -f "$call_log"
-run_helper 'owo_ctl_config_set display.mode=boring display.audio=false' "OWO_BIN=$stub_owo" "OWO_CTL_SOCK=$safe_sock" >/dev/null
-assert_last_argv "owo_ctl_config_set invokes owo config set" config set display.mode=boring display.audio=false
+run_helper 'owo_ctl_config_set display.biome=minimal display.color_scheme=slate-dark display.audio=false' "OWO_BIN=$stub_owo" "OWO_CTL_SOCK=$safe_sock" >/dev/null
+assert_last_argv "owo_ctl_config_set invokes owo config set" config set display.biome=minimal display.color_scheme=slate-dark display.audio=false
 
 rm -f "$call_log"
 run_helper 'owo_ctl_doctor --fix --strict' "OWO_BIN=$stub_owo" >/dev/null

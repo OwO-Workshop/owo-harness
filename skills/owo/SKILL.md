@@ -33,13 +33,13 @@ Before acting on the user's request, build a live picture of the suite against t
 | OwO PTY Host (`ptyd`) | `owo_ptyd_*` | Independent LaunchAgent PTY sessions (`session_create`, `session_list`, `session_send`, `artifact_open`, `artifact_pull`) |
 | OwO Mux (`mux`) | `owo_mux_*` | Native Apple Silicon Metal viewer (`status`, `caffeine`, `capture`, `inject`, `session_select`) |
 | OwO Fleet Auth (`auth`) | `owo_auth_*` | Fleet-wide auth metadata with macOS Keychain secret isolation |
-| OwO Buddy (`buddy`) | `owo_buddy_*` | Optional Fun plugin under `~/.owo/buddy/` (hidden in 100% Boring installs) |
+| OwO Buddy (`buddy`) | `owo_buddy_*` | Optional Buddy plugin under `~/.owo/buddy/` (absent in minimal installs; default `buddy.enabled = false`) |
 | OwO Hardware (`hw`) | `owo_hw_*` | Display-blind USB broker for OwO Pad (`VID 0x1209`) & OwO Terminal (`VID 0x303A`) |
 | OwO Speak (`speak`) | `owo_speak_*` | Native CoreML/ANE dictation daemon and encrypted `.owoe` vaults |
 | OwO Macros (`macros`) | `owo_macros_*` | Global hotkeys and `hw.input.key` macro router |
 | OwO Harness (`harness`) | `owo_harness_*` | Layer 0 rules, skills, audits, artifacts, sync, and Monitor telemetry (`monitor_snapshot`) |
 
-- **Display-blind config:** Display preferences (`display.mode` = `boring` | `fun`, `display.palette`, `display.biome`, `buddy.enabled`, `display.audio`) live in versioned `config_kv` via `owo config get` / `owo config set` (never hand-edit `owo.db`). Harness local fallback config lives in `~/.config/owo/harness.toml` (`0700` dir, `0600` file).
+- **Display-blind config:** Display preferences (`display.biome` default `minimal` Biome #1 or pixel/custom biome slugs; `display.color_scheme` default `slate-dark`, built-in presets `slate-dark` | `graphite` | `paper-light` | `nord-clean` | `high-contrast`, saved preset slug, or `custom`; `display.custom_palette` `null` or WCAG-AA validated JSON palette object; `buddy.enabled`; `display.audio`) live in versioned `config_kv` via `owo config get` / `owo config set` (never hand-edit `owo.db`). Harness local fallback config lives in `~/.config/owo/harness.toml` (`0700` dir, `0600` file).
 - **Logs, replay, capture & plugins:**
   - `owo log <query|search|tail|export|emit>` — query or tail `owo-log.db` FTS5 records
   - `owo capture <service|surface|all>` — headless offscreen PNG capture to `~/.owo/global/captures/`
