@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "service_id": "harness",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "name": "OwO Harness",
   "display_name": "OwO Harness",
   "description": "Layer 0 agent harness, rules, skills, workflow tooling, and Monitor telemetry for The OwO Line v2",
