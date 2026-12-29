@@ -1121,6 +1121,11 @@ for required in (
     "owo_ctl_config_set",
     "owo_ptyd_session_create",
     "owo ptyd artifact_open",
+    "display.biome",
+    "display.color_scheme",
+    "display.custom_palette",
+    "buddy.enabled",
+    "display.audio",
 ):
     assert required in body, f"skills/owo/SKILL.md missing required v2 contract term: {required}"
 
@@ -1132,8 +1137,21 @@ for retired in (
     "owo config export-env",
     "OwOMux",
     "owo_control_get_status",
+    "display.mode",
+    "display.palette",
 ):
-    assert retired not in text, f"skills/owo/SKILL.md must not reference retired v1 route: {retired}"
+    assert retired not in text, f"skills/owo/SKILL.md must not reference retired v1/deprecated route: {retired}"
+
+assert not re.search(r"\b(?:boring|fun)\b", text, re.IGNORECASE), (
+    "skills/owo/SKILL.md must not reference retired Fun/Boring display split"
+)
+
+with open(os.path.join(root, "tools", "lib", "test-owo-mux.sh"), "r", encoding="utf-8") as fh:
+    mux_test_text = fh.read()
+for retired_key in ("display.mode", "display.palette"):
+    assert retired_key not in mux_test_text, (
+        f"tools/lib/test-owo-mux.sh must not test deprecated key: {retired_key}"
+    )
 PY
 
 check "all 10 skills/*/SKILL.md pass agentskills.io frontmatter validation" python3 - "$repo_root" <<'PY'
