@@ -114,6 +114,7 @@ expected_skills = {
     "./skills/owo",
     "./skills/drive-to-clean-slate",
     "./skills/explainer-video",
+    "./skills/research-leaders",
 }
 assert not os.path.exists(os.path.join(root, "tools/control-panel"))
 assert set(pj["skills"]) == expected_skills, (pj["skills"], expected_skills)
@@ -1154,7 +1155,7 @@ for retired_key in ("display.mode", "display.palette"):
     )
 PY
 
-check "all 10 skills/*/SKILL.md pass agentskills.io frontmatter validation" python3 - "$repo_root" <<'PY'
+check "all 11 skills/*/SKILL.md pass agentskills.io frontmatter validation" python3 - "$repo_root" <<'PY'
 import json
 import os
 import re
@@ -1181,7 +1182,7 @@ actual_dirs = sorted(
 )
 expected_dirs = sorted(os.path.basename(p.rstrip("/")) for p in pj["skills"])
 assert actual_dirs == expected_dirs, (actual_dirs, expected_dirs)
-assert len(actual_dirs) == 10, f"expected 10 skills, found {len(actual_dirs)}: {actual_dirs}"
+assert len(actual_dirs) == 11, f"expected 11 skills, found {len(actual_dirs)}: {actual_dirs}"
 
 for skill_dir in actual_dirs:
     skill_path = os.path.join(skills_dir, skill_dir, "SKILL.md")
@@ -1254,13 +1255,41 @@ assert len(found) <= ceiling, f"{len(found)} non-docstring comments over ceiling
 PY
 
 # 10. Wave 3 plugin, MCP, quarantine, whitespace-path, and progress-bar gates
-check "wipe-agent-context and harness-setup stay quarantined with disable-model-invocation true" python3 - "$repo_root" <<'PY'
-import os, sys
+check "wipe-agent-context, harness-setup, and research-leaders stay quarantined with disable-model-invocation true" python3 - "$repo_root" <<'PY'
+import os, re, sys
 root = sys.argv[1]
-for skill in ("wipe-agent-context", "harness-setup"):
+for skill in ("wipe-agent-context", "harness-setup", "research-leaders"):
     path = os.path.join(root, "skills", skill, "SKILL.md")
     text = open(path, encoding="utf-8").read()
-    assert "disable-model-invocation: true" in text.split("---", 2)[1], skill
+    fm = text.split("---", 2)[1]
+    assert re.search(r"^disable-model-invocation:\s*true\s*$", fm, re.M), skill
+PY
+
+check "research-leaders ships initial thoughtleader whitelist and <= 160 B description" python3 - "$repo_root" <<'PY'
+import os, re, sys
+root = sys.argv[1]
+skill_path = os.path.join(root, "skills", "research-leaders", "SKILL.md")
+fm = open(skill_path, encoding="utf-8").read().split("---", 2)[1]
+desc_match = re.search(r"^description:\s*(.+)$", fm, re.M)
+assert desc_match, "missing description in research-leaders/SKILL.md"
+desc = desc_match.group(1).strip()
+if len(desc) >= 2 and desc[0] == desc[-1] and desc[0] in ("'", '"'):
+    desc = desc[1:-1]
+assert len(desc.encode("utf-8")) <= 160, f"research-leaders description is {len(desc.encode('utf-8'))} B (> 160 B)"
+
+wl_path = os.path.join(root, "skills", "research-leaders", "whitelist.md")
+assert os.path.isfile(wl_path), f"missing {wl_path}"
+wl = open(wl_path, encoding="utf-8").read()
+for token in (
+    "@mattpocockuk",
+    "@poteto",
+    "github.com/mattpocock/skills",
+    "github.com/poteto/brainmaxxing",
+    "owo-harness",
+    "owo-whitepapers",
+    "$OWO_HOME/extensions/research-leaders.md",
+):
+    assert token in wl, f"whitelist.md missing required token: {token}"
 PY
 
 check "MCP tool names stay within 64 chars and descriptions within 160 B" python3 - "$repo_root" <<'PY'
