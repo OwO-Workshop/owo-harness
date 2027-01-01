@@ -275,13 +275,24 @@ resolve_upstream_url() {
     printf 'https://github.com/%s.git' "$repo_slug"
 }
 
+is_valid_sha40() {
+    local sha="$1"
+    if [ "${#sha}" -ne 40 ]; then
+        return 1
+    fi
+    case "$sha" in
+        *[!0123456789abcdefABCDEF]*) return 1 ;;
+    esac
+    return 0
+}
+
 verify_head_sha() {
     local pack_dir="$1"
     local pack_name="$2"
     local expected_sha="$3"
 
     local actual_sha actual_lc expected_lc
-    actual_sha="$(git -C "$pack_dir" rev-parse HEAD 2>/dev/null || true)"
+    actual_sha="$(git -C "$pack_dir" rev-parse --verify -q HEAD 2>/dev/null || true)"
     actual_lc="$(printf '%s' "$actual_sha" | tr 'A-F' 'a-f')"
     expected_lc="$(printf '%s' "$expected_sha" | tr 'A-F' 'a-f')"
     if [ "$actual_lc" != "$expected_lc" ]; then
@@ -372,10 +383,22 @@ stage_agy_plugin() {
         python3 "$OWO_SYNC_LIB/stage_agy_plugin_copy.py" "$src_dir" "$staged"
     fi
 
-    if [ "$plugin_name" = "owo-harness" ]; then
-        if [ -n "$installed_sha" ]; then
-            printf '%s\n' "$installed_sha" > "$staged/.owo-installed-sha"
+    if [ -n "$installed_sha" ]; then
+        is_valid_sha40 "$installed_sha" || die "invalid installed SHA for $plugin_name: $installed_sha"
+        local stamp_file="$staged/.owo-installed-sha"
+        refuse_symlink "$stamp_file"
+        if [ -d "$stamp_file" ]; then
+            die "refusing directory at stamp path: $stamp_file"
         fi
+        if [ -e "$stamp_file" ] && [ ! -f "$stamp_file" ]; then
+            die "refusing non-regular file at stamp path: $stamp_file"
+        fi
+        rm -f -- "$stamp_file"
+        printf '%s\n' "$installed_sha" > "$stamp_file"
+        chmod -- 0644 "$stamp_file"
+    fi
+
+    if [ "$plugin_name" = "owo-harness" ]; then
         if [ -e "$staged/rules/AGENTS.md" ] || [ -L "$staged/rules/AGENTS.md" ]; then
             refuse_symlink "$staged/rules/AGENTS.md"
             python3 "$OWO_SYNC_LIB/stage_agy_ponytail_shim.py" "$staged/rules/AGENTS.md" "$target_dir"
@@ -567,7 +590,7 @@ cmd_sync() {
 
     local harness_sha=""
     if [ -d "$repo_dir/.git" ] || [ -f "$repo_dir/.git" ]; then
-        harness_sha="$(git -C "$repo_dir" rev-parse HEAD 2>/dev/null || true)"
+        harness_sha="$(git -C "$repo_dir" rev-parse --verify -q HEAD 2>/dev/null || true)"
     fi
 
     # Preflight symlink, JSON schema, and pre-migration clobber checks before mutating anything (fail closed).
@@ -620,6 +643,7 @@ cmd_sync() {
 
     # 1. Fetch/checkout & verify all external packs BEFORE staging anything (fail closed).
     local pack_names=()
+    local pack_shas=()
     local line
     while IFS= read -r line; do
         [ -n "$line" ] || continue
@@ -629,6 +653,7 @@ $line
 EOF
         sync_external_pack "$p_name" "$p_repo" "$p_ref" "$p_sha" "$offline" "$dry_run"
         pack_names[${#pack_names[@]}]="$p_name"
+        pack_shas[${#pack_shas[@]}]="$p_sha"
     done <<EOF
 $external_lines
 EOF
@@ -651,7 +676,8 @@ EOF
                 local idx=0
                 while [ "$idx" -lt "${#pack_names[@]}" ]; do
                     local pname="${pack_names[$idx]}"
-                    stage_agy_plugin "$pname" "$OWO_HOME/packs/$pname" ""
+                    local psha="${pack_shas[$idx]}"
+                    stage_agy_plugin "$pname" "$OWO_HOME/packs/$pname" "$psha"
                     idx=$((idx + 1))
                 done
             fi
@@ -973,13 +999,6 @@ EOF
     info "migration complete"
 }
 
-check_pack_pure_markdown() {
-    local pack_dir="$1"
-    local commit_sha="$2"
-
-    python3 "$OWO_SYNC_LIB/check_pack_pure_markdown.py" "$pack_dir" "$commit_sha"
-}
-
 update_marketplace_shas() {
     local marketplace_file="$1"
     local updates_tsv="$2"
@@ -1001,9 +1020,8 @@ update_marketplace_shas() {
 
 cmd_bump() {
     local repo_dir="$1"
-    local auto_markdown="$2"
-    local assume_yes="$3"
-    local dry_run="$4"
+    local assume_yes="$2"
+    local dry_run="$3"
 
     local marketplace_file="$repo_dir/.claude-plugin/marketplace.json"
     refuse_symlink "$marketplace_file"
@@ -1016,7 +1034,7 @@ cmd_bump() {
 
     local approved_updates=""
     local line
-    while IFS= read -r line <&3; do
+    while IFS= read -r line <&4; do
         [ -n "$line" ] || continue
         local p_name p_repo p_ref old_sha
         IFS=$'\t' read -r p_name p_repo p_ref old_sha <<EOF
@@ -1050,38 +1068,35 @@ EOF
         printf '\n=== EXT-017 Audit Diff: %s (%s -> %s) ===\n' "$p_name" "$old_sha" "$new_sha"
         if git -C "$pack_dir" cat-file -e "${old_sha}^{commit}" </dev/null 2>/dev/null; then
             local stat_out
-            stat_out="$(git -C "$pack_dir" diff --stat "$old_sha..$new_sha" </dev/null)"
+            stat_out="$(git -C "$pack_dir" diff --no-ext-diff --no-textconv --no-color --stat "$old_sha..$new_sha" </dev/null)"
             if [ -n "$stat_out" ]; then
-                printf '%s\n' "$stat_out"
+                printf '%s\n' "$stat_out" | LC_ALL=C tr '\000-\010\013-\037\177' '?'
             fi
             local diff_out
-            diff_out="$(git -C "$pack_dir" diff "$old_sha..$new_sha" -- hooks/ hooks.json .mcp.json mcp_config.json plugin.json .claude-plugin/ .codex-plugin/ .opencode/ scripts/ </dev/null)"
+            diff_out="$(GIT_LITERAL_PATHSPECS=0 git -C "$pack_dir" diff --no-ext-diff --no-textconv --no-color "$old_sha..$new_sha" -- \
+                hooks/ hooks.json .mcp.json mcp_config.json plugin.json gemini-extension.json \
+                commands/ .agents/ \
+                .claude-plugin/ .codex-plugin/ .antigravity-plugin/ .gemini-plugin/ \
+                .opencode/ scripts/ rules/ .pi/ pi-extension/ \
+                package.json opencode.json \
+                ':(glob,icase)skills/**/*.sh' ':(glob,icase)skills/**/*.py' \
+                ':(glob,icase)skills/**/*.js' ':(glob,icase)skills/**/*.mjs' \
+                ':(glob,icase)skills/**/*.cjs' ':(glob,icase)skills/**/*.ts' \
+                ':(glob,icase)**/SKILL.md' ':(glob,icase)**/AGENTS.md' \
+                ':(glob,icase)**/hooks.json' ':(glob,icase)**/.mcp.json' \
+                ':(glob,icase)**/mcp_config.json' ':(glob,icase)**/plugin.json' \
+                ':(glob,icase)**/gemini-extension.json' </dev/null)"
             if [ -n "$diff_out" ]; then
-                printf '%s\n' "$diff_out"
+                printf '%s\n' "$diff_out" | LC_ALL=C tr '\000-\010\013-\037\177' '?'
             else
-                printf '(no changes in hooks/, hooks.json, .mcp.json, mcp_config.json, plugin.json, .claude-plugin/, .codex-plugin/, .opencode/, or scripts/)\n'
+                printf '(no changes in EXT-017 audited paths: hooks, manifests, commands/, .agents/, scripts, skills scripts, SKILL.md, AGENTS.md, rules/, .pi/, pi-extension/, .opencode/, package.json, opencode.json)\n'
             fi
         else
             warn "old commit $old_sha not reachable in $pack_dir; inspect upstream manually before approving"
         fi
 
-        local is_pure_md=0
-        local md_rc=0
-        set +e
-        check_pack_pure_markdown "$pack_dir" "$new_sha"
-        md_rc=$?
-        set -e
-        if [ "$md_rc" -eq 0 ]; then
-            is_pure_md=1
-        elif [ "$md_rc" -gt 1 ]; then
-            die "failed to inspect pack tree for $p_name"
-        fi
-
         local approved=0
-        if [ "$auto_markdown" -eq 1 ] && [ "$is_pure_md" -eq 1 ]; then
-            info "auto-approved $p_name (verified 0 hooks, 0 scripts, 0 MCP/LSP configs): $old_sha -> $new_sha"
-            approved=1
-        elif [ "$assume_yes" -eq 1 ]; then
+        if [ "$assume_yes" -eq 1 ]; then
             info "approved $p_name (--yes): $old_sha -> $new_sha"
             approved=1
         else
@@ -1102,7 +1117,7 @@ EOF
             approved_updates="${approved_updates}${p_name}	${new_sha}
 "
         fi
-    done 3<<EOF
+    done 4<<EOF
 $external_lines
 EOF
 
@@ -1124,6 +1139,69 @@ check_ponytail_webhook_url() {
 
 print_permissions_deny_advice() {
     python3 "$OWO_SYNC_LIB/print_permissions_deny_advice.py" "$HOME/.claude/settings.json"
+}
+
+check_staged_pack_sha_stamp() {
+    local p_name="$1"
+    local p_stamp="$2"
+    local expected_sha="$3"
+
+    if [ -L "$p_stamp" ]; then
+        printf 'FAIL  staged plugin %s .owo-installed-sha must not be a symlink: %s\n' "$p_name" "$p_stamp"
+        return 1
+    fi
+    if [ ! -e "$p_stamp" ]; then
+        printf 'FAIL  staged plugin %s missing .owo-installed-sha (run owo-sync)\n' "$p_name"
+        return 1
+    fi
+    if [ ! -f "$p_stamp" ]; then
+        printf 'FAIL  staged plugin %s .owo-installed-sha is not a regular file: %s\n' "$p_name" "$p_stamp"
+        return 1
+    fi
+    if [ ! -r "$p_stamp" ]; then
+        printf 'FAIL  staged plugin %s .owo-installed-sha is unreadable: %s\n' "$p_name" "$p_stamp"
+        return 1
+    fi
+
+    local opened=0
+    local stamp_line=""
+    local stamp_read_rc=0
+    {
+        opened=1
+        IFS= read -r -n 42 stamp_line || stamp_read_rc=$?
+    } 2>/dev/null < "$p_stamp" || true
+
+    if [ "$opened" -ne 1 ]; then
+        printf 'FAIL  staged plugin %s .owo-installed-sha could not be read: %s\n' "$p_name" "$p_stamp"
+        return 1
+    fi
+    if ! is_valid_sha40 "$stamp_line"; then
+        printf 'FAIL  staged plugin %s .owo-installed-sha is malformed (expected 40-char hex SHA; run owo-sync)\n' "$p_name"
+        return 1
+    fi
+
+    local stamp_suffix=""
+    if [ "$stamp_read_rc" -eq 0 ]; then
+        stamp_suffix=$'\n'
+    fi
+    if ! printf '%s%s' "$stamp_line" "$stamp_suffix" | cmp -s -- "$p_stamp" - 2>/dev/null; then
+        printf 'FAIL  staged plugin %s .owo-installed-sha is malformed (must be a single 40-char SHA line; run owo-sync)\n' "$p_name"
+        return 1
+    fi
+
+    local stamped_lc=""
+    local expected_lc=""
+    if ! stamped_lc="$(printf '%s' "$stamp_line" | LC_ALL=C tr 'A-F' 'a-f')" || ! is_valid_sha40 "$stamped_lc" \
+        || ! expected_lc="$(printf '%s' "$expected_sha" | LC_ALL=C tr 'A-F' 'a-f')" || ! is_valid_sha40 "$expected_lc"; then
+        printf 'FAIL  staged plugin %s .owo-installed-sha could not be normalized\n' "$p_name"
+        return 1
+    fi
+    if [ "$stamped_lc" != "$expected_lc" ]; then
+        printf 'FAIL  staged plugin %s SHA mismatch: installed %s, expected %s (run owo-sync)\n' "$p_name" "$stamp_line" "$expected_sha"
+        return 1
+    fi
+    printf 'OK    staged plugin %s SHA matches pinned %s\n' "$p_name" "$expected_lc"
+    return 0
 }
 
 cmd_doctor() {
@@ -1159,52 +1237,75 @@ cmd_doctor() {
     fi
 
     # 1. Staged Antigravity plugins validation.
-    if [ -d "$HOME/.gemini" ] || command -v agy >/dev/null 2>&1; then
-        local agy_plugins_dir="$HOME/.gemini/config/plugins"
+    if [ -d "$HOME/.gemini" ] || [ -L "$HOME/.gemini" ] || command -v agy >/dev/null 2>&1; then
+        local agy_cfg_dir="$HOME/.gemini/config"
+        local agy_plugins_dir="$agy_cfg_dir/plugins"
         local owo_staged="$agy_plugins_dir/owo-harness"
-        if [ ! -d "$owo_staged" ]; then
-            printf 'FAIL  staged owo-harness plugin missing at %s\n' "$owo_staged"
+        if [ -L "$HOME/.gemini" ]; then
+            printf 'FAIL  %s must not be a symlink\n' "$HOME/.gemini"
             problems=$((problems + 1))
-        elif command -v agy >/dev/null 2>&1; then
-            if validate_agy_plugin "owo-harness" "$owo_staged" 1; then
-                printf 'OK    agy plugin validate --strict: owo-harness\n'
-            else
-                printf 'FAIL  agy plugin validate --strict failed: owo-harness\n'
-                problems=$((problems + 1))
-            fi
+        elif [ -L "$agy_cfg_dir" ]; then
+            printf 'FAIL  %s must not be a symlink\n' "$agy_cfg_dir"
+            problems=$((problems + 1))
+        elif [ -L "$agy_plugins_dir" ]; then
+            printf 'FAIL  %s must not be a symlink\n' "$agy_plugins_dir"
+            problems=$((problems + 1))
         else
-            printf 'OK    staged owo-harness present (agy not on PATH; skipped validate)\n'
-        fi
+            if [ -L "$owo_staged" ]; then
+                printf 'FAIL  staged owo-harness plugin must not be a symlink: %s\n' "$owo_staged"
+                problems=$((problems + 1))
+            elif [ ! -d "$owo_staged" ]; then
+                printf 'FAIL  staged owo-harness plugin missing at %s\n' "$owo_staged"
+                problems=$((problems + 1))
+            elif command -v agy >/dev/null 2>&1; then
+                if validate_agy_plugin "owo-harness" "$owo_staged" 1; then
+                    printf 'OK    agy plugin validate --strict: owo-harness\n'
+                else
+                    printf 'FAIL  agy plugin validate --strict failed: owo-harness\n'
+                    problems=$((problems + 1))
+                fi
+            else
+                printf 'OK    staged owo-harness present (agy not on PATH; skipped validate)\n'
+            fi
 
-        if [ "$mkt_valid" -eq 1 ]; then
-            local line
-            while IFS= read -r line; do
-                [ -n "$line" ] || continue
-                local p_name p_repo p_ref p_sha
-                IFS=$'\t' read -r p_name p_repo p_ref p_sha <<EOF
+            if [ "$mkt_valid" -eq 1 ]; then
+                local line
+                while IFS= read -r line; do
+                    [ -n "$line" ] || continue
+                    local p_name p_repo p_ref p_sha
+                    IFS=$'\t' read -r p_name p_repo p_ref p_sha <<EOF
 $line
 EOF
-                local p_dir="$agy_plugins_dir/$p_name"
-                if [ ! -d "$p_dir" ]; then
-                    printf 'FAIL  staged plugin missing: %s\n' "$p_dir"
-                    problems=$((problems + 1))
-                    continue
-                fi
-                if [ "$p_name" = "ponytail" ] && [ -f "$p_dir/AGENTS.md" ] && [ ! -f "$p_dir/rules/AGENTS.md" ]; then
-                    printf 'FAIL  ponytail missing Antigravity rules/AGENTS.md shim (run owo-sync)\n'
-                    problems=$((problems + 1))
-                fi
-                if command -v agy >/dev/null 2>&1; then
-                    if validate_agy_plugin "$p_name" "$p_dir" 0; then
-                        printf 'OK    agy plugin validate: %s\n' "$p_name"
-                    else
-                        printf 'FAIL  agy plugin validate failed: %s\n' "$p_name"
+                    local p_dir="$agy_plugins_dir/$p_name"
+                    if [ -L "$p_dir" ]; then
+                        printf 'FAIL  staged plugin must not be a symlink: %s\n' "$p_dir"
+                        problems=$((problems + 1))
+                        continue
+                    fi
+                    if [ ! -d "$p_dir" ]; then
+                        printf 'FAIL  staged plugin missing: %s\n' "$p_dir"
+                        problems=$((problems + 1))
+                        continue
+                    fi
+                    if ! check_staged_pack_sha_stamp "$p_name" "$p_dir/.owo-installed-sha" "$p_sha"; then
                         problems=$((problems + 1))
                     fi
-                fi
-            done <<EOF
+                    if [ "$p_name" = "ponytail" ] && [ -f "$p_dir/AGENTS.md" ] && [ ! -f "$p_dir/rules/AGENTS.md" ]; then
+                        printf 'FAIL  ponytail missing Antigravity rules/AGENTS.md shim (run owo-sync)\n'
+                        problems=$((problems + 1))
+                    fi
+                    if command -v agy >/dev/null 2>&1; then
+                        if validate_agy_plugin "$p_name" "$p_dir" 0; then
+                            printf 'OK    agy plugin validate: %s\n' "$p_name"
+                        else
+                            printf 'FAIL  agy plugin validate failed: %s\n' "$p_name"
+                            problems=$((problems + 1))
+                        fi
+                    fi
+                done <<EOF
 $external_lines
 EOF
+            fi
         fi
     fi
 
@@ -1558,7 +1659,7 @@ usage() {
 Usage:
   owo-sync [--offline] [--dry-run] [--json] [--allow-dirty] [--repo <path>]
   owo-sync --migrate [--accept-personal] [--dry-run] [--json] [--repo <path>]
-  owo-sync bump [--auto-markdown] [--yes] [--dry-run] [--json] [--repo <path>]
+  owo-sync bump [--yes] [--dry-run] [--json] [--repo <path>]
   owo-sync --doctor [--json] [--repo <path>]
   owo-sync --uninstall [--dry-run] [--json] [--repo <path>]
 
@@ -1569,11 +1670,9 @@ Commands & flags:
                      harness skill symlinks, detect/remove duplicate Claude plugins).
   --accept-personal  With --migrate: back up global rules first, then accept
                      $OWO_HOME/extensions/rules.md as authoritative over stale global rules.
-  bump               Fetch latest refs for pinned packs, print EXT-017 hook/manifest
+  bump               Fetch latest refs for pinned packs, print EXT-017 hook/script/prompt/manifest
                      diffs, and atomically update .claude-plugin/marketplace.json.
-  --auto-markdown    With bump: auto-approve packs verified to have 0 hooks, 0 scripts,
-                     and 0 MCP/LSP configs; still prompts for executable/hook/MCP packs.
-  --yes              With bump: non-interactive confirmation for remaining packs.
+  --yes              With bump: non-interactive confirmation for all packs.
   --doctor           Read-only health report (validates marketplace, plugins, and Pi guard/MCP,
                      checks duplicate rules, legacy skill symlinks, duplicate Claude plugins,
                      ponytail webhookUrl, secret-deny.txt 0600, and permissions.deny advice).
@@ -1589,13 +1688,26 @@ EOF
 }
 
 main() {
+    # Pre-scan for --json before require_cmd/flag parsing so early failures still emit JSON.
+    local scan_skip=0
+    local scan_arg
+    for scan_arg in "$@"; do
+        if [ "$scan_skip" -eq 1 ]; then
+            scan_skip=0
+            continue
+        fi
+        case "$scan_arg" in
+            --repo) scan_skip=1 ;;
+            --json) JSON_MODE=1; break ;;
+        esac
+    done
+
     require_cmd python3
     require_cmd git
 
     local mode=""
     local offline=0
     local dry_run=0
-    local auto_markdown=0
     local assume_yes=0
     local accept_personal=0
     local explicit_repo=""
@@ -1640,9 +1752,6 @@ main() {
                 allow_dirty=1
                 ALLOW_DIRTY=1
                 ;;
-            --auto-markdown)
-                auto_markdown=1
-                ;;
             --accept-personal)
                 accept_personal=1
                 ;;
@@ -1686,7 +1795,7 @@ main() {
             cmd_migrate "$repo_dir" "$dry_run" "$accept_personal"
             ;;
         bump)
-            cmd_bump "$repo_dir" "$auto_markdown" "$assume_yes" "$dry_run"
+            cmd_bump "$repo_dir" "$assume_yes" "$dry_run"
             ;;
         doctor)
             set +e

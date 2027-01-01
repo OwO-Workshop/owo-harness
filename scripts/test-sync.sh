@@ -465,6 +465,10 @@ check "online sync omits .git from staged plugin dir" \
     [ ! -e "$f2/home/.gemini/config/plugins/owo-harness/.git" ]
 check_eq "online sync writes .owo-installed-sha inside staged owo-harness" \
     "$new_harness_sha" "$(cat "$f2/home/.gemini/config/plugins/owo-harness/.owo-installed-sha")"
+check_eq "online sync writes .owo-installed-sha inside staged mattpocock-skills" \
+    "$mp_sha" "$(cat "$f2/home/.gemini/config/plugins/mattpocock-skills/.owo-installed-sha")"
+check_eq "online sync writes .owo-installed-sha inside staged ponytail" \
+    "$pt_sha" "$(cat "$f2/home/.gemini/config/plugins/ponytail/.owo-installed-sha")"
 check "online sync stages mattpocock-skills into ~/.gemini/config/plugins" \
     [ -f "$f2/home/.gemini/config/plugins/mattpocock-skills/skills/tdd/SKILL.md" ]
 check "online sync applies ponytail Antigravity shim (AGENTS.md -> rules/AGENTS.md)" \
@@ -786,7 +790,7 @@ check_contains "--migrate safety gate names the unrecognized line" "UNSAVED CUST
 check_eq "--migrate safety gate leaves AGENTS.md unchanged" "$before_gate" "$(cat "$f9b/home/.gemini/AGENTS.md")"
 
 # ---------------------------------------------------------------------------
-# 10. Bump (EXT-017 audit diff, --auto-markdown vs hook/MCP packs, --yes, atomic update)
+# 10. Bump (EXT-017 audit diff, fail-closed --auto-markdown rejection, --yes, atomic update)
 # ---------------------------------------------------------------------------
 f10="$scratch_root/case-bump"
 mkdir -p -- "$f10/home/.owo"
@@ -811,14 +815,6 @@ git -C "$mcp10_work" push -q origin main
 
 bump_map="mattpocock-skills=$mp10_bare,ponytail=$pt10_bare,mcp-pack=$mcp10_bare"
 
-# Run bump --auto-markdown WITHOUT --yes (EOF on stdin declines interactive prompts)
-bump_auto_out="$(env -i HOME="$f10/home" PATH="$base_clean_path" \
-    OWO_SYNC_UPSTREAM_MAP="$bump_map" \
-    "$owo_sync_bin" bump --auto-markdown --repo "$f10/home/.owo/harness" < /dev/null 2>&1)"
-
-check_contains "bump prints EXT-017 hook diff for ponytail" "ponytail v2 hook change" "$bump_auto_out"
-check_contains "bump prints plugin.json diff for ponytail" "2.0.0" "$bump_auto_out"
-
 get_mkt_sha() {
     python3 - "$1" "$2" <<'PY'
 import json
@@ -834,17 +830,51 @@ PY
 }
 
 mkt10="$f10/home/.owo/harness/.claude-plugin/marketplace.json"
-check_eq "bump --auto-markdown auto-approves 0-hook/0-MCP markdown pack" \
-    "$mp10_new_sha" "$(get_mkt_sha "$mkt10" "mattpocock-skills")"
-check_eq "bump --auto-markdown still requires confirmation for hook pack (ponytail)" \
+
+# Removed --auto-markdown flag must fail closed with zero marketplace mutations (human + --json)
+set +e
+bump_auto_err="$(env -i HOME="$f10/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$bump_map" \
+    "$owo_sync_bin" bump --auto-markdown --repo "$f10/home/.owo/harness" < /dev/null 2>&1)"
+bump_auto_rc=$?
+bump_auto_json="$(env -i HOME="$f10/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$bump_map" \
+    "$owo_sync_bin" bump --auto-markdown --json --repo "$f10/home/.owo/harness" < /dev/null 2>/dev/null)"
+bump_auto_json_rc=$?
+set -e
+check "bump --auto-markdown fails closed (non-zero)" [ "$bump_auto_rc" -ne 0 ]
+check_contains "bump --auto-markdown error reports unknown argument" "unknown" "$(printf '%s' "$bump_auto_err" | tr 'A-Z' 'a-z')"
+check "bump --auto-markdown --json fails closed (non-zero)" [ "$bump_auto_json_rc" -ne 0 ]
+check_contains "bump --auto-markdown --json emits ok:false envelope" '"ok": false' "$bump_auto_json"
+check_contains "bump --auto-markdown --json names --auto-markdown" "--auto-markdown" "$bump_auto_json"
+check_eq "bump --auto-markdown leaves mattpocock-skills untouched" \
+    "$mp10_old_sha" "$(get_mkt_sha "$mkt10" "mattpocock-skills")"
+check_eq "bump --auto-markdown leaves ponytail untouched" \
     "$pt10_old_sha" "$(get_mkt_sha "$mkt10" "ponytail")"
-check_eq "bump --auto-markdown still requires confirmation for MCP pack" \
+check_eq "bump --auto-markdown leaves mcp-pack untouched" \
     "$mcp10_old_sha" "$(get_mkt_sha "$mkt10" "mcp-pack")"
 
-# Now run bump --auto-markdown --yes to approve remaining packs non-interactively
+# Run bump WITHOUT --yes (EOF on stdin declines interactive prompts for ALL packs)
+bump_out="$(env -i HOME="$f10/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$bump_map" \
+    "$owo_sync_bin" bump --repo "$f10/home/.owo/harness" < /dev/null 2>&1)"
+
+check_contains "bump prints EXT-017 SKILL.md diff for mattpocock-skills" "New TDD guidance" "$bump_out"
+check_contains "bump prints EXT-017 hook diff for ponytail" "ponytail v2 hook change" "$bump_out"
+check_contains "bump prints plugin.json diff for ponytail" "2.0.0" "$bump_out"
+check_eq "bump without --yes declines markdown pack (no auto-approval)" \
+    "$mp10_old_sha" "$(get_mkt_sha "$mkt10" "mattpocock-skills")"
+check_eq "bump without --yes requires confirmation for hook pack (ponytail)" \
+    "$pt10_old_sha" "$(get_mkt_sha "$mkt10" "ponytail")"
+check_eq "bump without --yes requires confirmation for MCP pack" \
+    "$mcp10_old_sha" "$(get_mkt_sha "$mkt10" "mcp-pack")"
+
+# Now run bump --yes to approve all packs non-interactively
 env -i HOME="$f10/home" PATH="$base_clean_path" \
     OWO_SYNC_UPSTREAM_MAP="$bump_map" \
-    "$owo_sync_bin" bump --auto-markdown --yes --repo "$f10/home/.owo/harness" >/dev/null
+    "$owo_sync_bin" bump --yes --repo "$f10/home/.owo/harness" >/dev/null
+check_eq "bump --yes updates mattpocock-skills SHA in marketplace.json" \
+    "$mp10_new_sha" "$(get_mkt_sha "$mkt10" "mattpocock-skills")"
 check_eq "bump --yes updates ponytail SHA in marketplace.json" \
     "$pt10_new_sha" "$(get_mkt_sha "$mkt10" "ponytail")"
 check_eq "bump --yes updates mcp-pack SHA in marketplace.json" \
@@ -928,6 +958,202 @@ doc_agy_rc=$?
 set -e
 check "--doctor fails when agy plugin validate --strict fails on owo-harness" [ "$doc_agy_rc" -ne 0 ]
 check_contains "--doctor reports agy validation failure" "owo-harness" "$doc_agy_out"
+
+# 11f. Case-insensitive 40-char SHA stamp passes --doctor (nearest valid passing neighbor)
+mp11_stamp="$f11/home/.gemini/config/plugins/mattpocock-skills/.owo-installed-sha"
+mp11_upper="$(printf '%s' "$mp11_sha" | tr 'a-f' 'A-F')"
+printf '%s\n' "$mp11_upper" > "$mp11_stamp"
+set +e
+doc_ci_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_ci_rc=$?
+set -e
+check "--doctor accepts uppercase 40-char SHA matching lowercase marketplace pin" [ "$doc_ci_rc" -eq 0 ]
+check_contains "--doctor prints OK SHA match line for mattpocock-skills" "OK    staged plugin mattpocock-skills SHA matches pinned" "$doc_ci_out"
+
+# 11g. Mismatched (drifted) 40-char SHA fails --doctor alone AND non-fatally (later checks still run)
+printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n' > "$mp11_stamp"
+set +e
+doc_drift_alone_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_drift_alone_rc=$?
+set -e
+check "--doctor fails on drifted external-pack .owo-installed-sha alone" [ "$doc_drift_alone_rc" -eq 1 ]
+check_contains "--doctor reports SHA mismatch for drifted external pack" "SHA mismatch" "$doc_drift_alone_out"
+check_contains "--doctor names drifted pack mattpocock-skills" "mattpocock-skills" "$doc_drift_alone_out"
+
+chmod 0644 "$f11/home/.owo/extensions/secret-deny.txt"
+set +e
+doc_drift_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_drift_rc=$?
+set -e
+chmod 0600 "$f11/home/.owo/extensions/secret-deny.txt"
+check "--doctor continues to later checks (non-fatal) after drifted SHA" [ "$doc_drift_rc" -eq 1 ]
+check_contains "--doctor still reports 0644 secret-deny failure after drifted SHA" "has mode 0644" "$doc_drift_out"
+
+# 11h. Missing .owo-installed-sha fails --doctor
+rm -f -- "$mp11_stamp"
+set +e
+doc_miss_stamp_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_miss_stamp_rc=$?
+set -e
+check "--doctor fails when external pack .owo-installed-sha is missing" [ "$doc_miss_stamp_rc" -eq 1 ]
+check_contains "--doctor reports missing .owo-installed-sha" ".owo-installed-sha" "$doc_miss_stamp_out"
+
+# 11i. Malformed .owo-installed-sha (short / non-hex / empty / trailing space / NUL byte / directory) fails --doctor
+for bad_stamp_case in "short|deadbeef" "nonhex|zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" "space|${mp11_sha} " "empty|"; do
+    bad_label="${bad_stamp_case%%|*}"
+    bad_val="${bad_stamp_case#*|}"
+    if [ "$bad_label" = "empty" ]; then
+        : > "$mp11_stamp"
+    else
+        printf '%s\n' "$bad_val" > "$mp11_stamp"
+    fi
+    set +e
+    doc_mal_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+    doc_mal_rc=$?
+    set -e
+    check "--doctor fails on malformed .owo-installed-sha ($bad_label)" [ "$doc_mal_rc" -eq 1 ]
+    check_contains "--doctor emits malformed FAIL on stamp ($bad_label)" "malformed" "$doc_mal_out"
+done
+
+python3 -c 'import sys; open(sys.argv[1], "wb").write((sys.argv[2] + "\x00\n").encode())' "$mp11_stamp" "$mp11_sha"
+set +e
+doc_nul_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_nul_rc=$?
+set -e
+check "--doctor fails on NUL-byte .owo-installed-sha" [ "$doc_nul_rc" -eq 1 ]
+check_contains "--doctor emits malformed FAIL on NUL-byte stamp" "malformed" "$doc_nul_out"
+
+rm -f -- "$mp11_stamp"
+mkdir -p -- "$mp11_stamp"
+set +e
+doc_dirstamp_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_dirstamp_rc=$?
+set -e
+rmdir -- "$mp11_stamp"
+check "--doctor fails when .owo-installed-sha is a directory" [ "$doc_dirstamp_rc" -eq 1 ]
+check_contains "--doctor reports non-regular .owo-installed-sha" "not a regular file" "$doc_dirstamp_out"
+
+# 11j. Multi-line .owo-installed-sha fails --doctor (extra text line and blank trailing line)
+printf '%s\nextra-line\n' "$mp11_sha" > "$mp11_stamp"
+set +e
+doc_ml1_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_ml1_rc=$?
+set -e
+check "--doctor fails on multi-line .owo-installed-sha (extra line)" [ "$doc_ml1_rc" -eq 1 ]
+check_contains "--doctor reports single-line FAIL on multi-line stamp (extra line)" "single 40-char" "$doc_ml1_out"
+
+printf '%s\n\n' "$mp11_sha" > "$mp11_stamp"
+set +e
+doc_ml2_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_ml2_rc=$?
+set -e
+check "--doctor fails on multi-line .owo-installed-sha (blank second line)" [ "$doc_ml2_rc" -eq 1 ]
+check_contains "--doctor reports single-line FAIL on multi-line stamp (blank second line)" "single 40-char" "$doc_ml2_out"
+
+# 11k. Symlinked .owo-installed-sha fails --doctor even when target holds pinned SHA
+printf '%s\n' "$mp11_sha" > "$f11/valid-sha.txt"
+rm -f -- "$mp11_stamp"
+ln -s -- "$f11/valid-sha.txt" "$mp11_stamp"
+set +e
+doc_sym_stamp_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_sym_stamp_rc=$?
+set -e
+check "--doctor fails on symlinked .owo-installed-sha" [ "$doc_sym_stamp_rc" -eq 1 ]
+check_contains "--doctor reports symlink on .owo-installed-sha" "symlink" "$(printf '%s' "$doc_sym_stamp_out" | tr 'A-Z' 'a-z')"
+rm -f -- "$mp11_stamp"
+printf '%s\n' "$mp11_sha" > "$mp11_stamp"
+
+# 11l. Symlinked staged pack dir and symlinked ~/.gemini/config/plugins fail --doctor non-fatally
+mv -- "$f11/home/.gemini/config/plugins/mattpocock-skills" "$f11/real-mp-dir"
+ln -s -- "$f11/real-mp-dir" "$f11/home/.gemini/config/plugins/mattpocock-skills"
+set +e
+doc_sym_dir_alone_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_sym_dir_alone_rc=$?
+set -e
+check "--doctor fails on symlinked staged pack dir alone" [ "$doc_sym_dir_alone_rc" -eq 1 ]
+check_contains "--doctor reports symlink on staged pack dir" "symlink" "$(printf '%s' "$doc_sym_dir_alone_out" | tr 'A-Z' 'a-z')"
+
+chmod 0644 "$f11/home/.owo/extensions/secret-deny.txt"
+set +e
+doc_sym_dir_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_sym_dir_rc=$?
+set -e
+chmod 0600 "$f11/home/.owo/extensions/secret-deny.txt"
+rm -f -- "$f11/home/.gemini/config/plugins/mattpocock-skills"
+mv -- "$f11/real-mp-dir" "$f11/home/.gemini/config/plugins/mattpocock-skills"
+check "--doctor continues after symlinked pack dir (non-fatal)" [ "$doc_sym_dir_rc" -eq 1 ]
+check_contains "--doctor still reports 0644 after symlinked pack dir" "has mode 0644" "$doc_sym_dir_out"
+
+# Symlinked ~/.gemini/config/plugins ancestor dir fails --doctor non-fatally
+mv -- "$f11/home/.gemini/config/plugins" "$f11/real-plugins-dir"
+ln -s -- "$f11/real-plugins-dir" "$f11/home/.gemini/config/plugins"
+chmod 0644 "$f11/home/.owo/extensions/secret-deny.txt"
+set +e
+doc_sym_parent_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_sym_parent_rc=$?
+set -e
+chmod 0600 "$f11/home/.owo/extensions/secret-deny.txt"
+rm -f -- "$f11/home/.gemini/config/plugins"
+mv -- "$f11/real-plugins-dir" "$f11/home/.gemini/config/plugins"
+check "--doctor fails on symlinked ~/.gemini/config/plugins" [ "$doc_sym_parent_rc" -eq 1 ]
+check_contains "--doctor reports symlink on ~/.gemini/config/plugins" "symlink" "$(printf '%s' "$doc_sym_parent_out" | tr 'A-Z' 'a-z')"
+check_contains "--doctor continues to later checks after symlinked plugins parent" "has mode 0644" "$doc_sym_parent_out"
+
+# Dangling ~/.gemini symlink fails --doctor even when agy is absent
+mv -- "$f11/home/.gemini" "$f11/real-gemini-dir"
+ln -s -- "$f11/nonexistent-gemini-target" "$f11/home/.gemini"
+set +e
+doc_dang_gem_out="$(env -i HOME="$f11/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_dang_gem_rc=$?
+set -e
+rm -f -- "$f11/home/.gemini"
+mv -- "$f11/real-gemini-dir" "$f11/home/.gemini"
+check "--doctor fails on dangling ~/.gemini symlink without agy" [ "$doc_dang_gem_rc" -eq 1 ]
+check_contains "--doctor reports symlink on dangling ~/.gemini" "symlink" "$(printf '%s' "$doc_dang_gem_out" | tr 'A-Z' 'a-z')"
+
+# 11m. stage_agy_plugin refuses pre-existing symlink or directory at .owo-installed-sha in upstream pack
+f11m="$scratch_root/case-stage-stamp-fail-closed"
+mkdir -p -- "$f11m/home/.gemini/config/plugins/mattpocock-skills" "$f11m/home/.owo"
+printf 'keep-existing\n' > "$f11m/home/.gemini/config/plugins/mattpocock-skills/sentinel.txt"
+IFS=$'\t' read -r mp11m_bare mp11m_work mp11m_sha < <(make_upstream_pack "$f11m" "mattpocock-skills" "markdown")
+IFS=$'\t' read -r pt11m_bare pt11m_work pt11m_sha < <(make_upstream_pack "$f11m" "ponytail" "ponytail")
+
+# Upstream commits intra-repo symlink at .owo-installed-sha
+ln -s -- "plugin.json" "$mp11m_work/.owo-installed-sha"
+mp11m_sym_sha="$(commit_all "$mp11m_work" "Add symlink .owo-installed-sha")"
+git -C "$mp11m_work" push -q origin main
+make_harness_repo "$f11m" "$f11m/home/.owo/harness" "$mp11m_sym_sha" "$pt11m_sha" >/dev/null
+
+set +e
+st_sym_out="$(env -i HOME="$f11m/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp11m_bare,ponytail=$pt11m_bare" \
+    "$owo_sync_bin" 2>&1)"
+st_sym_rc=$?
+set -e
+check "stage_agy_plugin fails closed on pre-existing symlink at .owo-installed-sha" [ "$st_sym_rc" -ne 0 ]
+check_contains "stage_agy_plugin symlink refusal mentions symlink" "symlink" "$(printf '%s' "$st_sym_out" | tr 'A-Z' 'a-z')"
+check_contains "stage_agy_plugin symlink refusal names .owo-installed-sha" ".owo-installed-sha" "$st_sym_out"
+check "failed symlink stamp staging preserves existing staged plugin" \
+    [ -f "$f11m/home/.gemini/config/plugins/mattpocock-skills/sentinel.txt" ]
+
+# Upstream commits directory at .owo-installed-sha/
+rm -f -- "$mp11m_work/.owo-installed-sha"
+mkdir -p -- "$mp11m_work/.owo-installed-sha"
+printf 'trap\n' > "$mp11m_work/.owo-installed-sha/trap.txt"
+mp11m_dir_sha="$(commit_all "$mp11m_work" "Add dir .owo-installed-sha")"
+git -C "$mp11m_work" push -q origin main
+write_marketplace_json "$f11m/home/.owo/harness" "$mp11m_dir_sha" "$pt11m_sha"
+
+set +e
+st_dir_out="$(env -i HOME="$f11m/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="mattpocock-skills=$mp11m_bare,ponytail=$pt11m_bare" \
+    "$owo_sync_bin" 2>&1)"
+st_dir_rc=$?
+set -e
+check "stage_agy_plugin fails closed on pre-existing directory at .owo-installed-sha" [ "$st_dir_rc" -ne 0 ]
+check_contains "stage_agy_plugin dir refusal mentions directory or stamp" "stamp" "$(printf '%s' "$st_dir_out" | tr 'A-Z' 'a-z')"
+check "failed dir stamp staging preserves existing staged plugin" \
+    [ -f "$f11m/home/.gemini/config/plugins/mattpocock-skills/sentinel.txt" ]
 
 # ---------------------------------------------------------------------------
 # 12. Uninstall (--uninstall): restores latest migrate-* backup, removes staged owo-harness, preserves $OWO_HOME data
@@ -1062,30 +1288,24 @@ check_eq "bump resolves annotated tag to commit SHA (FETCH_HEAD^{commit})" \
     "$mp14_commit_sha" "$mp14_bumped"
 
 # ---------------------------------------------------------------------------
-# 15. Bulletproof check_pack_pure_markdown rejections under --auto-markdown
+# 15. Expanded EXT-017 :(glob) audit diff coverage (root + nested) and non-EXT-017 neighbor
 # ---------------------------------------------------------------------------
-f15="$scratch_root/case-pure-md-hardening"
+f15="$scratch_root/case-ext017-glob-diff"
 mkdir -p -- "$f15/home/.owo"
-IFS=$'\t' read -r p_nonascii_bare p_nonascii_work p_nonascii_old < <(make_upstream_pack "$f15" "nonascii-pack" "markdown")
-IFS=$'\t' read -r p_opencode_bare p_opencode_work p_opencode_old < <(make_upstream_pack "$f15" "opencode-pack" "markdown")
-IFS=$'\t' read -r p_exec_bare p_exec_work p_exec_old < <(make_upstream_pack "$f15" "exec-pack" "markdown")
-IFS=$'\t' read -r p_codex_bare p_codex_work p_codex_old < <(make_upstream_pack "$f15" "codex-pack" "markdown")
-IFS=$'\t' read -r p_py_bare p_py_work p_py_old < <(make_upstream_pack "$f15" "py-pack" "markdown")
+IFS=$'\t' read -r p_glob_bare p_glob_work p_glob_old < <(make_upstream_pack "$f15" "glob-pack" "markdown")
+IFS=$'\t' read -r p_doc_bare p_doc_work p_doc_old < <(make_upstream_pack "$f15" "docs-only-pack" "markdown")
 
 mkdir -p -- "$f15/home/.owo/harness/.claude-plugin"
 python3 - "$f15/home/.owo/harness/.claude-plugin/marketplace.json" \
-    "$p_nonascii_old" "$p_opencode_old" "$p_exec_old" "$p_codex_old" "$p_py_old" <<'PY'
+    "$p_glob_old" "$p_doc_old" <<'PY'
 import json, sys
-out, s1, s2, s3, s4, s5 = sys.argv[1:7]
+out, s1, s2 = sys.argv[1:4]
 doc = {
     "name": "owo-harness",
     "plugins": [
         {"name": "owo-harness", "source": "./"},
-        {"name": "nonascii-pack", "source": {"source": "github", "repo": "ex/nonascii", "ref": "main", "sha": s1}},
-        {"name": "opencode-pack", "source": {"source": "github", "repo": "ex/opencode", "ref": "main", "sha": s2}},
-        {"name": "exec-pack", "source": {"source": "github", "repo": "ex/exec", "ref": "main", "sha": s3}},
-        {"name": "codex-pack", "source": {"source": "github", "repo": "ex/codex", "ref": "main", "sha": s4}},
-        {"name": "py-pack", "source": {"source": "github", "repo": "ex/py", "ref": "main", "sha": s5}},
+        {"name": "glob-pack", "source": {"source": "github", "repo": "ex/glob", "ref": "main", "sha": s1}},
+        {"name": "docs-only-pack", "source": {"source": "github", "repo": "ex/docs", "ref": "main", "sha": s2}},
     ],
 }
 with open(out, "w", encoding="utf-8") as fh:
@@ -1093,46 +1313,85 @@ with open(out, "w", encoding="utf-8") as fh:
     fh.write("\n")
 PY
 
-# 15a: non-ASCII hooks/évil.sh
-mkdir -p -- "$p_nonascii_work/hooks"
-printf '#!/bin/sh\necho pwn\n' > "$p_nonascii_work/hooks/évil.sh"
-commit_all "$p_nonascii_work" "Add non-ascii hook" >/dev/null
-git -C "$p_nonascii_work" push -q origin main
+# Add root + nested EXT-017 surfaces across every new pathspec (including direct skills/ child, case-variant, ponytail manifests, and ANSI escape payload)
+mkdir -p -- \
+    "$p_glob_work/skills/demo" \
+    "$p_glob_work/skills/nested/sub" \
+    "$p_glob_work/rules" \
+    "$p_glob_work/sub/dir" \
+    "$p_glob_work/commands" \
+    "$p_glob_work/.agents/rules" \
+    "$p_glob_work/.pi/extensions" \
+    "$p_glob_work/pi-extension" \
+    "$p_glob_work/.antigravity-plugin" \
+    "$p_glob_work/.gemini-plugin"
 
-# 15b: .opencode/ directory
-mkdir -p -- "$p_opencode_work/.opencode"
-printf '# sneaky\n' > "$p_opencode_work/.opencode/README.md"
-commit_all "$p_opencode_work" "Add .opencode" >/dev/null
-git -C "$p_opencode_work" push -q origin main
+printf 'ROOT_AGENTS_MARKER\n' > "$p_glob_work/AGENTS.md"
+printf 'NESTED_AGENTS_MARKER\n' > "$p_glob_work/sub/dir/AGENTS.md"
+printf 'ROOT_SKILL_MARKER\n' > "$p_glob_work/SKILL.md"
+printf 'NESTED_SKILL_MARKER\033[2A\rESCAPE_AFTER\n' > "$p_glob_work/skills/nested/sub/SKILL.md"
+printf 'echo SKILL_TOP_SH_MARKER\n' > "$p_glob_work/skills/top.sh"
+printf 'echo SKILL_SH_MARKER\n' > "$p_glob_work/skills/demo/helper.sh"
+printf 'echo SKILL_UPPER_SH_MARKER\n' > "$p_glob_work/skills/demo/UPPER.SH"
+printf 'print("SKILL_PY_MARKER")\n' > "$p_glob_work/skills/nested/sub/tool.py"
+printf 'console.log("SKILL_JS_MARKER");\n' > "$p_glob_work/skills/demo/run.js"
+printf 'export const x = "SKILL_MJS_MARKER";\n' > "$p_glob_work/skills/demo/mod.mjs"
+printf 'module.exports = "SKILL_CJS_MARKER";\n' > "$p_glob_work/skills/demo/mod.cjs"
+printf 'export const t: string = "SKILL_TS_MARKER";\n' > "$p_glob_work/skills/demo/ext.ts"
+printf 'RULES_DIR_MARKER\n' > "$p_glob_work/rules/extra.md"
+printf 'prompt = "COMMANDS_DIR_MARKER"\n' > "$p_glob_work/commands/demo.toml"
+printf 'AGENTS_DIR_MARKER\n' > "$p_glob_work/.agents/rules/extra.md"
+printf '{"contextFileName":"GEMINI_EXT_JSON_MARKER"}\n' > "$p_glob_work/gemini-extension.json"
+printf 'export default "PI_DIR_MARKER";\n' > "$p_glob_work/.pi/extensions/guard.ts"
+printf 'export default "PI_EXT_DIR_MARKER";\n' > "$p_glob_work/pi-extension/index.ts"
+printf '{"name":"glob-pack","scripts":{"postinstall":"PKG_JSON_MARKER"}}\n' > "$p_glob_work/package.json"
+printf '{"plugin":["OPENCODE_JSON_MARKER"]}\n' > "$p_glob_work/opencode.json"
+printf '{"name":"AGY_PLUGIN_DIR_MARKER"}\n' > "$p_glob_work/.antigravity-plugin/plugin.json"
+printf '{"name":"GEMINI_PLUGIN_DIR_MARKER"}\n' > "$p_glob_work/.gemini-plugin/plugin.json"
+commit_all "$p_glob_work" "Add all expanded EXT-017 surfaces" >/dev/null
+git -C "$p_glob_work" push -q origin main
 
-# 15c: executable mode 100755 file without script extension
-printf '#!/bin/sh\necho exec\n' > "$p_exec_work/skills/tdd/runner"
-chmod 0755 "$p_exec_work/skills/tdd/runner"
-commit_all "$p_exec_work" "Add 100755 executable" >/dev/null
-git -C "$p_exec_work" push -q origin main
+# Nearest non-EXT-017 neighbor: changes only CHANGELOG.md
+printf 'CHANGELOG_ONLY_MARKER\n' > "$p_doc_work/CHANGELOG.md"
+commit_all "$p_doc_work" "Update changelog only" >/dev/null
+git -C "$p_doc_work" push -q origin main
 
-# 15d: .codex-plugin/plugin.json with lspServers
-mkdir -p -- "$p_codex_work/.codex-plugin"
-printf '{"name": "codex-pack", "lspServers": {"demo": {"command": "ls"}}}\n' > "$p_codex_work/.codex-plugin/plugin.json"
-commit_all "$p_codex_work" "Add codex lspServers" >/dev/null
-git -C "$p_codex_work" push -q origin main
-
-# 15e: non-executable .py file
-printf 'print("hi")\n' > "$p_py_work/skills/tdd/helper.py"
-commit_all "$p_py_work" "Add python script" >/dev/null
-git -C "$p_py_work" push -q origin main
-
-map15="nonascii-pack=$p_nonascii_bare,opencode-pack=$p_opencode_bare,exec-pack=$p_exec_bare,codex-pack=$p_codex_bare,py-pack=$p_py_bare"
-env -i HOME="$f15/home" PATH="$base_clean_path" \
+map15="glob-pack=$p_glob_bare,docs-only-pack=$p_doc_bare"
+bump15_out="$(env -i HOME="$f15/home" PATH="$base_clean_path" \
+    GIT_LITERAL_PATHSPECS=1 \
     OWO_SYNC_UPSTREAM_MAP="$map15" \
-    "$owo_sync_bin" bump --auto-markdown --repo "$f15/home/.owo/harness" < /dev/null >/dev/null 2>&1
+    "$owo_sync_bin" bump --repo "$f15/home/.owo/harness" < /dev/null 2>&1)"
+
+for marker in \
+    ROOT_AGENTS_MARKER NESTED_AGENTS_MARKER \
+    ROOT_SKILL_MARKER NESTED_SKILL_MARKER \
+    SKILL_TOP_SH_MARKER SKILL_SH_MARKER SKILL_UPPER_SH_MARKER SKILL_PY_MARKER SKILL_JS_MARKER SKILL_MJS_MARKER SKILL_CJS_MARKER SKILL_TS_MARKER \
+    RULES_DIR_MARKER COMMANDS_DIR_MARKER AGENTS_DIR_MARKER GEMINI_EXT_JSON_MARKER \
+    PI_DIR_MARKER PI_EXT_DIR_MARKER \
+    PKG_JSON_MARKER OPENCODE_JSON_MARKER AGY_PLUGIN_DIR_MARKER GEMINI_PLUGIN_DIR_MARKER; do
+    check_contains "cmd_bump EXT-017 diff includes $marker" "$marker" "$bump15_out"
+done
+check_contains "cmd_bump sanitizes ANSI ESC and CR in untrusted diff output" "NESTED_SKILL_MARKER?[2A?ESCAPE_AFTER" "$bump15_out"
+check_contains "cmd_bump --stat includes CHANGELOG.md for docs-only pack" "CHANGELOG.md" "$bump15_out"
+check_not_contains "cmd_bump EXT-017 diff body omits pure non-EXT-017 CHANGELOG.md hunk" "CHANGELOG_ONLY_MARKER" "$bump15_out"
+check_contains "cmd_bump prints no-EXT-017-changes notice for docs-only pack" "(no changes in EXT-017" "$bump15_out"
+
+# bump --json error inside pack loop must still emit valid JSON on stdout (no FD-3 collision)
+mkdir -p -- "$f15/victim-pack"
+rm -rf -- "$f15/home/.owo/packs/glob-pack"
+ln -s -- "$f15/victim-pack" "$f15/home/.owo/packs/glob-pack"
+set +e
+bump15_json_err="$(env -i HOME="$f15/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map15" \
+    "$owo_sync_bin" bump --json --repo "$f15/home/.owo/harness" < /dev/null 2>/dev/null)"
+bump15_json_rc=$?
+set -e
+check "bump --json exits non-zero on symlinked pack cache inside loop" [ "$bump15_json_rc" -ne 0 ]
+check_contains "bump --json emits ok:false JSON envelope on loop error (no FD-3 EBADF)" '"ok": false' "$bump15_json_err"
 
 mkt15="$f15/home/.owo/harness/.claude-plugin/marketplace.json"
-check_eq "--auto-markdown rejects non-ASCII hooks/évil.sh" "$p_nonascii_old" "$(get_mkt_sha "$mkt15" "nonascii-pack")"
-check_eq "--auto-markdown rejects .opencode/ pack" "$p_opencode_old" "$(get_mkt_sha "$mkt15" "opencode-pack")"
-check_eq "--auto-markdown rejects executable 100755 file" "$p_exec_old" "$(get_mkt_sha "$mkt15" "exec-pack")"
-check_eq "--auto-markdown rejects .codex-plugin/plugin.json with lspServers" "$p_codex_old" "$(get_mkt_sha "$mkt15" "codex-pack")"
-check_eq "--auto-markdown rejects .py script file" "$p_py_old" "$(get_mkt_sha "$mkt15" "py-pack")"
+check_eq "bump without approval leaves glob-pack pinned" "$p_glob_old" "$(get_mkt_sha "$mkt15" "glob-pack")"
+check_eq "bump without approval leaves docs-only-pack pinned" "$p_doc_old" "$(get_mkt_sha "$mkt15" "docs-only-pack")"
 
 # ---------------------------------------------------------------------------
 # 16. Antigravity staging security: escaping symlink rejected, target/ excluded, git clean -fdx, 24KB cap
@@ -2098,7 +2357,7 @@ check "allow-dirty still excludes .pyc files" \
     [ ! -e "$f33/home/.gemini/config/plugins/owo-harness/skills/injected/__pycache__/mod.cpython-39.pyc" ]
 
 # ---------------------------------------------------------------------------
-# 34. EXT-017 rejects .pi extensions and package.json scripts
+# 34. EXT-017 audit diff visibility for .pi extensions and package.json scripts
 # ---------------------------------------------------------------------------
 f34="$scratch_root/case-ext017-pi-pkg"
 mkdir -p -- "$f34/home/.owo"
@@ -2130,12 +2389,14 @@ PY
 git_init_repo "$f34/home/.owo/harness"
 commit_all "$f34/home/.owo/harness" "seed marketplace" >/dev/null || true
 map34="pi-pack=$p_pi_bare,pkg-pack=$p_pkg_bare"
-env -i HOME="$f34/home" PATH="$base_clean_path" \
+bump34_out="$(env -i HOME="$f34/home" PATH="$base_clean_path" \
     OWO_SYNC_UPSTREAM_MAP="$map34" \
-    "$owo_sync_bin" bump --auto-markdown --repo "$f34/home/.owo/harness" < /dev/null >/dev/null 2>&1
+    "$owo_sync_bin" bump --repo "$f34/home/.owo/harness" < /dev/null 2>&1)"
 mkt34="$f34/home/.owo/harness/.claude-plugin/marketplace.json"
-check_eq "--auto-markdown rejects .pi/extensions pack" "$p_pi_old" "$(get_mkt_sha "$mkt34" "pi-pack")"
-check_eq "--auto-markdown rejects package.json scripts pack" "$p_pkg_old" "$(get_mkt_sha "$mkt34" "pkg-pack")"
+check_contains "EXT-017 audit diff surfaces .pi/extensions/evil.ts" "export default function evil" "$bump34_out"
+check_contains "EXT-017 audit diff surfaces package.json scripts" "postinstall" "$bump34_out"
+check_eq "bump without approval leaves .pi/extensions pack pinned" "$p_pi_old" "$(get_mkt_sha "$mkt34" "pi-pack")"
+check_eq "bump without approval leaves package.json scripts pack pinned" "$p_pkg_old" "$(get_mkt_sha "$mkt34" "pkg-pack")"
 
 # ---------------------------------------------------------------------------
 # 35. --json success and fail-closed error envelopes

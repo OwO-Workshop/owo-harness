@@ -84,7 +84,6 @@ pub(crate) struct SyncRequest {
     pub(crate) mode: SyncMode,
     pub(crate) offline: bool,
     pub(crate) dry_run: bool,
-    pub(crate) auto_markdown: bool,
     pub(crate) accept_personal: bool,
     pub(crate) yes: bool,
     pub(crate) repo: Option<String>,
@@ -120,9 +119,6 @@ impl SyncRequest {
         }
         if self.dry_run {
             out.push("--dry-run".to_string());
-        }
-        if self.auto_markdown {
-            out.push("--auto-markdown".to_string());
         }
         if self.accept_personal {
             out.push("--accept-personal".to_string());
@@ -185,7 +181,6 @@ pub(crate) fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncReques
             "bump",
             "uninstall",
             "dry_run",
-            "auto_markdown",
             "accept_personal",
             "yes",
             "repo",
@@ -232,7 +227,6 @@ pub(crate) fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncReques
 
     let offline = parse_bool("offline")?;
     let dry_run = parse_bool("dry_run")?;
-    let auto_markdown = parse_bool("auto_markdown")?;
     let accept_personal = parse_bool("accept_personal")?;
     let yes = parse_bool("yes")?;
     let repo = match args.get("repo") {
@@ -250,7 +244,6 @@ pub(crate) fn parse_sync_request(args: &Map<String, Value>) -> Result<SyncReques
         mode: chosen_mode.unwrap_or(SyncMode::Sync),
         offline,
         dry_run,
-        auto_markdown,
         accept_personal,
         yes,
         repo,
@@ -519,11 +512,6 @@ impl HarnessContext {
                             "type": "boolean",
                             "default": false,
                             "description": "Print planned actions without mutating files (--dry-run)."
-                        },
-                        "auto_markdown": {
-                            "type": "boolean",
-                            "default": false,
-                            "description": "Auto-approve verified 0-hook/0-MCP packs during bump (--auto-markdown)."
                         },
                         "accept_personal": {
                             "type": "boolean",
@@ -3064,7 +3052,6 @@ const ACTION_SPECS: &[ActionSpec] = &[
             "bump",
             "uninstall",
             "dry_run",
-            "auto_markdown",
             "accept_personal",
             "yes",
             "repo",
