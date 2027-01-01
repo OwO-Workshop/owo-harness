@@ -1302,7 +1302,7 @@ for token in (
     "github.com/poteto/verification-skill-example",
     "github.com/poteto/how",
     "youtube.com/@Fireship",
-    "fireship.io",
+    "`fireship.io`",
     "github.com/fireship-io/fireship.io",
     "github.com/earendil-works/pi",
     "lucumr.pocoo.org",
