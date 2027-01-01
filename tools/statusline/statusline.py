@@ -14,12 +14,21 @@ import sys
 import tempfile
 import time
 
+# Default active context-token path, legacy cumulative fallback, and dict fields summed for current_usage.
+DEFAULT_CONTEXT_TOKENS_PATH = "context_window.current_usage"
+FALLBACK_CONTEXT_TOKENS_PATH = "context_window.total_input_tokens"
+CURRENT_USAGE_TOKEN_KEYS = (
+    "input_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+)
+
 # Default dotted JSON paths per harness field. Override via OWO_STATUSLINE_FIELDS_JSON.
 FIELDS = {
     "model": "model.display_name",
     "effort": "effort.level",
     "context_used_percentage": "context_window.used_percentage",
-    "context_tokens": "context_window.total_input_tokens",
+    "context_tokens": DEFAULT_CONTEXT_TOKENS_PATH,
     "five_hour_used_percentage": "rate_limits.five_hour.used_percentage",
     "five_hour_resets_at": "rate_limits.five_hour.resets_at",
     "seven_day_used_percentage": "rate_limits.seven_day.used_percentage",
@@ -86,37 +95,71 @@ def resolve_owo_home():
     return default_dir
 
 
-def load_fields():
-    """Return active field-path mappings, merging optional OWO_STATUSLINE_FIELDS_JSON overrides."""
-    mapping = dict(FIELDS)
+def _parse_fields_override():
+    """Parse optional OWO_STATUSLINE_FIELDS_JSON overrides into a dict of valid overrides."""
     raw_override = os.environ.get("OWO_STATUSLINE_FIELDS_JSON")
     if not raw_override:
-        return mapping
+        return {}
     try:
         parsed = json.loads(raw_override)
     except ValueError:
-        return mapping
+        return {}
     if not isinstance(parsed, dict):
-        return mapping
-    for key in FIELDS:
-        if key in parsed:
-            val = parsed[key]
-            if val is None or isinstance(val, str):
-                mapping[key] = val
+        return {}
+    return {
+        key: parsed[key]
+        for key in FIELDS
+        if key in parsed and (parsed[key] is None or isinstance(parsed[key], str))
+    }
+
+
+def load_fields(overrides=None):
+    """Return active field-path mappings, merging optional OWO_STATUSLINE_FIELDS_JSON overrides."""
+    mapping = dict(FIELDS)
+    mapping.update(_parse_fields_override() if overrides is None else overrides)
     return mapping
+
+
+def _lookup_path(data, path):
+    """Walk a dotted JSON path in `data`; return `(found, value)` distinguishing absent keys from null."""
+    if not isinstance(path, str) or not path:
+        return False, None
+    cursor = data
+    for segment in path.split("."):
+        if not isinstance(cursor, dict) or segment not in cursor:
+            return False, None
+        cursor = cursor[segment]
+    return True, cursor
 
 
 def extract_field(data, fields, name):
     """Walk the dotted JSON path configured for `name` in `data`; return None when missing."""
-    path = fields.get(name)
-    if not isinstance(path, str) or not path:
-        return None
-    cursor = data
-    for segment in path.split("."):
-        if not isinstance(cursor, dict) or segment not in cursor:
-            return None
-        cursor = cursor[segment]
-    return cursor
+    _, value = _lookup_path(data, fields.get(name))
+    return value
+
+
+def _sum_current_usage(raw):
+    """Sum valid non-negative non-bool ints in a `current_usage` dict, or pass through scalars."""
+    if not isinstance(raw, dict):
+        return raw
+    valid = [
+        value
+        for value in (raw.get(key) for key in CURRENT_USAGE_TOKEN_KEYS)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    ]
+    return sum(valid) if valid else None
+
+
+def extract_context_tokens(data, fields, allow_fallback=True):
+    """Resolve context tokens, preferring `current_usage` with fallback only when absent on default path."""
+    path = fields.get("context_tokens")
+    found, raw = _lookup_path(data, path)
+    if found:
+        return _sum_current_usage(raw)
+    if allow_fallback and path == DEFAULT_CONTEXT_TOKENS_PATH:
+        _, fallback = _lookup_path(data, FALLBACK_CONTEXT_TOKENS_PATH)
+        return fallback
+    return None
 
 
 def _parse_finite_float(value):
@@ -278,13 +321,13 @@ def seg_model(data, fields):
     return label + paint("·" + effort, "dim") if effort else label
 
 
-def seg_context(data, fields):
+def seg_context(data, fields, allow_fallback=True):
     """Render `ctx <used%> <tokens>`, or dim `ctx --` when context percentage is missing."""
     pct = pct_num(extract_field(data, fields, "context_used_percentage"))
     if pct is None:
         return paint("ctx --", "dim")
     body = paint("ctx {}%".format(pct), colour_for(pct, CTX_THRESHOLDS))
-    tokens = fmt_tokens(extract_field(data, fields, "context_tokens"))
+    tokens = fmt_tokens(extract_context_tokens(data, fields, allow_fallback=allow_fallback))
     return body + " " + paint(tokens, "dim") if tokens else body
 
 
@@ -355,7 +398,9 @@ def main():
         data = json.loads(raw) if raw.strip() else {}
         if not isinstance(data, dict):
             raise ValueError("payload is not an object")
-        fields = load_fields()
+        overrides = _parse_fields_override()
+        fields = load_fields(overrides)
+        allow_context_fallback = "context_tokens" not in overrides
         now = int(time.time())
         plan_values = {
             "five_hour_used_percentage": extract_field(data, fields, "five_hour_used_percentage"),
@@ -367,7 +412,10 @@ def main():
         if any(value is not None for value in plan_values.values()):
             cache_usage(plan_values, now)
         sys.stdout.write(
-            paint(" │ ", "dim").join([seg_model(data, fields), seg_context(data, fields)] + plan)
+            paint(" │ ", "dim").join(
+                [seg_model(data, fields), seg_context(data, fields, allow_fallback=allow_context_fallback)]
+                + plan
+            )
         )
     except Exception:
         # Never crash the harness prompt on malformed stdin or unexpected runtime failures.

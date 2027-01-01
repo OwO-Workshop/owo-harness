@@ -20,7 +20,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:
+    tomllib = None
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 DEFAULT_SKIP_DIRS: Set[str] = {
@@ -322,15 +325,23 @@ def find_ancestor_lockfiles(
         current = current.parent
 
 
+def _load_toml(path: Path, rel_file: str) -> Dict[str, object]:
+    if tomllib is None:
+        raise RuntimeError(
+            f"{rel_file}: Python 3.11+ with stdlib tomllib is required to parse TOML"
+        )
+    try:
+        with path.open("rb") as fh:
+            return tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise RuntimeError(f"{rel_file}: failed to parse TOML: {exc}") from exc
+
+
 def check_cargo_manifest(
     manifest: Path, base: Path, known_files: Set[Path]
 ) -> List[Violation]:
     rel_file = display_path(manifest, base)
-    try:
-        with manifest.open("rb") as fh:
-            data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise RuntimeError(f"{rel_file}: failed to parse TOML: {exc}") from exc
+    data = _load_toml(manifest, rel_file)
 
     violations: List[Violation] = []
     for section, table in iter_cargo_dep_tables(data):
@@ -608,11 +619,7 @@ def check_rust_channel(rel_file: str, channel: str) -> List[Violation]:
 
 def check_rust_toolchain_toml(path: Path, base: Path) -> List[Violation]:
     rel_file = display_path(path, base)
-    try:
-        with path.open("rb") as fh:
-            data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise RuntimeError(f"{rel_file}: failed to parse TOML: {exc}") from exc
+    data = _load_toml(path, rel_file)
     toolchain = data.get("toolchain")
     channel = ""
     if isinstance(toolchain, dict):
@@ -687,11 +694,7 @@ def check_pyproject(
     manifest: Path, base: Path, known_files: Set[Path]
 ) -> List[Violation]:
     rel_file = display_path(manifest, base)
-    try:
-        with manifest.open("rb") as fh:
-            data = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise RuntimeError(f"{rel_file}: failed to parse TOML: {exc}") from exc
+    data = _load_toml(manifest, rel_file)
 
     violations: List[Violation] = []
     for section, req in iter_pyproject_requirement_strings(data):
@@ -831,6 +834,33 @@ def public_violation(item: Violation) -> Dict[str, str]:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
+    if tomllib is None:
+        py_version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+        hint = "Install or select Python 3.11+ (which includes stdlib tomllib) and rerun."
+        if args.json:
+            json.dump(
+                {
+                    "ok": False,
+                    "violations": [
+                        {
+                            "code": "unsupported_python",
+                            "file": "",
+                            "summary": "Python 3.11+ is required (stdlib tomllib unavailable)",
+                            "cause": f"Python {py_version} does not include stdlib tomllib",
+                            "remediation_hint": hint,
+                            "retryable": False,
+                        }
+                    ],
+                },
+                sys.stdout,
+            )
+            sys.stdout.write("\n")
+            return 2
+        print(
+            f"error: Python 3.11+ is required (found Python {py_version} without stdlib tomllib). {hint}",
+            file=sys.stderr,
+        )
+        return 2
     skip_dirs = set(DEFAULT_SKIP_DIRS)
     skip_dirs.update(args.exclude_dir)
     try:

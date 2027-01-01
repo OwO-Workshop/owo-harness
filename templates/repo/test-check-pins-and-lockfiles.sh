@@ -5,7 +5,46 @@ set -euo pipefail
 
 script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 checker="$script_dir/check-pins-and-lockfiles.py"
-python_bin="${PYTHON:-python3}"
+
+find_tomllib_python() {
+    local candidate
+    for candidate in python3 python3.15 python3.14 python3.13 python3.12 python3.11 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+        if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import tomllib' >/dev/null 2>&1; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+find_non_tomllib_python() {
+    local candidate
+    for candidate in /usr/bin/python3 python3.10 python3.9 python3.8 python3; do
+        if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c '
+import sys
+if sys.version_info < (3, 7):
+    sys.exit(1)
+try:
+    import tomllib
+except ModuleNotFoundError:
+    sys.exit(0)
+sys.exit(1)
+' >/dev/null 2>&1; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if [ -n "${PYTHON:-}" ]; then
+    python_bin="$PYTHON"
+elif python_bin="$(find_tomllib_python)"; then
+    :
+else
+    echo "FAIL  no Python 3.11+ interpreter with stdlib tomllib found" >&2
+    exit 1
+fi
 
 scratch_dir="$(mktemp -d)"
 trap 'rm -rf "$scratch_dir"' EXIT
@@ -650,6 +689,98 @@ run_checker --root "$excl"
 check "exclude-dir: vendor Cargo.toml without exclude exits 1" [ "$rc" -eq 1 ]
 run_checker --root "$excl" --exclude-dir vendor
 check "exclude-dir: --exclude-dir vendor exits 0" [ "$rc" -eq 0 ]
+
+# 17. Python < 3.11 (missing tomllib) fails closed without raw traceback
+is_valid_unsupported_python_json() {
+    "$python_bin" -c '
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data["ok"] is False
+assert len(data["violations"]) == 1
+item = data["violations"][0]
+assert item["code"] == "unsupported_python"
+assert 1 <= len(item["summary"]) <= 120
+assert "3.11" in item["remediation_hint"]
+assert item["cause"]
+assert item["retryable"] is False
+' "$1"
+}
+
+sim_help_out="$("$python_bin" -c '
+import runpy, sys
+script = sys.argv[1]
+sys.modules["tomllib"] = None
+sys.argv = [script, "--help"]
+runpy.run_path(script, run_name="__main__")
+' "$checker" 2>&1)" && rc=0 || rc=$?
+out="$sim_help_out"
+check "missing-tomllib (simulated): --help exits 0" [ "$rc" -eq 0 ]
+check "missing-tomllib (simulated): --help prints usage" contains "$sim_help_out" "--root"
+check "missing-tomllib (simulated): --help emits no traceback" [ -z "$(printf '%s' "$sim_help_out" | grep 'Traceback' || true)" ]
+
+sim_err_stdout="$scratch_dir/sim-err.stdout"
+sim_err_stderr="$scratch_dir/sim-err.stderr"
+"$python_bin" -c '
+import runpy, sys
+script, root_dir = sys.argv[1], sys.argv[2]
+sys.modules["tomllib"] = None
+sys.argv = [script, "--root", root_dir]
+runpy.run_path(script, run_name="__main__")
+' "$checker" "$cargo_green" >"$sim_err_stdout" 2>"$sim_err_stderr" && rc=0 || rc=$?
+out="$(cat "$sim_err_stderr")"
+check "missing-tomllib (simulated): normal run exits 2" [ "$rc" -eq 2 ]
+check "missing-tomllib (simulated): normal run leaves stdout empty" [ ! -s "$sim_err_stdout" ]
+check "missing-tomllib (simulated): normal run hints Python 3.11+ on stderr" contains "$out" "3.11"
+check "missing-tomllib (simulated): normal run emits no traceback" [ -z "$(grep 'Traceback' "$sim_err_stderr" || true)" ]
+
+sim_json_stdout="$scratch_dir/sim-json.stdout"
+sim_json_stderr="$scratch_dir/sim-json.stderr"
+"$python_bin" -c '
+import runpy, sys
+script, root_dir = sys.argv[1], sys.argv[2]
+sys.modules["tomllib"] = None
+sys.argv = [script, "--root", root_dir, "--json"]
+runpy.run_path(script, run_name="__main__")
+' "$checker" "$cargo_green" >"$sim_json_stdout" 2>"$sim_json_stderr" && rc=0 || rc=$?
+out="$(cat "$sim_json_stdout")"
+check "missing-tomllib (simulated): --json exits 2" [ "$rc" -eq 2 ]
+check "missing-tomllib (simulated): --json leaves stderr empty" [ ! -s "$sim_json_stderr" ]
+check "missing-tomllib (simulated): --json emits one valid PROG-012 JSON error object" is_valid_unsupported_python_json "$sim_json_stdout"
+
+if old_python="$(find_non_tomllib_python)"; then
+    old_help_out="$("$old_python" "$checker" --help 2>&1)" && rc=0 || rc=$?
+    out="$old_help_out"
+    check "python<3.11 ($old_python): --help exits 0" [ "$rc" -eq 0 ]
+    check "python<3.11 ($old_python): --help prints usage" contains "$old_help_out" "--root"
+    check "python<3.11 ($old_python): --help emits no traceback" [ -z "$(printf '%s' "$old_help_out" | grep 'Traceback' || true)" ]
+
+    old_err_stdout="$scratch_dir/old-err.stdout"
+    old_err_stderr="$scratch_dir/old-err.stderr"
+    "$old_python" "$checker" --root "$cargo_green" >"$old_err_stdout" 2>"$old_err_stderr" && rc=0 || rc=$?
+    out="$(cat "$old_err_stderr")"
+    check "python<3.11 ($old_python): normal run exits 2" [ "$rc" -eq 2 ]
+    check "python<3.11 ($old_python): normal run leaves stdout empty" [ ! -s "$old_err_stdout" ]
+    check "python<3.11 ($old_python): normal run hints Python 3.11+ on stderr" contains "$out" "3.11"
+    check "python<3.11 ($old_python): normal run mentions tomllib on stderr" contains "$out" "tomllib"
+    check "python<3.11 ($old_python): normal run emits no traceback" [ -z "$(grep 'Traceback' "$old_err_stderr" || true)" ]
+
+    old_json_stdout="$scratch_dir/old-json.stdout"
+    old_json_stderr="$scratch_dir/old-json.stderr"
+    "$old_python" "$checker" --root "$cargo_green" --json >"$old_json_stdout" 2>"$old_json_stderr" && rc=0 || rc=$?
+    out="$(cat "$old_json_stdout")"
+    check "python<3.11 ($old_python): --json exits 2" [ "$rc" -eq 2 ]
+    check "python<3.11 ($old_python): --json leaves stderr empty" [ ! -s "$old_json_stderr" ]
+    check "python<3.11 ($old_python): --json emits one valid PROG-012 JSON error object" is_valid_unsupported_python_json "$old_json_stdout"
+
+    old_bad_stdout="$scratch_dir/old-bad.stdout"
+    old_bad_stderr="$scratch_dir/old-bad.stderr"
+    "$old_python" "$checker" --json --nope >"$old_bad_stdout" 2>"$old_bad_stderr" && rc=0 || rc=$?
+    out="$(cat "$old_bad_stdout")"
+    check "python<3.11 ($old_python): --json --nope exits 2" [ "$rc" -eq 2 ]
+    check "python<3.11 ($old_python): --json --nope emits invalid_arguments JSON" contains "$out" '"invalid_arguments"'
+else
+    echo "skip  python<3.11 real interpreter check (no Python lacking tomllib on PATH)"
+fi
 
 if [ "$failure_count" -ne 0 ]; then
     echo "FAILED: $failure_count check(s) failed." >&2
