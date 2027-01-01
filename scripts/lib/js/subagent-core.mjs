@@ -530,6 +530,15 @@ function driveCount(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
+/** Returns a trimmed single-line string free of control/bidi chars, `│`, and (by default) `%`, or `''`. */
+function driveText(value, allowPercent = false) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || CONTROL_OR_BIDI_RE.test(trimmed) || trimmed.includes('│')) return '';
+  if (!allowPercent && trimmed.includes('%')) return '';
+  return trimmed;
+}
+
 /** Returns a positive finite number, or `null` when absent or invalid. */
 function positiveFiniteNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
@@ -546,8 +555,8 @@ function formatDriveDuration(minutes) {
   if (roundedMinutes < MINUTES_PER_HOUR) {
     return `~${roundedMinutes}m`;
   }
-  const tenths = Math.round((roundedMinutes / MINUTES_PER_HOUR) * 10);
-  const hours = tenths % 10 === 0 ? String(tenths / 10) : (tenths / 10).toFixed(1);
+  const tenths = Math.round((minutes / MINUTES_PER_HOUR) * 10);
+  const hours = Number.isSafeInteger(tenths) && tenths % 10 === 0 ? String(tenths / 10) : (tenths / 10).toFixed(1);
   return `~${hours}hr`;
 }
 
@@ -558,7 +567,7 @@ function formatDriveEstTime(counts, snapshot) {
   if (totalRemaining === 0) {
     return '0m (done)';
   }
-  const explicit = typeof snapshot.estTime === 'string' ? snapshot.estTime.trim() : '';
+  const explicit = driveText(snapshot.estTime);
   if (explicit) {
     return explicit;
   }
@@ -721,12 +730,14 @@ export function classifyDriveProgress(input) {
 
 /**
  * Formats the wrap-safe (~50-col) ruled 4-state clean-slate tracker block and itemized bucket lines.
- * Preserves a 20-codepoint colored bar with zero `%` characters and zero side borders (`│`).
- * Optional `snapshot.artifactOpen` (with `snapshot.artifactTitle`) renders inside the divider lines
- * preceded by one blank line.
+ * Accepts optional timing fields (`estTime`, `avgTicketMinutes`, `elapsedMinutes`), `mainSha`, and
+ * in-block artifact metadata (`artifactOpen`, `artifactTitle`); null/non-object snapshots fall back
+ * to an empty `0/0` done block and strings with control/bidi chars or `│` fail closed to fallback/omission.
+ * Emits a 20-codepoint colored bar (`🟩🟦🟨⬜`) with zero side borders (`│`) and zero `%` in generated
+ * tracker lines (percent-encoding is preserved only inside `artifactOpen` URLs).
  */
 export function formatDriveProgressBar(snapshot = {}) {
-  const safeSnapshot = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  const safeSnapshot = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot : {};
   const closed = driveItems(safeSnapshot.closed);
   const active = driveItems(safeSnapshot.active);
   const needsAttention = driveItems(safeSnapshot.needsAttention);
@@ -740,32 +751,24 @@ export function formatDriveProgressBar(snapshot = {}) {
   const total = counts.closed + counts.active + counts.needsAttention + counts.hopper;
   const cells = allocateDriveProgressCells(counts);
   const bar = DRIVE_BAR_BUCKETS.map((bucket) => DRIVE_BAR_GLYPHS[bucket].repeat(cells[bucket])).join('');
-  const mainSha = typeof safeSnapshot.mainSha === 'string' && safeSnapshot.mainSha.trim() ? safeSnapshot.mainSha.trim() : '';
+  const mainSha = driveText(safeSnapshot.mainSha);
   const closedExtra = mainSha ? ` (main at ${mainSha})` : '';
-  const artifactOpen = typeof safeSnapshot.artifactOpen === 'string' ? safeSnapshot.artifactOpen.trim() : '';
-  const artifactTitle =
-    typeof safeSnapshot.artifactTitle === 'string' && safeSnapshot.artifactTitle.trim()
-      ? safeSnapshot.artifactTitle.trim()
-      : DEFAULT_DRIVE_ARTIFACT_TITLE;
+  const artifactOpen = driveText(safeSnapshot.artifactOpen, true);
+  const artifactTitle = driveText(safeSnapshot.artifactTitle) || DEFAULT_DRIVE_ARTIFACT_TITLE;
 
-  const lines = [
+  return [
     DRIVE_BAR_TOP_RULE,
     `[${bar}] ${counts.closed}/${total}`,
     `${DRIVE_BAR_GLYPHS.closed} ${counts.closed} closed · ${DRIVE_BAR_GLYPHS.active} ${counts.active} active · ${DRIVE_BAR_GLYPHS.needsAttention} ${counts.needsAttention} attn · ${DRIVE_BAR_GLYPHS.hopper} ${counts.hopper} hopper`,
     `Est Time: ${formatDriveEstTime(counts, safeSnapshot)}`,
-  ];
-  if (artifactOpen) {
-    lines.push('', `📄 ${artifactTitle}`, `   ${artifactOpen}`);
-  }
-  lines.push(
+    ...(artifactOpen ? ['', `📄 ${artifactTitle}`, `   ${artifactOpen}`] : []),
     DRIVE_BAR_BOTTOM_RULE,
     '',
     formatDriveBucketLine('Closed', closed, closedExtra),
     formatDriveBucketLine('Active', active),
     formatDriveBucketLine('Needs Attention', needsAttention),
     formatDriveBucketLine('Hopper', hopper),
-  );
-  return lines.join('\n');
+  ].join('\n');
 }
 
 /** Parses and validates `/owo-drive` command-line flags, returning `{ ok: true, ... }` or `{ ok: false, error }`. */

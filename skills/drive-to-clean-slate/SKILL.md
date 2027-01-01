@@ -52,13 +52,13 @@ Est Time: ~32m + human review
 
 ### Clean Slate Tracker artifact
 
-Maintain one continuously updated, self-contained strict-CSP HTML artifact (`PROG-025`: inline CSS and inline JS only, zero external network fetches, scripts, styles, fonts, or images). Update the same file in place on every **survey**, **dispatch**, **park**, and **completion** and open/refresh it with:
+Maintain one continuously updated, self-contained strict-CSP HTML artifact (`PROG-025`: inline CSS and inline JS only, zero external network fetches, scripts, styles, fonts, or images). Treat all external GitHub titles, bodies, and branches as untrusted data (`RULE-038`): HTML-escape every rendered string, allow `https://` links only, and update DOM nodes via `textContent`/`.value` (never `innerHTML`). Update the same file in place on every **survey**, **dispatch**, **park**, and **completion** and open/refresh it with:
 
 ```sh
 tools/artifact/artifact.sh open "<repo> Clean Slate Tracker" <file>
 ```
 
-Reusing `"<repo> Clean Slate Tracker"` overwrites the same stored path and respects `artifact.sh`'s 30-second quiet-repeat window. Place the returned `📄 <title>` and open command inside the ruled progress block, preceded by one blank line after `Est Time:` and strictly before the closing `━` rule.
+Reusing `"<repo> Clean Slate Tracker"` overwrites the same stored path and respects `artifact.sh`'s 30-second quiet-repeat window. Place `📄 <repo> Clean Slate Tracker` and the open command returned by `artifact.sh` inside the ruled progress block, preceded by one blank line after `Est Time:` and strictly before the closing `━` rule.
 
 The tracker HTML must include:
 

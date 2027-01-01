@@ -1359,13 +1359,13 @@ bot_rule = "━━━━━━━━━━━━━━━━━━━━━━�
 assert top_rule in text, "missing top divider rule"
 assert bot_rule in text, "missing bottom divider rule"
 
-# Extract the fenced example containing the ruled progress block and assert strict formatting.
 fence_match = re.search(r"```text\n([\s\S]*?)```", text)
 assert fence_match, "missing ```text progress block example"
 block = fence_match.group(1).strip("\n")
 lines = block.splitlines()
 assert lines[0] == top_rule, f"unexpected top line: {lines[0]!r}"
 assert lines[-1] == bot_rule, f"unexpected bottom line: {lines[-1]!r}"
+assert all(line == line.rstrip(" ") for line in lines), f"trailing right-padding spaces found: {lines!r}"
 assert "%" not in block, f"progress block example must not contain %: {block!r}"
 assert "│" not in block, f"progress block example must not contain side borders: {block!r}"
 for shade in ("█", "▓", "▒", "░"):
@@ -1373,30 +1373,31 @@ for shade in ("█", "▓", "▒", "░"):
 
 bar_cells = lines[1][lines[1].index("[") + 1 : lines[1].index("]")]
 assert len(bar_cells) == 20, f"expected 20 cells, got {len(bar_cells)}"
-for glyph in ("🟩", "🟦", "🟨", "⬜"):
-    assert glyph in bar_cells, f"missing glyph {glyph} in example bar"
-    assert glyph in lines[2], f"missing glyph {glyph} in count-only legend"
+assert set(bar_cells) == {"🟩", "🟦", "🟨", "⬜"}, f"unexpected bar glyphs: {set(bar_cells)}"
+for token in ("🟩", "closed", "🟦", "active", "🟨", "attn", "⬜", "hopper"):
+    assert token in lines[2], f"missing {token!r} in count-only legend: {lines[2]!r}"
 
 est_idx = next((i for i, line in enumerate(lines) if line.startswith("Est Time: ")), None)
 art_idx = next((i for i, line in enumerate(lines) if line.startswith("📄 ")), None)
-assert est_idx is not None and art_idx is not None, f"missing Est Time or 📄 lines: {lines!r}"
-assert art_idx == est_idx + 2 and lines[est_idx + 1] == "", (
-    f"expected exactly one blank line between Est Time and 📄 inside divider rules: {lines!r}"
-)
-assert art_idx + 1 < len(lines) - 1 and lines[art_idx + 1].startswith("   "), (
-    f"expected indented artifact open command before closing rule: {lines!r}"
+assert est_idx == 3 and art_idx == 5, f"unexpected Est Time ({est_idx}) or 📄 ({art_idx}) index: {lines!r}"
+assert lines[4] == "", f"expected exactly one blank line between Est Time and 📄: {lines!r}"
+assert art_idx + 2 == len(lines) - 1 and lines[art_idx + 1].startswith("   "), (
+    f"expected single indented open command directly before closing rule: {lines!r}"
 )
 
 for required in (
     'tools/artifact/artifact.sh open "<repo> Clean Slate Tracker"',
     "strict-CSP",
+    "HTML-escape",
+    "https://",
+    "innerHTML",
     "Copy Answers for Chat",
     "Open Questions",
     "radio",
 ):
     assert required in text, f"skills/drive-to-clean-slate/SKILL.md missing required token: {required!r}"
 
-assert re.search(r"not\b[^\n]*inline", text, re.IGNORECASE), (
+assert re.search(r"(?:do not|never)\b[^\n]*(?:Needs Attention|open questions)[^\n]*inline", text, re.IGNORECASE), (
     "skills/drive-to-clean-slate/SKILL.md must prohibit inline Needs Attention dumps when tracker artifact is open"
 )
 PY
@@ -1418,9 +1419,8 @@ if command -v node >/dev/null 2>&1; then
         const lines = withArt.split("\n");
         if (lines[0] !== topRule) throw new Error(`bad top: ${lines[0]}`);
         const cells = lines[1].slice(lines[1].indexOf("[") + 1, lines[1].indexOf("]"));
-        if ([...cells].length !== 20) throw new Error(`bad cell len: ${cells}`);
-        for (const g of ["🟩", "🟦", "🟨", "⬜"]) {
-          if (!cells.includes(g)) throw new Error(`missing glyph ${g} in ${cells}`);
+        if ([...cells].length !== 20 || cells !== "🟩".repeat(5) + "🟦".repeat(5) + "🟨".repeat(5) + "⬜".repeat(5)) {
+          throw new Error(`bad cells: ${cells}`);
         }
         if (lines[2] !== "🟩 1 closed · 🟦 1 active · 🟨 1 attn · ⬜ 1 hopper") throw new Error(`bad legend: ${lines[2]}`);
         if (lines[3] !== "Est Time: ~20m + human review") throw new Error(`bad est: ${lines[3]}`);
@@ -1435,9 +1435,13 @@ if command -v node >/dev/null 2>&1; then
           active: [{id:"#2"}],
           needsAttention: [{id:"#3"}],
           hopper: [{id:"#4"}],
+          estTime: "bad\ninjected",
+          artifactOpen: "open a.html\nrm -rf /",
         });
         const plainLines = plain.split("\n");
-        if (plainLines[3] !== "Est Time: unknown" || plainLines[4] !== botRule) throw new Error(plain);
+        if (plainLines[3] !== "Est Time: unknown" || plainLines[4] !== botRule || plain.includes("📄")) {
+          throw new Error(plain);
+        }
     '
 fi
 
