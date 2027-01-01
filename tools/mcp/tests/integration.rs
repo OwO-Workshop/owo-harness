@@ -591,14 +591,20 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
             "expected {expected_flag} in stdout for {label}: {out}"
         );
     }
-    let bad_auto_md = ctx
-        .execute_tool("owo_harness_sync", &json!({ "bump": true, "auto_markdown": true }))
-        .err()
-        .ok_or("expected removed auto_markdown argument to fail closed")?;
-    assert!(
-        bad_auto_md.to_string().contains("auto_markdown"),
-        "expected error to name auto_markdown, got: {bad_auto_md}"
-    );
+    match ctx.execute_tool("owo_harness_sync", &json!({ "bump": true, "auto_markdown": true })) {
+        Err(HarnessError::InvalidParams { message }) => {
+            assert!(
+                message.contains("auto_markdown"),
+                "expected error to name auto_markdown, got: {message}"
+            );
+        }
+        other => {
+            return Err(format!(
+                "expected InvalidParams for removed auto_markdown, got: {other:?}"
+            )
+            .into());
+        }
+    }
 
     // 5. Real ticket (all 12 Mechanism A + runbook subcommands).
     for (sub, payload) in [

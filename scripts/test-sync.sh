@@ -846,6 +846,7 @@ check "bump --auto-markdown fails closed (non-zero)" [ "$bump_auto_rc" -ne 0 ]
 check_contains "bump --auto-markdown error reports unknown argument" "unknown" "$(printf '%s' "$bump_auto_err" | tr 'A-Z' 'a-z')"
 check "bump --auto-markdown --json fails closed (non-zero)" [ "$bump_auto_json_rc" -ne 0 ]
 check_contains "bump --auto-markdown --json emits ok:false envelope" '"ok": false' "$bump_auto_json"
+check_contains "bump --auto-markdown --json names --auto-markdown" "--auto-markdown" "$bump_auto_json"
 check_eq "bump --auto-markdown leaves mattpocock-skills untouched" \
     "$mp10_old_sha" "$(get_mkt_sha "$mkt10" "mattpocock-skills")"
 check_eq "bump --auto-markdown leaves ponytail untouched" \
@@ -967,6 +968,7 @@ doc_ci_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_s
 doc_ci_rc=$?
 set -e
 check "--doctor accepts uppercase 40-char SHA matching lowercase marketplace pin" [ "$doc_ci_rc" -eq 0 ]
+check_contains "--doctor prints OK SHA match line for mattpocock-skills" "OK    staged plugin mattpocock-skills SHA matches pinned" "$doc_ci_out"
 
 # 11g. Mismatched (drifted) 40-char SHA fails --doctor alone AND non-fatally (later checks still run)
 printf 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n' > "$mp11_stamp"
@@ -975,7 +977,7 @@ doc_drift_alone_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path
 doc_drift_alone_rc=$?
 set -e
 check "--doctor fails on drifted external-pack .owo-installed-sha alone" [ "$doc_drift_alone_rc" -eq 1 ]
-check_contains "--doctor reports FAIL for drifted external pack SHA" "FAIL" "$doc_drift_alone_out"
+check_contains "--doctor reports SHA mismatch for drifted external pack" "SHA mismatch" "$doc_drift_alone_out"
 check_contains "--doctor names drifted pack mattpocock-skills" "mattpocock-skills" "$doc_drift_alone_out"
 
 chmod 0644 "$f11/home/.owo/extensions/secret-deny.txt"
@@ -985,7 +987,7 @@ doc_drift_rc=$?
 set -e
 chmod 0600 "$f11/home/.owo/extensions/secret-deny.txt"
 check "--doctor continues to later checks (non-fatal) after drifted SHA" [ "$doc_drift_rc" -eq 1 ]
-check_contains "--doctor still reports 0600 issue after drifted SHA" "0600" "$doc_drift_out"
+check_contains "--doctor still reports 0644 secret-deny failure after drifted SHA" "has mode 0644" "$doc_drift_out"
 
 # 11h. Missing .owo-installed-sha fails --doctor
 rm -f -- "$mp11_stamp"
@@ -996,7 +998,7 @@ set -e
 check "--doctor fails when external pack .owo-installed-sha is missing" [ "$doc_miss_stamp_rc" -eq 1 ]
 check_contains "--doctor reports missing .owo-installed-sha" ".owo-installed-sha" "$doc_miss_stamp_out"
 
-# 11i. Malformed .owo-installed-sha (short / non-hex / empty / trailing space) fails --doctor
+# 11i. Malformed .owo-installed-sha (short / non-hex / empty / trailing space / NUL byte / directory) fails --doctor
 for bad_stamp_case in "short|deadbeef" "nonhex|zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz" "space|${mp11_sha} " "empty|"; do
     bad_label="${bad_stamp_case%%|*}"
     bad_val="${bad_stamp_case#*|}"
@@ -1010,8 +1012,26 @@ for bad_stamp_case in "short|deadbeef" "nonhex|zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
     doc_mal_rc=$?
     set -e
     check "--doctor fails on malformed .owo-installed-sha ($bad_label)" [ "$doc_mal_rc" -eq 1 ]
-    check_contains "--doctor emits FAIL on malformed stamp ($bad_label)" "FAIL" "$doc_mal_out"
+    check_contains "--doctor emits malformed FAIL on stamp ($bad_label)" "malformed" "$doc_mal_out"
 done
+
+python3 -c 'import sys; open(sys.argv[1], "wb").write((sys.argv[2] + "\x00\n").encode())' "$mp11_stamp" "$mp11_sha"
+set +e
+doc_nul_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_nul_rc=$?
+set -e
+check "--doctor fails on NUL-byte .owo-installed-sha" [ "$doc_nul_rc" -eq 1 ]
+check_contains "--doctor emits malformed FAIL on NUL-byte stamp" "malformed" "$doc_nul_out"
+
+rm -f -- "$mp11_stamp"
+mkdir -p -- "$mp11_stamp"
+set +e
+doc_dirstamp_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_dirstamp_rc=$?
+set -e
+rmdir -- "$mp11_stamp"
+check "--doctor fails when .owo-installed-sha is a directory" [ "$doc_dirstamp_rc" -eq 1 ]
+check_contains "--doctor reports non-regular .owo-installed-sha" "not a regular file" "$doc_dirstamp_out"
 
 # 11j. Multi-line .owo-installed-sha fails --doctor (extra text line and blank trailing line)
 printf '%s\nextra-line\n' "$mp11_sha" > "$mp11_stamp"
@@ -1020,7 +1040,7 @@ doc_ml1_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_
 doc_ml1_rc=$?
 set -e
 check "--doctor fails on multi-line .owo-installed-sha (extra line)" [ "$doc_ml1_rc" -eq 1 ]
-check_contains "--doctor reports FAIL on multi-line stamp (extra line)" "FAIL" "$doc_ml1_out"
+check_contains "--doctor reports single-line FAIL on multi-line stamp (extra line)" "single 40-char" "$doc_ml1_out"
 
 printf '%s\n\n' "$mp11_sha" > "$mp11_stamp"
 set +e
@@ -1028,7 +1048,7 @@ doc_ml2_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_
 doc_ml2_rc=$?
 set -e
 check "--doctor fails on multi-line .owo-installed-sha (blank second line)" [ "$doc_ml2_rc" -eq 1 ]
-check_contains "--doctor reports FAIL on multi-line stamp (blank second line)" "FAIL" "$doc_ml2_out"
+check_contains "--doctor reports single-line FAIL on multi-line stamp (blank second line)" "single 40-char" "$doc_ml2_out"
 
 # 11k. Symlinked .owo-installed-sha fails --doctor even when target holds pinned SHA
 printf '%s\n' "$mp11_sha" > "$f11/valid-sha.txt"
@@ -1043,7 +1063,7 @@ check_contains "--doctor reports symlink on .owo-installed-sha" "symlink" "$(pri
 rm -f -- "$mp11_stamp"
 printf '%s\n' "$mp11_sha" > "$mp11_stamp"
 
-# 11l. Symlinked staged pack dir fails --doctor alone AND non-fatally (subsequent checks still run)
+# 11l. Symlinked staged pack dir and symlinked ~/.gemini/config/plugins fail --doctor non-fatally
 mv -- "$f11/home/.gemini/config/plugins/mattpocock-skills" "$f11/real-mp-dir"
 ln -s -- "$f11/real-mp-dir" "$f11/home/.gemini/config/plugins/mattpocock-skills"
 set +e
@@ -1062,7 +1082,34 @@ chmod 0600 "$f11/home/.owo/extensions/secret-deny.txt"
 rm -f -- "$f11/home/.gemini/config/plugins/mattpocock-skills"
 mv -- "$f11/real-mp-dir" "$f11/home/.gemini/config/plugins/mattpocock-skills"
 check "--doctor continues after symlinked pack dir (non-fatal)" [ "$doc_sym_dir_rc" -eq 1 ]
-check_contains "--doctor still reports 0600 after symlinked pack dir" "0600" "$doc_sym_dir_out"
+check_contains "--doctor still reports 0644 after symlinked pack dir" "has mode 0644" "$doc_sym_dir_out"
+
+# Symlinked ~/.gemini/config/plugins ancestor dir fails --doctor non-fatally
+mv -- "$f11/home/.gemini/config/plugins" "$f11/real-plugins-dir"
+ln -s -- "$f11/real-plugins-dir" "$f11/home/.gemini/config/plugins"
+chmod 0644 "$f11/home/.owo/extensions/secret-deny.txt"
+set +e
+doc_sym_parent_out="$(env -i HOME="$f11/home" PATH="$f11/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_sym_parent_rc=$?
+set -e
+chmod 0600 "$f11/home/.owo/extensions/secret-deny.txt"
+rm -f -- "$f11/home/.gemini/config/plugins"
+mv -- "$f11/real-plugins-dir" "$f11/home/.gemini/config/plugins"
+check "--doctor fails on symlinked ~/.gemini/config/plugins" [ "$doc_sym_parent_rc" -eq 1 ]
+check_contains "--doctor reports symlink on ~/.gemini/config/plugins" "symlink" "$(printf '%s' "$doc_sym_parent_out" | tr 'A-Z' 'a-z')"
+check_contains "--doctor continues to later checks after symlinked plugins parent" "has mode 0644" "$doc_sym_parent_out"
+
+# Dangling ~/.gemini symlink fails --doctor even when agy is absent
+mv -- "$f11/home/.gemini" "$f11/real-gemini-dir"
+ln -s -- "$f11/nonexistent-gemini-target" "$f11/home/.gemini"
+set +e
+doc_dang_gem_out="$(env -i HOME="$f11/home" PATH="$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc_dang_gem_rc=$?
+set -e
+rm -f -- "$f11/home/.gemini"
+mv -- "$f11/real-gemini-dir" "$f11/home/.gemini"
+check "--doctor fails on dangling ~/.gemini symlink without agy" [ "$doc_dang_gem_rc" -eq 1 ]
+check_contains "--doctor reports symlink on dangling ~/.gemini" "symlink" "$(printf '%s' "$doc_dang_gem_out" | tr 'A-Z' 'a-z')"
 
 # 11m. stage_agy_plugin refuses pre-existing symlink or directory at .owo-installed-sha in upstream pack
 f11m="$scratch_root/case-stage-stamp-fail-closed"
@@ -1085,6 +1132,7 @@ st_sym_rc=$?
 set -e
 check "stage_agy_plugin fails closed on pre-existing symlink at .owo-installed-sha" [ "$st_sym_rc" -ne 0 ]
 check_contains "stage_agy_plugin symlink refusal mentions symlink" "symlink" "$(printf '%s' "$st_sym_out" | tr 'A-Z' 'a-z')"
+check_contains "stage_agy_plugin symlink refusal names .owo-installed-sha" ".owo-installed-sha" "$st_sym_out"
 check "failed symlink stamp staging preserves existing staged plugin" \
     [ -f "$f11m/home/.gemini/config/plugins/mattpocock-skills/sentinel.txt" ]
 
@@ -1265,12 +1313,14 @@ with open(out, "w", encoding="utf-8") as fh:
     fh.write("\n")
 PY
 
-# Add root + nested EXT-017 surfaces across every new pathspec
+# Add root + nested EXT-017 surfaces across every new pathspec (including direct skills/ child, case-variant, ponytail manifests, and ANSI escape payload)
 mkdir -p -- \
     "$p_glob_work/skills/demo" \
     "$p_glob_work/skills/nested/sub" \
     "$p_glob_work/rules" \
     "$p_glob_work/sub/dir" \
+    "$p_glob_work/commands" \
+    "$p_glob_work/.agents/rules" \
     "$p_glob_work/.pi/extensions" \
     "$p_glob_work/pi-extension" \
     "$p_glob_work/.antigravity-plugin" \
@@ -1279,14 +1329,19 @@ mkdir -p -- \
 printf 'ROOT_AGENTS_MARKER\n' > "$p_glob_work/AGENTS.md"
 printf 'NESTED_AGENTS_MARKER\n' > "$p_glob_work/sub/dir/AGENTS.md"
 printf 'ROOT_SKILL_MARKER\n' > "$p_glob_work/SKILL.md"
-printf 'NESTED_SKILL_MARKER\n' > "$p_glob_work/skills/nested/sub/SKILL.md"
+printf 'NESTED_SKILL_MARKER\033[2A\rESCAPE_AFTER\n' > "$p_glob_work/skills/nested/sub/SKILL.md"
+printf 'echo SKILL_TOP_SH_MARKER\n' > "$p_glob_work/skills/top.sh"
 printf 'echo SKILL_SH_MARKER\n' > "$p_glob_work/skills/demo/helper.sh"
+printf 'echo SKILL_UPPER_SH_MARKER\n' > "$p_glob_work/skills/demo/UPPER.SH"
 printf 'print("SKILL_PY_MARKER")\n' > "$p_glob_work/skills/nested/sub/tool.py"
 printf 'console.log("SKILL_JS_MARKER");\n' > "$p_glob_work/skills/demo/run.js"
 printf 'export const x = "SKILL_MJS_MARKER";\n' > "$p_glob_work/skills/demo/mod.mjs"
 printf 'module.exports = "SKILL_CJS_MARKER";\n' > "$p_glob_work/skills/demo/mod.cjs"
 printf 'export const t: string = "SKILL_TS_MARKER";\n' > "$p_glob_work/skills/demo/ext.ts"
 printf 'RULES_DIR_MARKER\n' > "$p_glob_work/rules/extra.md"
+printf 'prompt = "COMMANDS_DIR_MARKER"\n' > "$p_glob_work/commands/demo.toml"
+printf 'AGENTS_DIR_MARKER\n' > "$p_glob_work/.agents/rules/extra.md"
+printf '{"contextFileName":"GEMINI_EXT_JSON_MARKER"}\n' > "$p_glob_work/gemini-extension.json"
 printf 'export default "PI_DIR_MARKER";\n' > "$p_glob_work/.pi/extensions/guard.ts"
 printf 'export default "PI_EXT_DIR_MARKER";\n' > "$p_glob_work/pi-extension/index.ts"
 printf '{"name":"glob-pack","scripts":{"postinstall":"PKG_JSON_MARKER"}}\n' > "$p_glob_work/package.json"
@@ -1303,20 +1358,36 @@ git -C "$p_doc_work" push -q origin main
 
 map15="glob-pack=$p_glob_bare,docs-only-pack=$p_doc_bare"
 bump15_out="$(env -i HOME="$f15/home" PATH="$base_clean_path" \
+    GIT_LITERAL_PATHSPECS=1 \
     OWO_SYNC_UPSTREAM_MAP="$map15" \
     "$owo_sync_bin" bump --repo "$f15/home/.owo/harness" < /dev/null 2>&1)"
 
 for marker in \
     ROOT_AGENTS_MARKER NESTED_AGENTS_MARKER \
     ROOT_SKILL_MARKER NESTED_SKILL_MARKER \
-    SKILL_SH_MARKER SKILL_PY_MARKER SKILL_JS_MARKER SKILL_MJS_MARKER SKILL_CJS_MARKER SKILL_TS_MARKER \
-    RULES_DIR_MARKER PI_DIR_MARKER PI_EXT_DIR_MARKER \
+    SKILL_TOP_SH_MARKER SKILL_SH_MARKER SKILL_UPPER_SH_MARKER SKILL_PY_MARKER SKILL_JS_MARKER SKILL_MJS_MARKER SKILL_CJS_MARKER SKILL_TS_MARKER \
+    RULES_DIR_MARKER COMMANDS_DIR_MARKER AGENTS_DIR_MARKER GEMINI_EXT_JSON_MARKER \
+    PI_DIR_MARKER PI_EXT_DIR_MARKER \
     PKG_JSON_MARKER OPENCODE_JSON_MARKER AGY_PLUGIN_DIR_MARKER GEMINI_PLUGIN_DIR_MARKER; do
     check_contains "cmd_bump EXT-017 diff includes $marker" "$marker" "$bump15_out"
 done
+check_contains "cmd_bump sanitizes ANSI ESC and CR in untrusted diff output" "NESTED_SKILL_MARKER?[2A?ESCAPE_AFTER" "$bump15_out"
 check_contains "cmd_bump --stat includes CHANGELOG.md for docs-only pack" "CHANGELOG.md" "$bump15_out"
 check_not_contains "cmd_bump EXT-017 diff body omits pure non-EXT-017 CHANGELOG.md hunk" "CHANGELOG_ONLY_MARKER" "$bump15_out"
 check_contains "cmd_bump prints no-EXT-017-changes notice for docs-only pack" "(no changes in EXT-017" "$bump15_out"
+
+# bump --json error inside pack loop must still emit valid JSON on stdout (no FD-3 collision)
+mkdir -p -- "$f15/victim-pack"
+rm -rf -- "$f15/home/.owo/packs/glob-pack"
+ln -s -- "$f15/victim-pack" "$f15/home/.owo/packs/glob-pack"
+set +e
+bump15_json_err="$(env -i HOME="$f15/home" PATH="$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map15" \
+    "$owo_sync_bin" bump --json --repo "$f15/home/.owo/harness" < /dev/null 2>/dev/null)"
+bump15_json_rc=$?
+set -e
+check "bump --json exits non-zero on symlinked pack cache inside loop" [ "$bump15_json_rc" -ne 0 ]
+check_contains "bump --json emits ok:false JSON envelope on loop error (no FD-3 EBADF)" '"ok": false' "$bump15_json_err"
 
 mkt15="$f15/home/.owo/harness/.claude-plugin/marketplace.json"
 check_eq "bump without approval leaves glob-pack pinned" "$p_glob_old" "$(get_mkt_sha "$mkt15" "glob-pack")"
