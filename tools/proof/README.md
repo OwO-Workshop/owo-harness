@@ -39,7 +39,7 @@ tools/proof/proof.py \
 | `--substitution "<SIM>=<REAL>"` | no (repeatable) | Records that `SIM` replaced the real boundary `REAL`. |
 | `--unverified "<text>"` | no (repeatable) | Records a remaining gap and the missing observation. |
 | `--attach "<label>=<path>"` | no (repeatable) | Embeds a file by extension: `.json` pretty-printed and secret-scrubbed, `.png`/`.jpg`/`.jpeg`/`.webp` as base64 `data:` URI, `.svg` as a sandboxed `<img src="data:image/svg+xml;base64,...">`, other files escaped in `<pre>` |
-| `--out <html-path>` | no | Explicit output HTML path (defaults to `$OWO_HOME/artifacts/<safe-name>.html`) |
+| `--out <html-path>` | no | Explicit output HTML path (defaults to `$OWO_HOME/artifacts/<safe-name>/index.html`) |
 | `--no-open` | no | Writes the HTML file and prints its path without invoking `tools/artifact/artifact.sh` |
 
 ## Secret scrubbing & safety

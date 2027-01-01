@@ -71,7 +71,7 @@ $OWO_HOME/ (default ~/.owo)
 ├── backups/        wipe backups
 ├── secret-access/  scoped secret access scripts written on this machine
 ├── audits/         one markdown audit log per project, from the daily audit
-├── artifacts/      every artifact the helper opened, its log.tsv and latest.html
+├── artifacts/      one subfolder per artifact (<slug>/index.html + assets or <slug>/index.md), log.tsv, latest, and latest.html
 ├── cache/          the statusline's usage cache, usage.txt
 ├── harnesses.md    what step 2 found, for each harness on this machine
 └── machine.env     this machine's settings - step 0's, which agent the macros run, what the dashboard watches
@@ -124,7 +124,7 @@ Every later step needs these facts about the harness you're running in. Find eac
 - **Pin and auto-update:** how to hold its own version, and the setting that turns off auto-update.
 - **Permissions:** whether it can deny reads of a path, and where those rules are set. "None" is an answer.
 - **Hooks:** whether it has them, and where they're set. "None" is an answer.
-- **Artifacts:** whether it has a native artifact, a page it can publish for the human to read and reply on. "None" is an answer - the artifact is then a self-contained HTML file.
+- **Artifacts:** whether it has a native artifact, a page it can publish for the human to read and reply on. "None" is an answer - the artifact is then a local HTML file or folder bundle stored under `$OWO_HOME/artifacts/<slug>/index.html` (hosted URLs also write `<slug>/index.md`).
 - **Status line:** whether it runs a command for its status line, where that's set, how often it reruns, and the JSON it pipes to stdin.
 - **Session logs:** where they live, as a glob relative to `$HOME`, and their format - where the first user prompt, the context size and the working folder sit. Read a real log - not every line carries every field. Also how to find a session's ID, and whether the harness shows a session as idle or busy.
 - **Agent command:** the command that starts an interactive session, and the flags for the strongest model it offers today at medium reasoning effort. Model names change, so look it up rather than copying an example.

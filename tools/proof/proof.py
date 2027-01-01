@@ -791,7 +791,7 @@ def build_parser():
         help="Record an unverified gap (repeatable)",
     )
     parser.add_argument("--attach", action="append", default=[], metavar="LABEL=PATH", help="File to embed")
-    parser.add_argument("--out", default=None, help="Output HTML path (default: $OWO_HOME/artifacts/<slug>.html)")
+    parser.add_argument("--out", default=None, help="Output HTML path (default: $OWO_HOME/artifacts/<slug>/index.html)")
     parser.add_argument("--no-open", action="store_true", help="Write HTML only; do not invoke artifact.sh")
     return parser
 
@@ -918,7 +918,7 @@ def main(argv=None):
         if not owo_home:
             sys.stderr.write("proof: cannot determine output path (OWO_HOME and HOME unset); pass --out\n")
             return 2
-        out_path = os.path.join(owo_home, "artifacts", "{}.html".format(safe_name(title)))
+        out_path = os.path.join(owo_home, "artifacts", safe_name(title), "index.html")
 
     try:
         summary_text = scrub_plain_text(resolve_summary(args.summary))

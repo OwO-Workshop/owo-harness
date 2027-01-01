@@ -131,7 +131,7 @@
         "strict_csp": {
           "type": "boolean",
           "default": true,
-          "description": "Require self-contained local HTML artifacts with zero external network fetches."
+          "description": "Require offline self-contained local HTML/CSS artifact files and subfolder bundles with zero external network fetches."
         }
       }
     }

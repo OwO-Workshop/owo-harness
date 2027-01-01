@@ -128,7 +128,10 @@ _artifact_harness_toml_is_safe() {
 # Locates a Python 3.11+ interpreter with stdlib tomllib even under minimal PATH (/usr/bin:/bin on macOS).
 _artifact_find_tomllib_python() {
     local candidate
-    for candidate in python3 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+    for candidate in \
+        python3 python3.14 python3.13 python3.12 python3.11 \
+        /opt/homebrew/bin/python3 /opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.11 \
+        /usr/local/bin/python3 /usr/local/bin/python3.14 /usr/local/bin/python3.13 /usr/local/bin/python3.12 /usr/local/bin/python3.11; do
         if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import tomllib' 2>/dev/null; then
             printf '%s\n' "$candidate"
             return 0
@@ -223,6 +226,7 @@ EOF
     elif _artifact_path_is_valid "$toml_history_dir"; then
         ARTIFACT_FOLDER="$(_artifact_expand_path "$toml_history_dir")"
     fi
+    ARTIFACT_FOLDER="$(_owo_strip_trailing_slashes "$ARTIFACT_FOLDER")"
 
     # Resolve [artifact].dedup_window_secs (0..=300) -> QUIET_SECONDS.
     QUIET_SECONDS=30
@@ -250,7 +254,9 @@ unset _owo_env_home _owo_env_opener _owo_env_history_dir _owo_env_dedup _owo_env
 
 # One line per open or pull: ISO date, title, target - the list of what exists, newest last
 ARTIFACT_LOG="$ARTIFACT_FOLDER/log.tsv"
-# Always the HTML file opened last, so a laptop can fetch it with one short command
+# Always the artifact folder opened last, so a laptop can pull the full bundle with one short command
+LATEST_DIR_POINTER="$ARTIFACT_FOLDER/latest"
+# Always the HTML entry file opened last, kept alongside latest for legacy single-file pulls
 LATEST_POINTER="$ARTIFACT_FOLDER/latest.html"
 # The last target opened here and when: a hook and the agent both open each new artifact, and the second open stays quiet
 OPENED_STAMP="$ARTIFACT_FOLDER/.last-opened"
@@ -259,13 +265,27 @@ LIST_LENGTH=10
 # Whether a terminal reads our output - tested once here, since inside a $( ) stdout is always a pipe
 if [ -t 1 ]; then STDOUT_IS_TERMINAL=yes; else STDOUT_IS_TERMINAL=no; fi
 
+_ARTIFACT_PULL_STAGE=""
+_ARTIFACT_SWAP_STAGE=""
+_artifact_cleanup() {
+    if [ -n "${_ARTIFACT_SWAP_STAGE:-}" ]; then
+        chmod -R u+w -- "$_ARTIFACT_SWAP_STAGE" 2>/dev/null || true
+        rm -rf -- "$_ARTIFACT_SWAP_STAGE" 2>/dev/null || true
+    fi
+    if [ -n "${_ARTIFACT_PULL_STAGE:-}" ]; then
+        chmod -R u+w -- "$_ARTIFACT_PULL_STAGE" 2>/dev/null || true
+        rm -rf -- "$_ARTIFACT_PULL_STAGE" 2>/dev/null || true
+    fi
+}
+trap _artifact_cleanup EXIT
+
 usage() {
     cat >&2 <<'USAGE'
-usage: artifact.sh open "<title>" <url-or-html-file>   store, log and open a new or updated artifact
+usage: artifact.sh open "<title>" <url-or-html-or-dir> store, log and open a new or updated artifact
        artifact.sh [latest]                            reopen the newest
        artifact.sh list                                number the last few, newest first
        artifact.sh <number>                            reopen that one
-       artifact.sh pull <host>                         fetch <host>'s latest file and open it here
+       artifact.sh pull <host>                         fetch <host>'s latest artifact and open it here
 USAGE
 }
 
@@ -391,6 +411,46 @@ open_in_browser() {
     fi
 }
 
+# Updates latest -> <slug> and latest.html -> <slug>/index.html for subfolder artifacts,
+# or latest.html -> <basename> when reopening a legacy flat HTML entry.
+_artifact_update_latest_pointers() {
+    local target="$1"
+    local folder_prefix="${ARTIFACT_FOLDER%/}"
+    local rel="" slug=""
+    if [ -n "$folder_prefix" ]; then
+        case "$target" in
+            "$folder_prefix"/*) rel="${target#"$folder_prefix"/}" ;;
+        esac
+    fi
+    case "$rel" in
+        */index.html)
+            slug="${rel%/index.html}"
+            case "$slug" in
+                */* | '' | '.' | '..')
+                    ln -sfn "$(basename "$target")" "$LATEST_POINTER" ||
+                        fail "could not point $LATEST_POINTER at $target - check $ARTIFACT_FOLDER is writable"
+                    ;;
+                *)
+                    if [ -e "$LATEST_DIR_POINTER" ] && [ ! -L "$LATEST_DIR_POINTER" ]; then
+                        fail "cannot update $LATEST_DIR_POINTER: non-symlink path exists"
+                    fi
+                    ln -sfn "$slug" "$LATEST_DIR_POINTER" ||
+                        fail "could not point $LATEST_DIR_POINTER at $slug - check $ARTIFACT_FOLDER is writable"
+                    ln -sfn "$slug/index.html" "$LATEST_POINTER" ||
+                        fail "could not point $LATEST_POINTER at $slug/index.html - check $ARTIFACT_FOLDER is writable"
+                    ;;
+            esac
+            ;;
+        *)
+            if [ -L "$LATEST_DIR_POINTER" ]; then
+                rm -f -- "$LATEST_DIR_POINTER" 2>/dev/null || true
+            fi
+            ln -sfn "$(basename "$target")" "$LATEST_POINTER" ||
+                fail "could not point $LATEST_POINTER at $target - check $ARTIFACT_FOLDER is writable"
+            ;;
+    esac
+}
+
 # Opens the target where the human is, or prints the block that tells them how
 open_target() {
     local title="$1"
@@ -400,7 +460,7 @@ open_target() {
         if [ ! -f "$target" ]; then
             fail "no such file: $target - it was moved or cleaned up, open it again from its source"
         fi
-        ln -sf "$(basename "$target")" "$LATEST_POINTER" || fail "could not point $LATEST_POINTER at $target - check $ARTIFACT_FOLDER is writable"
+        _artifact_update_latest_pointers "$target"
     fi
 
     if is_remote_session; then
@@ -462,23 +522,94 @@ open_target() {
     print_block "$title" "$block_line"
 }
 
-# Rejects local HTML files that initiate external network resource fetches when strict_csp is true.
-# Regular <a href="https://..."> navigation links and data-src attributes are allowed.
+# Rejects local HTML/CSS files that initiate external network resource fetches when strict_csp is true.
+# Regular <a href="https://..."> navigation links, data-src attributes, and local relative assets are allowed.
 check_strict_csp() {
-    local html_file="$1"
+    local asset_file="$1"
     [ "$ARTIFACT_STRICT_CSP" = "true" ] || return 0
     if grep -iEq \
-        '(<[a-z][^>]*[[:space:]]src(set)?[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|<[a-z][^>]*[[:space:]]srcset[[:space:]]*=[[:space:]]*["'\''][^"'\'']*(https?:)?//|<link[^>]*[[:space:]]href[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|@import[[:space:]]+(url\()?["'\'']?(https?:)?//|url\([[:space:]]*["'\'']?(https?:)?//)' \
-        < <(tr '\r\n' '  ' < "$html_file"); then
-        fail "artifact violates strict_csp: external network resource fetch detected in $html_file - inline assets or set artifact.strict_csp = false"
+        '(<[a-z][^>]*[[:space:]]src(set)?[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|<[a-z][^>]*[[:space:]]srcset[[:space:]]*=[[:space:]]*["'\''][^"'\'']*(https?:)?//|<link[^>]*[[:space:]]href[[:space:]]*=[[:space:]]*["'\'']?(https?:)?//|@import[[:space:]]+(url\([[:space:]]*)?["'\'']?(https?:)?//|url\([[:space:]]*["'\'']?(https?:)?//)' \
+        < <(tr '\r\n' '  ' < "$asset_file"); then
+        fail "artifact violates strict_csp: external network resource fetch detected in $asset_file - inline or bundle local assets, or set artifact.strict_csp = false"
     fi
 }
 
-# Stores an HTML file under its safe name, logs the artifact, and opens it
-# The same title again overwrites the same file - that's an update, and it keeps the path the human already has
+# Validates a local directory bundle: non-symlink root, regular non-symlink index.html,
+# zero symlinks or non-regular files anywhere inside, and optional strict_csp across all .html/.htm/.css files.
+validate_bundle_dir() {
+    local dir="$1"
+    local check_csp="${2:-yes}"
+    if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+        fail "invalid artifact directory: $dir - symlinks are not allowed for artifact bundles"
+    fi
+    if [ ! -r "$dir" ] || [ ! -x "$dir" ]; then
+        fail "artifact directory is not readable: $dir"
+    fi
+    if [ -L "$dir/index.html" ] || [ ! -f "$dir/index.html" ]; then
+        fail "artifact directory missing regular index.html: $dir"
+    fi
+    local find_dir="$dir"
+    case "$find_dir" in
+        -*) find_dir="./$find_dir" ;;
+    esac
+    local entry lower_entry
+    while IFS= read -r -d '' entry; do
+        if [ -L "$entry" ]; then
+            fail "artifact bundle contains symlink (refused fail-closed): $entry"
+        fi
+        if [ -d "$entry" ]; then
+            if [ ! -r "$entry" ] || [ ! -x "$entry" ]; then
+                fail "artifact bundle contains unreadable directory: $entry"
+            fi
+            continue
+        fi
+        if [ ! -f "$entry" ]; then
+            fail "artifact bundle contains non-regular file (refused fail-closed): $entry"
+        fi
+        if [ ! -r "$entry" ]; then
+            fail "artifact bundle contains unreadable file: $entry"
+        fi
+        if [ "$check_csp" = "yes" ]; then
+            lower_entry="$(printf '%s' "$entry" | tr 'A-Z' 'a-z')"
+            case "$lower_entry" in
+                *.html | *.htm | *.css)
+                    check_strict_csp "$entry"
+                    ;;
+            esac
+        fi
+    done < <(find "$find_dir" -print0)
+}
+
+# Atomically swaps a validated staged directory into dest_dir on the same filesystem.
+_artifact_install_staged_dir() {
+    local staged_bundle="$1"
+    local dest_dir="$2"
+    local stage_root="$3"
+    if [ -L "$dest_dir" ]; then
+        fail "refusing to overwrite symlinked artifact destination: $dest_dir"
+    fi
+    if [ -e "$dest_dir" ] && [ ! -d "$dest_dir" ]; then
+        fail "refusing to overwrite non-directory artifact destination: $dest_dir"
+    fi
+    if [ -d "$dest_dir" ]; then
+        mv -- "$dest_dir" "$stage_root/prev" || fail "could not replace $dest_dir - check permissions"
+        if ! mv -- "$staged_bundle" "$dest_dir"; then
+            mv -- "$stage_root/prev" "$dest_dir" 2>/dev/null || true
+            fail "could not install artifact at $dest_dir - check permissions"
+        fi
+    else
+        mv -- "$staged_bundle" "$dest_dir" || fail "could not install artifact at $dest_dir - check permissions"
+    fi
+    chmod -R u+w -- "$stage_root" 2>/dev/null || true
+    rm -rf -- "$stage_root" 2>/dev/null || true
+    _ARTIFACT_SWAP_STAGE=""
+}
+
+# Stores an HTML file, directory bundle, or hosted-URL index.md under $ARTIFACT_FOLDER/<safe-name>/, logs, and opens it.
+# The same title again updates the same subfolder in place, keeping the path stable.
 register_and_open() {
     local title
-    title="$(printf '%s' "$1" | tr '\t\n' '  ')"
+    title="$(printf '%s' "$1" | tr '\r\t\n' '   ')"
     local target="$2"
     if [ -z "$title" ]; then
         usage
@@ -486,22 +617,84 @@ register_and_open() {
     fi
     mkdir -p "$ARTIFACT_FOLDER" || fail "could not make $ARTIFACT_FOLDER - check your home folder is writable"
 
-    if ! is_url "$target"; then
-        [ -f "$target" ] || fail "no such file: $target - check the path, or pass a URL"
-        case "$target" in
-            *.html | *.htm) ;;
-            *) fail "not an HTML file or a URL: $target - an artifact is a self-contained .html file or a link" ;;
-        esac
-        check_strict_csp "$target"
-        local stored_path
-        stored_path="$ARTIFACT_FOLDER/$(safe_name "$title").html"
-        if [ ! "$target" -ef "$stored_path" ]; then
-            cp "$target" "$stored_path" || fail "could not copy $target to $stored_path - check the disk and permissions"
+    local slug dest_dir stage_base stage_root staged_bundle timestamp
+    slug="$(safe_name "$title")"
+    dest_dir="$ARTIFACT_FOLDER/$slug"
+    if [ -L "$dest_dir" ]; then
+        fail "refusing to write through symlinked artifact folder: $dest_dir"
+    fi
+    if [ -e "$dest_dir" ] && [ ! -d "$dest_dir" ]; then
+        fail "artifact destination exists and is not a directory: $dest_dir"
+    fi
+    stage_base="$ARTIFACT_FOLDER"
+    case "$stage_base" in
+        -*) stage_base="./$stage_base" ;;
+    esac
+    timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+    if is_url "$target"; then
+        stage_root="$(mktemp -d "$stage_base/.stage.XXXXXX")" ||
+            fail "could not stage artifact in $ARTIFACT_FOLDER - check permissions"
+        _ARTIFACT_SWAP_STAGE="$stage_root"
+        staged_bundle="$stage_root/bundle"
+        mkdir "$staged_bundle" || fail "could not create staged folder in $ARTIFACT_FOLDER"
+        printf '# %s\n\nOpened: %s\n\n[%s](%s)\n' "$title" "$timestamp" "$title" "$target" > "$staged_bundle/index.md" ||
+            fail "could not write index.md for $title - check disk and permissions"
+        _artifact_install_staged_dir "$staged_bundle" "$dest_dir" "$stage_root"
+    else
+        local clean_target
+        clean_target="$(_owo_strip_trailing_slashes "$target")"
+        if [ -L "$clean_target" ] && [ -d "$clean_target" ]; then
+            fail "invalid artifact directory: $clean_target - symlinks are not allowed for artifact bundles"
         fi
-        target="$stored_path"
+        if [ -d "$clean_target" ]; then
+            if [ -d "$dest_dir" ] && [ "$clean_target" -ef "$dest_dir" ]; then
+                validate_bundle_dir "$clean_target" yes
+            else
+                validate_bundle_dir "$clean_target" no
+                local abs_src abs_folder
+                abs_src="$(CDPATH='' cd -P -- "$clean_target" && pwd)"
+                abs_folder="$(CDPATH='' cd -P -- "$ARTIFACT_FOLDER" && pwd)"
+                case "$abs_folder/" in
+                    "$abs_src/"*)
+                        fail "cannot bundle $clean_target because it contains artifact storage $ARTIFACT_FOLDER"
+                        ;;
+                esac
+                stage_root="$(mktemp -d "$stage_base/.stage.XXXXXX")" ||
+                    fail "could not stage artifact in $ARTIFACT_FOLDER - check permissions"
+                _ARTIFACT_SWAP_STAGE="$stage_root"
+                staged_bundle="$stage_root/bundle"
+                cp -RP -- "$clean_target" "$staged_bundle" ||
+                    fail "could not copy bundle $clean_target - check the disk and permissions"
+                validate_bundle_dir "$staged_bundle" yes
+                _artifact_install_staged_dir "$staged_bundle" "$dest_dir" "$stage_root"
+            fi
+            target="$dest_dir/index.html"
+        else
+            [ -f "$target" ] || fail "no such file: $target - check the path, or pass a URL or directory"
+            case "$(printf '%s' "$target" | tr 'A-Z' 'a-z')" in
+                *.html | *.htm) ;;
+                *) fail "not an HTML file, directory, or URL: $target - an artifact is an .html file, a folder with index.html, or a link" ;;
+            esac
+            check_strict_csp "$target"
+            local stored_path="$dest_dir/index.html"
+            if [ -e "$stored_path" ] && [ ! -L "$stored_path" ] && [ "$target" -ef "$stored_path" ]; then
+                :
+            else
+                stage_root="$(mktemp -d "$stage_base/.stage.XXXXXX")" ||
+                    fail "could not stage artifact in $ARTIFACT_FOLDER - check permissions"
+                _ARTIFACT_SWAP_STAGE="$stage_root"
+                staged_bundle="$stage_root/bundle"
+                mkdir "$staged_bundle" || fail "could not create staged folder in $ARTIFACT_FOLDER"
+                cp -- "$target" "$staged_bundle/index.html" ||
+                    fail "could not copy $target to $stored_path - check the disk and permissions"
+                _artifact_install_staged_dir "$staged_bundle" "$dest_dir" "$stage_root"
+            fi
+            target="$stored_path"
+        fi
     fi
 
-    printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$title" "$target" >> "$ARTIFACT_LOG" ||
+    printf '%s\t%s\t%s\n' "$timestamp" "$title" "$target" >> "$ARTIFACT_LOG" ||
         fail "could not write $ARTIFACT_LOG - check $ARTIFACT_FOLDER is writable"
     open_target "$title" "$target" quiet-repeat
 }
@@ -520,7 +713,7 @@ reopen_number() {
     entry="$(recent_artifacts | sed -n "${wanted_number}p")"
     if [ -z "$entry" ]; then
         if [ -z "$(recent_artifacts)" ]; then
-            fail "no artifacts yet - open one with: artifact.sh open \"<title>\" <url-or-html-file>"
+            fail "no artifacts yet - open one with: artifact.sh open \"<title>\" <url-or-html-or-dir>"
         fi
         fail "no artifact number $wanted_number - artifact list shows the numbers"
     fi
@@ -530,11 +723,22 @@ reopen_number() {
 list_artifacts() {
     local entries
     entries="$(recent_artifacts | head -n "$LIST_LENGTH")"
-    [ -n "$entries" ] || fail "no artifacts yet - open one with: artifact.sh open \"<title>\" <url-or-html-file>"
+    [ -n "$entries" ] || fail "no artifacts yet - open one with: artifact.sh open \"<title>\" <url-or-html-or-dir>"
     printf '%s\n' "$entries" | awk -F'\t' '{ printf "%2d  %s  %s\n", NR, substr($1, 1, 10), $2 }'
 }
 
-# Run on the laptop: fetches the host's latest.html over ssh and opens it here, as "<host> latest"
+_artifact_scp_is_not_found() {
+    case "${1:-}" in
+        *"No such file or directory"* | *"not found"* | *"does not exist"* | *"Not a directory"* | *"not a directory"*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Run on the laptop: fetches the host's latest folder bundle (or legacy latest.html) over ssh and opens it here
 pull_latest() {
     local host="$1"
     local title="$host latest"
@@ -543,22 +747,34 @@ pull_latest() {
     case "$stage_base" in
         -*) stage_base="./$stage_base" ;;
     esac
-    _PULL_STAGE_DIR="$(mktemp -d "$stage_base/.pull.XXXXXX")" || fail "could not stage pull in $ARTIFACT_FOLDER - check permissions"
-    trap 'if [ -n "${_PULL_STAGE_DIR:-}" ]; then rm -rf -- "$_PULL_STAGE_DIR"; fi' EXIT
+    _ARTIFACT_PULL_STAGE="$(mktemp -d "$stage_base/.pull.XXXXXX")" ||
+        fail "could not stage pull in $ARTIFACT_FOLDER - check permissions"
+    local staged_bundle="$_ARTIFACT_PULL_STAGE/bundle"
     local staged_copy
-    staged_copy="$_PULL_STAGE_DIR/$(safe_name "$title").html"
-    local first_error=""
-    if ! first_error="$(scp -q "$host:.owo/artifacts/latest.html" "$staged_copy" 2>&1)"; then
-        case "$first_error" in
-            *"No such file or directory"* | *"not found"* | *"does not exist"*)
-                scp -q "$host:context/artifacts/latest.html" "$staged_copy" ||
-                    fail "could not fetch latest.html from $host - check ssh $host works, and that an HTML artifact was opened there"
-                ;;
-            *)
-                [ -n "$first_error" ] && printf '%s\n' "$first_error" >&2
-                fail "could not fetch latest.html from $host - check ssh $host works, and that an HTML artifact was opened there"
-                ;;
-        esac
+    staged_copy="$_ARTIFACT_PULL_STAGE/$(safe_name "$title").html"
+    mkdir "$staged_bundle" || fail "could not create pull stage folder in $ARTIFACT_FOLDER - check permissions"
+
+    local first_error="" second_error=""
+    if first_error="$(scp -rq "$host:.owo/artifacts/latest/." "$staged_bundle" 2>&1)"; then
+        register_and_open "$title" "$staged_bundle"
+        return 0
+    fi
+    if ! _artifact_scp_is_not_found "$first_error"; then
+        [ -n "$first_error" ] && printf '%s\n' "$first_error" >&2
+        fail "could not fetch latest artifact from $host - check ssh $host works, and that an HTML artifact was opened there"
+    fi
+
+    if second_error="$(scp -q "$host:.owo/artifacts/latest.html" "$staged_copy" 2>&1)"; then
+        register_and_open "$title" "$staged_copy"
+        return 0
+    fi
+    if ! _artifact_scp_is_not_found "$second_error"; then
+        [ -n "$second_error" ] && printf '%s\n' "$second_error" >&2
+        fail "could not fetch latest artifact from $host - check ssh $host works, and that an HTML artifact was opened there"
+    fi
+
+    if ! scp -q "$host:context/artifacts/latest.html" "$staged_copy"; then
+        fail "could not fetch latest artifact from $host - check ssh $host works, and that an HTML artifact was opened there"
     fi
     register_and_open "$title" "$staged_copy"
 }
@@ -569,7 +785,7 @@ main() {
         open)
             if [ "$#" -ne 3 ]; then
                 usage
-                fail "open takes a title and a URL or HTML file"
+                fail "open takes a title and a URL, HTML file, or directory"
             fi
             register_and_open "$2" "$3"
             ;;
