@@ -1201,9 +1201,21 @@ exit 0
       ui: { notify: (msg, level) => cleanupNotices.push({ msg, level }) },
     });
     assert.ok(cleanupNotices.some((n) => n.msg.includes('failed=1')));
+    const progressNotice = cleanupNotices.find((n) =>
+      n.msg.includes('━━━━━━━━━━━━━━ Clean Slate Progress ━━━━━━━━━━━━━━'),
+    );
+    assert.ok(progressNotice, '/owo-drive must emit the ruled Clean Slate Progress block');
     assert.ok(
-      cleanupNotices.some((n) => n.msg.includes('Clean Slate Progress:') && n.msg.includes('Legend: █ closed')),
-      '/owo-drive must emit the 4-state progress bar',
+      progressNotice.msg.includes('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━') &&
+        progressNotice.msg.includes('🟩') &&
+        progressNotice.msg.includes('🟦') &&
+        progressNotice.msg.includes('🟨') &&
+        progressNotice.msg.includes('⬜') &&
+        progressNotice.msg.includes('Est Time:') &&
+        !progressNotice.msg.includes('%') &&
+        !progressNotice.msg.includes('│') &&
+        !/[█▓▒░]/.test(progressNotice.msg),
+      '/owo-drive must emit the ruled 4-state colored progress bar with Est Time and zero % or side borders',
     );
     const expectedOrphanWt = path.join(path.dirname(repoDir), '.worktrees', 'repo-309-cleanup-case');
     assert.equal(fs.existsSync(expectedOrphanWt), false, 'failed /owo-drive handoff must remove orphan worktree');
