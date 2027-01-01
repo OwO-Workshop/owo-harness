@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """Zero-dep Python 3.9 stateful PBT for tools/ticket/ownership.py."""
 
-from __future__ import annotations
-
-import argparse
 import contextlib
 from datetime import datetime, timedelta, timezone
 import io
@@ -17,24 +14,15 @@ from unittest import mock
 
 import ownership
 
-ACTORS = ("wrk-a@host/00000001", "wrk-b@host/00000002", "rogue@host/00000099")
+ACTORS = ("wrk-a@host/00000001", "wrk-b@host/00000002")
 DRIVERS = (None, "drv-1@host/00000010", "drv-2@host/00000020")
 ISSUES = (78, 79)
-
-
-def _ns(**kw):
-    base = dict(
-        issue=None, ttl=None, human=False, actor=None, driver=None, force=False, reason=None,
-        adopt_existing=False, json=False, repo="o/r", to=None, check=None, decision=None,
-        summary=None, verify_cmd=None, if_owned=False, renew=False, allow_closed_unclaimed=False,
-        gc=False, include_others=False, include_review_owed=False,
-    )
-    base.update(kw)
-    return argparse.Namespace(**base)
+PARSER = ownership.build_parser()
+SHRINK_EXCS = (AssertionError, TypeError, KeyError, ValueError, subprocess.CalledProcessError)
 
 
 def shrink_trace(ops, fails):
-    """Deterministically shrinks a failing op sequence via prefix binary search + drop."""
+    """Deterministically shrinks a failing op sequence via prefix search + single-drop."""
     best = list(ops)
     lo, hi = 1, len(best)
     while lo < hi:
@@ -50,7 +38,8 @@ def shrink_trace(ops, fails):
         for i in range(len(best)):
             cand = best[:i] + best[i + 1 :]
             if fails(cand):
-                best, changed = cand, True
+                best = cand
+                changed = True
                 break
     return best
 
@@ -103,11 +92,12 @@ class SimHarness:
             return {"login": "me"}
         if "pulls?state=" in path:
             return [[]]
-        if "issues?state=open" in path:
+        if "issues?state=open&per_page=100" in path and "--paginate" in args and "--slurp" in args:
             return [[self._row(v) for v in self.issues.values() if v["state"] == "open"]]
-        if "issues?state=closed&labels=ready-for-human" in path:
+        if "issues?state=closed&labels=ready-for-human&per_page=100" in path and "--paginate" in args and "--slurp" in args:
             self.review_queries += 1
-            return [[self._row(v) for v in self.issues.values() if v["state"] == "closed" and "ready-for-human" in v["labels"]]]
+            rows = [self._row(v) for v in self.issues.values() if v["state"] == "closed" and "ready-for-human" in v["labels"]]
+            return [rows]
         if "/issues/" in path:
             return self._row(self.issues[int(path.rsplit("/", 1)[1])])
         raise AssertionError(f"unexpected gh_api: {args}")
@@ -117,12 +107,46 @@ class SimHarness:
             self.gh_comments += 1
         return ""
 
+    def _dispatch(self, op):
+        kind = op[0]
+        if kind == "claim":
+            _, num, actor, drv, ttl, human = op
+            argv = ["claim", str(num), "--actor", actor, "--repo", "o/r"]
+            if human:
+                argv.append("--human")
+            else:
+                argv += ["--ttl", str(ttl)]
+            if drv is not None:
+                argv += ["--driver", drv]
+            ownership.cmd_claim(PARSER.parse_args(argv), "o/r", ["-R", "o/r"], "repos/o/r")
+        elif kind == "handoff":
+            _, num, drv, to_act, caller = op
+            argv = ["handoff", str(num), "--driver", drv, "--to", to_act, "--reason", "x", "--ttl", "60", "--repo", "o/r"]
+            if caller is not None:
+                argv += ["--actor", caller]
+            ownership.cmd_handoff(PARSER.parse_args(argv), "o/r", "repos/o/r")
+        elif kind == "renew":
+            ownership.cmd_renew(PARSER.parse_args(["renew", str(op[1]), "--actor", op[2], "--ttl", str(op[3]), "--repo", "o/r"]), "o/r")
+        elif kind == "release":
+            ownership.cmd_release(PARSER.parse_args(["release", str(op[1]), "--actor", op[2], "--repo", "o/r"]), "o/r", ["-R", "o/r"])
+        elif kind == "verify":
+            ownership.cmd_verify(PARSER.parse_args(["verify", str(op[1]), "--actor", op[2], "--repo", "o/r"]), "o/r", "repos/o/r")
+        elif kind == "survey":
+            argv = ["survey", "--repo", "o/r"] + (["--include-review-owed"] if op[1] else [])
+            ownership.cmd_survey(PARSER.parse_args(argv), "o/r", "repos/o/r")
+        elif kind == "who_gc":
+            ownership.cmd_who(PARSER.parse_args(["who", "--gc", "--repo", "o/r"]), "o/r", "repos/o/r")
+
     def run_trace(self, ops, w=None):
         model = {n: None for n in ISSUES}
         ancestors = {n: set() for n in ISSUES}
-        w = w if w is not None else {}
-        hit = lambda k: w.__setitem__(k, w.get(k, 0) + 1)
-        expired = lambda c: c is not None and self.now >= c["exp"]
+        witnesses = w if w is not None else {}
+
+        def hit(name):
+            witnesses[name] = witnesses.get(name, 0) + 1
+
+        def expired(claim):
+            return claim is not None and claim["exp"] is not None and self.now >= claim["exp"]
 
         env = {**os.environ, "OWO_CLAIM_REMOTE": self.bare, "OWO_ACTOR": ACTORS[0]}
         env.pop("OWO_ACTOR_TYPE", None)
@@ -133,48 +157,42 @@ class SimHarness:
             for idx, op in enumerate(ops):
                 kind = op[0]
                 if kind == "advance":
-                    self.now += timedelta(minutes=op[1]); continue
+                    self.now += timedelta(minutes=op[1])
+                    continue
                 if kind in ("close", "reopen"):
-                    self.issues[op[1]]["state"] = "closed" if kind == "close" else "open"
-                    self.issues[op[1]]["labels"] = ["ready-for-human"] if kind == "close" else ["runbook:02-workspace"]
+                    closed = kind == "close"
+                    self.issues[op[1]]["state"] = "closed" if closed else "open"
+                    self.issues[op[1]]["labels"] = ["ready-for-human"] if closed else ["runbook:02-workspace"]
                     continue
                 if kind == "toggle_pr":
-                    self.issues[op[1]]["is_pr"] = op[2]; continue
+                    self.issues[op[1]]["is_pr"] = op[2]
+                    continue
 
                 refs0, comments0, revq0 = self.remote_refs(), self.gh_comments, self.review_queries
                 out, err_buf, rc, msg = io.StringIO(), io.StringIO(), ownership.EXIT_OK, ""
                 try:
                     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err_buf):
-                        if kind == "claim":
-                            ownership.cmd_claim(_ns(issue=str(op[1]), actor=op[2], driver=op[3], ttl=str(op[4])), "o/r", ["-R", "o/r"], "repos/o/r")
-                        elif kind == "handoff":
-                            ownership.cmd_handoff(_ns(issue=str(op[1]), driver=op[2], to=op[3], reason="x", ttl="60", actor=op[4]), "o/r", "repos/o/r")
-                        elif kind == "renew":
-                            ownership.cmd_renew(_ns(issue=str(op[1]), actor=op[2], ttl=str(op[3])), "o/r")
-                        elif kind == "release":
-                            ownership.cmd_release(_ns(issue=str(op[1]), actor=op[2]), "o/r", ["-R", "o/r"])
-                        elif kind == "verify":
-                            ownership.cmd_verify(_ns(issue=str(op[1]), actor=op[2]), "o/r", "repos/o/r")
-                        elif kind == "survey":
-                            ownership.cmd_survey(_ns(include_review_owed=op[1]), "o/r", "repos/o/r")
-                        elif kind == "who_gc":
-                            ownership.cmd_who(_ns(gc=True), "o/r", "repos/o/r")
+                        self._dispatch(op)
                 except ownership.TicketError as err:
                     rc, msg = err.code, err.message
 
                 refs1 = self.remote_refs()
                 ctx = f"step {idx} op={op} rc={rc} msg={msg!r}"
                 if kind == "claim":
-                    _, num, actor, drv, ttl = op
+                    _, num, actor, drv, ttl, human = op
                     item, cur = self.issues[num], model[num]
-                    want = ownership.EXIT_INVALID if (item["is_pr"] or item["state"] != "open") else (
-                        ownership.EXIT_OK if (cur is None or cur["actor"] == actor or expired(cur)) else ownership.EXIT_CONFLICT
-                    )
+                    if item["is_pr"] or item["state"] != "open":
+                        want = ownership.EXIT_INVALID
+                    elif cur is None or cur["actor"] == actor or expired(cur):
+                        want = ownership.EXIT_OK
+                    else:
+                        want = ownership.EXIT_CONFLICT
                     assert rc == want, f"{ctx} want={want}"
                     if want == ownership.EXIT_OK:
                         epoch = 1 if cur is None else (cur["epoch"] if cur["actor"] == actor and not expired(cur) else cur["epoch"] + 1)
                         hit("claim_fresh" if cur is None else ("expired_reclaim" if cur["actor"] != actor else "claim_self"))
-                        model[num] = {"actor": actor, "driver": drv, "epoch": epoch, "exp": self.now + timedelta(minutes=ttl)}
+                        exp = None if human else self.now + timedelta(minutes=ttl)
+                        model[num] = {"actor": actor, "driver": drv, "epoch": epoch, "exp": exp, "human": human}
                         ancestors[num].add(actor)
                         saved = self.read_claim(num)
                         assert saved["actor"] == actor and saved["driver"] == drv and saved["lease_epoch"] == epoch, f"{ctx} {saved}"
@@ -188,12 +206,19 @@ class SimHarness:
                         hit("handoff_pr_denied" if item["is_pr"] else "handoff_closed_denied")
                     elif cur is None:
                         want = ownership.EXIT_LOST
+                    elif cur["human"]:
+                        want = ownership.EXIT_CONFLICT
+                        hit("handoff_human_denied")
                     else:
                         auth = (bool(cur["driver"]) and cur["driver"] == drv) or cur["actor"] == drv or (caller is not None and cur["actor"] == caller)
                         if not auth:
                             want = ownership.EXIT_CONFLICT
-                            hit("handoff_driverless_denied" if not cur["driver"] else "handoff_wrong_driver_denied")
-                            assert ("managed by driver" in msg) == bool(cur["driver"]), f"error wording mismatch: {ctx}"
+                            if cur["driver"]:
+                                hit("handoff_wrong_driver_denied")
+                                assert "managed by driver" in msg, f"wrong-driver wording: {ctx}"
+                            else:
+                                hit("handoff_driverless_denied")
+                                assert "no recorded driver" in msg and "managed by driver" not in msg, f"driverless wording: {ctx}"
                         elif expired(cur):
                             want = ownership.EXIT_LOST
                             hit("handoff_expired_denied")
@@ -202,7 +227,7 @@ class SimHarness:
                     assert rc == want and self.gh_comments == comments0, f"{ctx} want={want}"
                     if want == ownership.EXIT_OK:
                         hit("handoff_driverless_owner_ok" if not cur["driver"] else "handoff_ok")
-                        model[num] = {"actor": to_act, "driver": drv, "epoch": cur["epoch"] + 1, "exp": self.now + timedelta(minutes=60)}
+                        model[num] = {"actor": to_act, "driver": drv, "epoch": cur["epoch"] + 1, "exp": self.now + timedelta(minutes=60), "human": False}
                         ancestors[num].add(to_act)
                         saved = self.read_claim(num)
                         assert saved["actor"] == to_act and saved["driver"] == drv and saved["lease_epoch"] == model[num]["epoch"], f"{ctx} {saved}"
@@ -215,7 +240,9 @@ class SimHarness:
                     assert rc == want, f"{ctx} want={want}"
                     if want == ownership.EXIT_OK:
                         hit("renew_ok")
-                        cur["exp"] = self.now + timedelta(minutes=ttl)
+                        if not cur["human"]:
+                            cur["exp"] = self.now + timedelta(minutes=ttl)
+                            assert self.read_claim(num)["expires_at"] == ownership.format_iso(cur["exp"]), ctx
                     else:
                         assert refs1 == refs0, ctx
                 elif kind == "release":
@@ -259,7 +286,7 @@ class SimHarness:
                 elif kind == "who_gc":
                     assert rc == ownership.EXIT_OK, ctx
                     for n in ISSUES:
-                        if model[n] and self.issues[n]["state"] == "closed":
+                        if model[n] and (self.issues[n]["state"] != "open" or self.issues[n]["is_pr"]):
                             hit("who_gc_pruned")
                             model[n], ancestors[n] = None, set()
                             assert f"refs/owo/claims/{n}" not in refs1
@@ -267,30 +294,35 @@ class SimHarness:
                             assert f"refs/owo/claims/{n}" in refs1
 
 
-def gen_sequence(seed, length=22):
+def gen_sequence(seed, length=18):
     rng = random.Random(seed)
     ops = []
     for _ in range(length):
-        n, r = rng.choice(ISSUES), rng.random()
+        num = 78 if rng.random() < 0.88 else 79
+        r = rng.random()
         if r < 0.24:
-            ops.append(("claim", n, rng.choice(ACTORS), rng.choice(DRIVERS), rng.choice((15, 60))))
+            drv = rng.choice((None, None, DRIVERS[1], DRIVERS[2]))
+            ops.append(("claim", num, rng.choice(ACTORS), drv, 15, rng.random() < 0.20))
         elif r < 0.48:
-            ops.append(("handoff", n, rng.choice(DRIVERS[1:] + ACTORS[:1]), rng.choice(ACTORS), rng.choice((None, ACTORS[0], ACTORS[1]))))
-        elif r < 0.58:
-            ops.append(("renew", n, rng.choice(ACTORS), 60))
-        elif r < 0.66:
-            ops.append(("release", n, rng.choice(ACTORS)))
-        elif r < 0.74:
-            ops.append(("verify", n, rng.choice(ACTORS)))
-        elif r < 0.82:
-            ops.append(("advance", rng.choice((30, 90))))
-        elif r < 0.88:
-            ops.append(("close", n))
-        elif r < 0.92:
-            ops.append(("reopen", n))
-        elif r < 0.95:
-            ops.append(("toggle_pr", n, rng.choice((True, False))))
-        elif r < 0.98:
+            drv = rng.choice((DRIVERS[1], DRIVERS[2], ACTORS[0]))
+            to_act = rng.choice(ACTORS + (DRIVERS[1],))
+            caller = rng.choice((None, None, ACTORS[0], ACTORS[1]))
+            ops.append(("handoff", num, drv, to_act, caller))
+        elif r < 0.54:
+            ops.append(("renew", num, rng.choice(ACTORS), 60))
+        elif r < 0.59:
+            ops.append(("release", num, rng.choice(ACTORS)))
+        elif r < 0.68:
+            ops.append(("verify", num, rng.choice(ACTORS)))
+        elif r < 0.78:
+            ops.append(("advance", 65))
+        elif r < 0.85:
+            ops.append(("close", num))
+        elif r < 0.89:
+            ops.append(("reopen", num))
+        elif r < 0.93:
+            ops.append(("toggle_pr", num, rng.choice((True, False))))
+        elif r < 0.975:
             ops.append(("survey", rng.choice((False, True))))
         else:
             ops.append(("who_gc",))
@@ -298,85 +330,110 @@ def gen_sequence(seed, length=22):
 
 
 class OwnershipPbtTests(unittest.TestCase):
-    def _run_with_shrink(self, seed, ops, w):
-        def check(trace, witnesses=None):
-            sim = SimHarness()
-            try:
-                sim.run_trace(trace, w=witnesses)
-            finally:
-                sim.close()
-
+    def _check_trace(self, trace, witnesses=None):
+        sim = SimHarness()
         try:
-            check(ops, w)
-        except (AssertionError, TypeError, KeyError) as exc:
+            sim.run_trace(trace, w=witnesses)
+        finally:
+            sim.close()
+
+    def _run_with_shrink(self, seed, ops, witnesses):
+        try:
+            self._check_trace(ops, witnesses)
+        except SHRINK_EXCS as exc:
             def fails(cand):
                 try:
-                    check(cand)
+                    self._check_trace(cand)
                     return False
-                except (AssertionError, TypeError, KeyError):
+                except SHRINK_EXCS:
                     return True
 
             minimal = shrink_trace(ops, fails)
             self.fail(f"seed={seed} failed ({exc}); shrunk {len(ops)}->{len(minimal)}: {minimal}")
 
-    def test_stateful_sequences_preserve_invariants_and_reachability(self):
-        w = {}
-        guided = [
-            ("claim", 78, ACTORS[0], None, 30),
-            ("handoff", 78, DRIVERS[1], ACTORS[2], None),
-            ("handoff", 78, DRIVERS[1], ACTORS[1], ACTORS[0]),
-            ("verify", 78, ACTORS[0]),
-            ("handoff", 78, DRIVERS[2], ACTORS[2], None),
-            ("handoff", 78, DRIVERS[1], ACTORS[0], None),
-            ("renew", 78, ACTORS[0], 30),
-            ("advance", 60),
-            ("handoff", 78, DRIVERS[1], ACTORS[1], None),
-            ("claim", 78, ACTORS[1], DRIVERS[1], 60),
-            ("close", 78),
-            ("handoff", 78, DRIVERS[1], ACTORS[0], None),
-            ("survey", False),
-            ("survey", True),
-            ("who_gc",),
-            ("reopen", 78),
-            ("claim", 78, ACTORS[0], DRIVERS[1], 60),
-            ("toggle_pr", 78, True),
-            ("handoff", 78, DRIVERS[1], ACTORS[1], None),
-            ("toggle_pr", 78, False),
-            ("release", 78, ACTORS[0]),
-        ]
-        self._run_with_shrink("guided-0", guided, w)
-        for seed in range(1, 7):
-            self._run_with_shrink(seed, gen_sequence(seed), w)
+    def test_seeded_random_sequences_preserve_invariants_and_reachability(self):
+        witnesses = {}
+        for seed in range(1, 10):
+            self._run_with_shrink(seed, gen_sequence(seed), witnesses)
         required = (
             "claim_fresh", "handoff_ok", "handoff_driverless_denied",
             "handoff_wrong_driver_denied", "handoff_driverless_owner_ok",
-            "handoff_expired_denied", "handoff_closed_denied", "handoff_pr_denied",
+            "handoff_human_denied", "handoff_expired_denied",
+            "handoff_closed_denied", "handoff_pr_denied",
             "survey_preserved_closed_claim", "renew_ok", "release_ok",
             "verify_fenced", "expired_reclaim", "who_gc_pruned",
         )
-        missing = [k for k in required if w.get(k, 0) <= 0]
-        self.assertEqual(missing, [], f"zero reachability witnesses: {missing}; got={w}")
+        missing = [k for k in required if witnesses.get(k, 0) <= 0]
+        self.assertEqual(missing, [], f"zero random reachability witnesses: {missing}; got={witnesses}")
 
-    def test_deterministic_shrinker_minimizes_failing_trace(self):
-        padded = [
-            ("advance", 10), ("claim", 79, ACTORS[1], DRIVERS[1], 60),
-            ("claim", 78, ACTORS[0], None, 60), ("survey", False),
-            ("renew", 79, ACTORS[1], 60), ("handoff", 78, DRIVERS[1], ACTORS[2], None),
+    def test_deterministic_shrinker_minimizes_real_planted_regressions(self):
+        # Planted regression 1: driverless handoff bypass shrinks through SimHarness to 2 ops.
+        padded_handoff = [
+            ("advance", 10),
+            ("claim", 79, ACTORS[1], DRIVERS[1], 60, False),
+            ("claim", 78, ACTORS[0], None, 60, False),
+            ("survey", False),
+            ("handoff", 78, DRIVERS[1], ACTORS[1], None),
             ("release", 79, ACTORS[1]),
         ]
+        real_handoff = ownership.cmd_handoff
 
-        def planted_hijack(trace):
-            driverless = set()
-            for op in trace:
-                if op[0] == "claim" and op[3] is None:
-                    driverless.add(op[1])
-                elif op[0] == "handoff" and op[1] in driverless and op[4] is None:
-                    return True
-            return False
+        def buggy_handoff(args, explicit_repo, root):
+            if args.actor is None:
+                args = ownership.argparse.Namespace(**{**vars(args), "actor": ACTORS[0]})
+            return real_handoff(args, explicit_repo, root)
 
-        a = shrink_trace(padded, planted_hijack)
-        self.assertEqual(a, shrink_trace(padded, planted_hijack))
-        self.assertEqual(a, [("claim", 78, ACTORS[0], None, 60), ("handoff", 78, DRIVERS[1], ACTORS[2], None)])
+        cache1 = {}
+
+        def fails_bug1(cand):
+            key = tuple(cand)
+            if key not in cache1:
+                with mock.patch.object(ownership, "cmd_handoff", side_effect=buggy_handoff):
+                    try:
+                        self._check_trace(cand)
+                        cache1[key] = False
+                    except SHRINK_EXCS:
+                        cache1[key] = True
+            return cache1[key]
+
+        min1 = shrink_trace(padded_handoff, fails_bug1)
+        self.assertEqual(min1, shrink_trace(padded_handoff, fails_bug1))
+        self.assertEqual(min1, [("claim", 78, ACTORS[0], None, 60, False), ("handoff", 78, DRIVERS[1], ACTORS[1], None)])
+
+        # Planted regression 2: survey running gc_closed_claims shrinks through SimHarness to 3 ops.
+        padded_survey = [
+            ("claim", 79, ACTORS[1], DRIVERS[1], 60, False),
+            ("claim", 78, ACTORS[0], DRIVERS[1], 60, False),
+            ("renew", 78, ACTORS[0], 60),
+            ("close", 78),
+            ("survey", False),
+            ("release", 79, ACTORS[1]),
+        ]
+        real_survey = ownership.cmd_survey
+
+        def buggy_survey(args, explicit_repo, root):
+            raw = ownership.gh_api(f"{root}/issues?state=open&per_page=100", "--paginate", "--slurp")
+            open_nums = {r["number"] for r in ownership.flatten_pages(raw, "open") if "pull_request" not in r}
+            with ownership.GitClaimStore(explicit_repo) as store:
+                ownership.gc_closed_claims(store, store.fetch_all_claims(), open_nums)
+            return real_survey(args, explicit_repo, root)
+
+        cache2 = {}
+
+        def fails_bug2(cand):
+            key = tuple(cand)
+            if key not in cache2:
+                with mock.patch.object(ownership, "cmd_survey", side_effect=buggy_survey):
+                    try:
+                        self._check_trace(cand)
+                        cache2[key] = False
+                    except SHRINK_EXCS:
+                        cache2[key] = True
+            return cache2[key]
+
+        min2 = shrink_trace(padded_survey, fails_bug2)
+        self.assertEqual(min2, shrink_trace(padded_survey, fails_bug2))
+        self.assertEqual(min2, [("claim", 78, ACTORS[0], DRIVERS[1], 60, False), ("close", 78), ("survey", False)])
 
 
 if __name__ == "__main__":

@@ -87,10 +87,12 @@ case "$*" in
     fi
     exit 0
     ;;
-  *"issues?state=closed&labels=ready-for-human"*)
+  *"issues?state=closed&labels=ready-for-human&per_page=100"*"--paginate --slurp"*)
     [ -z "${FAIL_REVIEW_OWED:-}" ] || { echo "mock review-owed failed" >&2; exit 1; }
     if [ -n "${EMPTY_REVIEW_OWED:-}" ]; then
       printf '[]\n'
+    elif [ -n "${ZERO_REVIEW_OWED:-}" ]; then
+      printf '[[]]\n'
     elif [ -f "$FIXTURE/review_owed.json" ]; then
       cat "$FIXTURE/review_owed.json"
     else
@@ -201,7 +203,9 @@ JSON
       "assignees": [{"login": "me"}],
       "labels": [{"name": "ready-for-human"}],
       "closed_at": "2026-12-05T12:00:00Z"
-    },
+    }
+  ],
+  [
     {
       "number": 91,
       "state": "closed",
@@ -441,6 +445,14 @@ oid_exp=$(seed_claim_ref 78 '{"v":1,"issue":78,"actor":"wrk-a@host/00000001","ac
 expect "handoff rejects expired claim (exit 5)" 5 "expired" -- handoff 78 --driver "drv@host/00000001" --to "drv@host/00000001" --reason "late handoff" --repo o/r
 assert_eq "expired handoff leaves ref unchanged" "$(get_claim_oid 78)" "$oid_exp"
 
+oid_null_exp=$(seed_claim_ref 78 '{"v":1,"issue":78,"actor":"wrk-a@host/00000001","actor_type":"agent","driver":"drv@host/00000001","lease_epoch":1,"branch":"main","claimed_at":"2026-01-01T00:00:00Z","expires_at":null,"gh_user":"me"}')
+expect "handoff fails closed on agent claim with null expires_at (exit 5)" 5 "expired" -- handoff 78 --driver "drv@host/00000001" --to "drv@host/00000001" --reason "null exp" --repo o/r
+assert_eq "null expires_at handoff leaves ref unchanged" "$(get_claim_oid 78)" "$oid_null_exp"
+
+reset_fixture
+expect "human claim rejects handoff (exit 3)" 0 "type=human" -- claim 78 --human --actor "alice@mbp/hum00001" --repo o/r
+expect "handoff refuses human-owned claim (exit 3)" 3 "claimed by a human" -- handoff 78 --driver "alice@mbp/hum00001" --to "wrk-b@host/00000002" --actor "alice@mbp/hum00001" --reason "delegate" --repo o/r
+
 reset_fixture
 OWO_ACTOR="wrk-a@host/00000001" expect "claim before close/PR handoff tests" 0 "claimed #78" -- claim 78 --driver "drv@host/00000001" --repo o/r
 oid_open=$(get_claim_oid 78)
@@ -609,6 +621,13 @@ python3 - "$survey_rev_all_json" <<'PY' || { echo "FAIL survey --include-others 
 import json, sys
 d = json.loads(sys.argv[1])
 assert [r["number"] for r in d["review_owed"]] == [90, 91], d["review_owed"]
+PY
+
+survey_rev_zero_json=$(cd "$tmp/work" && ZERO_REVIEW_OWED=1 OWO_ACTOR="other-viewer@host/00000009" bash "$here/ticket.sh" survey --include-review-owed --repo o/r)
+python3 - "$survey_rev_zero_json" <<'PY' || { echo "FAIL survey --include-review-owed queried empty check"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["review_owed"] == [], d
 PY
 
 FAIL_REVIEW_OWED=1 expect "survey --include-review-owed fails closed on API error (exit 4)" 4 "GitHub command failed" -- survey --include-review-owed --repo o/r

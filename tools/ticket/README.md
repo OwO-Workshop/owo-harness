@@ -8,7 +8,7 @@ Mechanical GitHub issue CLI for `ticket-runbook` (`PROG-098`). Step 13 closing i
 tools/ticket/ticket.sh survey [--include-others] [--include-review-owed] [--repo <owner/repo>]
 tools/ticket/ticket.sh file --title <title> --body <body> [--check-contract] [--idempotency-key <key>] [--repo <owner/repo>]
 tools/ticket/ticket.sh claim <issue> [--ttl <5..480>] [--human] [--actor <id>] [--driver <id>] [--force --reason <why>] [--adopt-existing] [--json] [--repo <owner/repo>]
-tools/ticket/ticket.sh handoff <issue> --driver <id> --to <actor> --reason <why> [--actor <id>] [--check <cmd>] [--decision <text>] [--ttl <5..480>] [--json] [--repo <owner/repo>]
+tools/ticket/ticket.sh handoff <issue> --driver <id> --to <actor> --reason <why> [--actor <id>] [--check <cmd>] [--decision <text>] [--summary <text>] [--verify-cmd <cmd>] [--ttl <5..480>] [--json] [--repo <owner/repo>]
 tools/ticket/ticket.sh renew <issue> [--ttl <5..480>] [--actor <id>] [--json] [--repo <owner/repo>]
 tools/ticket/ticket.sh release <issue> [--actor <id>] [--force --reason <why>] [--json] [--repo <owner/repo>]
 tools/ticket/ticket.sh verify <issue> [--actor <id>] [--json] [--repo <owner/repo>]

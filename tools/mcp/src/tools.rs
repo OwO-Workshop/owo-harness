@@ -1585,6 +1585,10 @@ impl HarnessContext {
             }
         };
 
+        if subcommand != "survey" && args.contains_key("include_review_owed") {
+            return Err("'include_review_owed' is only valid for ticket survey".to_string());
+        }
+
         match subcommand {
             "file" => {
                 let title = args
