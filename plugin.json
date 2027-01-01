@@ -20,6 +20,7 @@
     "./skills/wipe-agent-context",
     "./skills/owo",
     "./skills/drive-to-clean-slate",
-    "./skills/explainer-video"
+    "./skills/explainer-video",
+    "./skills/research-leaders"
   ]
 }
