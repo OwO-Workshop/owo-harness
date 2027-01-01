@@ -2448,6 +2448,457 @@ cp -- "$f36/home/.owo/extensions/rules.md" "$f36/custom-codex/AGENTS.md"
 sc36_clean="$(printf '{"cwd":"%s"}' "$f36" | env -i HOME="$f36/home" CODEX_HOME="$f36/custom-codex" OWO_HOME="$f36/home/.owo" PLUGIN_ROOT="$f36/plugin" PATH="$base_clean_path" bash "$checks_script" codex)"
 check_eq "session-checks.sh codex emits {} when CODEX_HOME/AGENTS.md matches" "{}" "$sc36_clean"
 
+# ---------------------------------------------------------------------------
+# 37. Claude companion plugin SHA mismatch refresh, read-back, dry-run/offline, symlinks, and --doctor (#264)
+# ---------------------------------------------------------------------------
+make_companion_claude_stub() {
+    local stub_dir="$1"
+    local log_file="$2"
+    local repo_dir="$3"
+    mkdir -p -- "$stub_dir"
+
+    cat > "$stub_dir/claude" <<EOF
+#!/bin/bash
+set -euo pipefail
+printf 'claude %s\n' "\$*" >> "$log_file"
+repo_dir="$repo_dir"
+state_file="$stub_dir/plugins-state.json"
+cache_mkt="$stub_dir/cached-marketplace.json"
+installed_file="\$HOME/.claude/plugins/installed_plugins.json"
+
+if [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ] && [ "\$3" = "list" ]; then
+    printf '[{"name":"owo-harness","source":"directory","path":"%s","installLocation":"%s"}]\n' "\$repo_dir" "\$repo_dir"
+    exit 0
+fi
+
+if [ "\$1" = "plugin" ] && [ "\$2" = "marketplace" ] && [ "\$3" = "update" ]; then
+    cp -- "\$repo_dir/.claude-plugin/marketplace.json" "\$cache_mkt"
+    exit 0
+fi
+
+if [ "\$1" = "plugin" ] && [ "\$2" = "list" ]; then
+    cat -- "\$state_file"
+    exit 0
+fi
+
+if [ "\$1" = "plugin" ] && [ "\$2" = "update" ]; then
+    pid="\${3:-}"
+    if [ "\$pid" != "owo-harness@owo-harness" ]; then
+        printf 'Plugin %s is already at the latest version (1.3.2)\n' "\$pid"
+    fi
+    exit 0
+fi
+
+if [ "\$1" = "plugin" ] && [ "\$2" = "uninstall" ]; then
+    pid="\${3:-}"
+    if [ "\${MOCK_CLAUDE_FAIL_UNINSTALL:-}" = "\$pid" ]; then
+        echo "mock uninstall failed for \$pid" >&2
+        exit 1
+    fi
+    python3 - "\$installed_file" "\$state_file" "\$pid" <<'PY'
+import json, os, sys
+inst_p, state_p, pid = sys.argv[1:4]
+if os.path.isfile(inst_p):
+    with open(inst_p, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if isinstance(data, dict) and isinstance(data.get("plugins"), dict):
+        data["plugins"].pop(pid, None)
+        with open(inst_p, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+with open(state_p, encoding="utf-8") as fh:
+    state = json.load(fh)
+state = [item for item in state if item.get("id") != pid]
+with open(state_p, "w", encoding="utf-8") as fh:
+    json.dump(state, fh, indent=2)
+PY
+    exit 0
+fi
+
+if [ "\$1" = "plugin" ] && [ "\$2" = "install" ]; then
+    pid="\${3:-}"
+    if [ "\${MOCK_CLAUDE_FAIL_INSTALL_COMPANION:-}" = "\$pid" ]; then
+        echo "mock install failed for \$pid" >&2
+        exit 1
+    fi
+    mkt_src="\$cache_mkt"
+    if [ ! -f "\$mkt_src" ]; then
+        mkt_src="\$repo_dir/.claude-plugin/marketplace.json"
+    fi
+    python3 - "\$installed_file" "\$state_file" "\$mkt_src" "\$pid" "\${MOCK_CLAUDE_STALE_INSTALL_SHA:-}" "\${MOCK_CLAUDE_INSTALL_DISABLED:-0}" <<'PY'
+import json, os, sys
+inst_p, state_p, mkt_p, pid, override_sha, install_disabled = sys.argv[1:7]
+name = pid.split("@", 1)[0]
+sha = override_sha
+if not sha:
+    with open(mkt_p, encoding="utf-8") as fh:
+        mkt = json.load(fh)
+    for entry in mkt.get("plugins", []):
+        if entry.get("name") == name and isinstance(entry.get("source"), dict):
+            sha = entry["source"].get("sha", "")
+            break
+os.makedirs(os.path.dirname(inst_p), exist_ok=True)
+if os.path.isfile(inst_p):
+    with open(inst_p, encoding="utf-8") as fh:
+        data = json.load(fh)
+else:
+    data = {"version": 2, "plugins": {}}
+data.setdefault("plugins", {})[pid] = [
+    {
+        "scope": "user",
+        "version": "1.3.2",
+        "gitCommitSha": sha,
+    }
+]
+with open(inst_p, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+with open(state_p, encoding="utf-8") as fh:
+    state = json.load(fh)
+state = [item for item in state if item.get("id") != pid]
+state.append({
+    "id": pid,
+    "version": "1.3.2",
+    "scope": "user",
+    "enabled": install_disabled != "1",
+})
+with open(state_p, "w", encoding="utf-8") as fh:
+    json.dump(state, fh, indent=2)
+PY
+    exit 0
+fi
+
+exit 0
+EOF
+    chmod +x "$stub_dir/claude"
+}
+
+f37="$scratch_root/case-claude-companion-sha"
+mkdir -p -- "$f37/home/.claude/plugins" "$f37/home/.owo/extensions" "$f37/home/.owo/packs"
+IFS=$'\t' read -r mp37_bare mp37_work mp37_old_sha < <(make_upstream_pack "$f37" "mattpocock-skills" "claude-only")
+printf '\nUpdated skill guidance (same 1.3.2 semver).\n' >> "$mp37_work/skills/engineering/tdd/SKILL.md"
+mp37_new_sha="$(commit_all "$mp37_work" "Same-semver update to mattpocock-skills")"
+git -C "$mp37_work" push -q origin main
+
+IFS=$'\t' read -r pt37_bare pt37_work pt37_sha < <(make_upstream_pack "$f37" "ponytail" "ponytail")
+IFS=$'\t' read -r ex37_bare ex37_work ex37_sha < <(make_upstream_pack "$f37" "extra-pack" "markdown")
+make_harness_repo "$f37" "$f37/home/.owo/harness" "$mp37_new_sha" "$pt37_sha" "extra-pack|example/extra-pack|$ex37_sha" >/dev/null
+
+# Pre-populate cached clones so --offline can also run cleanly
+git clone -q "$mp37_bare" "$f37/home/.owo/packs/mattpocock-skills"
+git clone -q "$pt37_bare" "$f37/home/.owo/packs/ponytail"
+git clone -q "$ex37_bare" "$f37/home/.owo/packs/extra-pack"
+printf '## My rules\n- Companion SHA test.\n' > "$f37/home/.owo/extensions/rules.md"
+
+stub_log37="$f37/claude.log"
+make_companion_claude_stub "$f37/stubs" "$stub_log37" "$f37/home/.owo/harness"
+map37="mattpocock-skills=$mp37_bare,ponytail=$pt37_bare,extra-pack=$ex37_bare"
+pt37_upper="$(printf '%s' "$pt37_sha" | tr 'a-f' 'A-F')"
+
+# 37a. Stale same-semver mattpocock-skills, uppercase-matching ponytail, uninstalled extra-pack
+cat > "$f37/home/.claude/plugins/installed_plugins.json" <<EOF
+{
+  "version": 2,
+  "plugins": {
+    "owo-harness@owo-harness": [{"scope": "user", "version": "1.0.0"}],
+    "mattpocock-skills@owo-harness": [{"scope": "user", "version": "1.3.2", "gitCommitSha": "$mp37_old_sha"}],
+    "ponytail@owo-harness": [{"scope": "user", "version": "1.0.0", "gitCommitSha": "$pt37_upper"}]
+  }
+}
+EOF
+cat > "$f37/stubs/plugins-state.json" <<'EOF'
+[
+  {"id": "owo-harness@owo-harness", "version": "1.0.0", "scope": "user", "enabled": true},
+  {"id": "mattpocock-skills@owo-harness", "version": "1.3.2", "scope": "user", "enabled": true},
+  {"id": "ponytail@owo-harness", "version": "1.0.0", "scope": "user", "enabled": true}
+]
+EOF
+
+# Pre-sync --doctor catches stale SHA fail-closed and accepts uppercase matching neighbor
+set +e
+doc37_stale_out="$(env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc37_stale_rc=$?
+set -e
+check "--doctor fails on stale Claude companion gitCommitSha" [ "$doc37_stale_rc" -eq 1 ]
+check_contains "--doctor reports mattpocock-skills@owo-harness SHA mismatch" "mattpocock-skills@owo-harness" "$doc37_stale_out"
+check_contains "--doctor suggests run owo-sync on companion SHA mismatch" "run owo-sync" "$doc37_stale_out"
+check_contains "--doctor accepts uppercase matching SHA for ponytail@owo-harness" "OK    Claude companion plugin ponytail@owo-harness SHA matches pinned" "$doc37_stale_out"
+check_not_contains "--doctor ignores uninstalled extra-pack@owo-harness" "extra-pack@owo-harness" "$doc37_stale_out"
+
+# --dry-run prints planned refresh without mutating Claude state
+: > "$stub_log37"
+dry37_out="$(env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" \
+    "$owo_sync_bin" --dry-run 2>&1)"
+dry37_log="$(cat "$stub_log37")"
+check_contains "--dry-run prints planned refresh for stale companion plugin" "mattpocock-skills@owo-harness" "$dry37_out"
+check_not_contains "--dry-run emits zero claude uninstall calls" "claude plugin uninstall" "$dry37_log"
+check_not_contains "--dry-run emits zero claude install calls" "claude plugin install" "$dry37_log"
+check_contains "--dry-run leaves installed_plugins.json at old SHA" "$mp37_old_sha" "$(cat "$f37/home/.claude/plugins/installed_plugins.json")"
+
+# --offline skips remote Claude companion refresh cleanly (zero claude calls)
+: > "$stub_log37"
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    "$owo_sync_bin" --offline >/dev/null
+check_eq "--offline emits zero claude calls" "" "$(cat "$stub_log37")"
+check_contains "--offline leaves installed_plugins.json at old SHA" "$mp37_old_sha" "$(cat "$f37/home/.claude/plugins/installed_plugins.json")"
+
+# Real online sync refreshes stale mattpocock-skills@owo-harness via uninstall + install, skips matching ponytail and uninstalled extra-pack
+: > "$stub_log37"
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" \
+    "$owo_sync_bin" >/dev/null
+sync37_log="$(cat "$stub_log37")"
+check_contains "online sync uninstalls stale mattpocock-skills@owo-harness" \
+    "claude plugin uninstall mattpocock-skills@owo-harness" "$sync37_log"
+check_contains "online sync reinstalls stale mattpocock-skills@owo-harness" \
+    "claude plugin install mattpocock-skills@owo-harness" "$sync37_log"
+check_not_contains "online sync does not uninstall matching ponytail@owo-harness" \
+    "claude plugin uninstall ponytail@owo-harness" "$sync37_log"
+check_not_contains "online sync does not install matching ponytail@owo-harness" \
+    "claude plugin install ponytail@owo-harness" "$sync37_log"
+check_not_contains "online sync never installs uninstalled extra-pack@owo-harness" \
+    "extra-pack@owo-harness" "$sync37_log"
+check_contains "online sync updates installed_plugins.json gitCommitSha to new pinned SHA" \
+    "$mp37_new_sha" "$(cat "$f37/home/.claude/plugins/installed_plugins.json")"
+
+# Verify ordering: marketplace update -> uninstall -> install
+order37_ok=0
+python3 - "$stub_log37" <<'PY' && order37_ok=1 || true
+import sys
+lines = [line.strip() for line in open(sys.argv[1], encoding="utf-8") if line.strip()]
+i_mkt = lines.index("claude plugin marketplace update owo-harness")
+i_un = lines.index("claude plugin uninstall mattpocock-skills@owo-harness")
+i_in = lines.index("claude plugin install mattpocock-skills@owo-harness")
+assert i_mkt < i_un < i_in, lines
+PY
+check "marketplace update runs before companion uninstall and install" [ "$order37_ok" -eq 1 ]
+
+# Post-sync --doctor passes cleanly
+set +e
+doc37_ok_out="$(env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc37_ok_rc=$?
+set -e
+check "--doctor exits 0 after companion SHA refresh" [ "$doc37_ok_rc" -eq 0 ]
+check_contains "--doctor confirms mattpocock-skills@owo-harness SHA matches" \
+    "OK    Claude companion plugin mattpocock-skills@owo-harness SHA matches pinned $mp37_new_sha" "$doc37_ok_out"
+
+# Second sync with all SHAs matching emits zero companion uninstall/install calls
+: > "$stub_log37"
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" \
+    "$owo_sync_bin" >/dev/null
+sync37_noop_log="$(cat "$stub_log37")"
+check_not_contains "matching companion SHAs emit zero uninstall calls" "claude plugin uninstall" "$sync37_noop_log"
+check_not_contains "matching companion SHAs emit zero install calls" "claude plugin install" "$sync37_noop_log"
+
+# 37b. Missing gitCommitSha triggers --doctor FAIL and owo-sync refresh
+cat > "$f37/home/.claude/plugins/installed_plugins.json" <<EOF
+{
+  "version": 2,
+  "plugins": {
+    "owo-harness@owo-harness": [{"scope": "user", "version": "1.0.0"}],
+    "mattpocock-skills@owo-harness": [{"scope": "user", "version": "1.3.2"}],
+    "ponytail@owo-harness": [{"scope": "user", "version": "1.0.0", "gitCommitSha": "$pt37_sha"}]
+  }
+}
+EOF
+set +e
+doc37_miss_out="$(env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc37_miss_rc=$?
+set -e
+check "--doctor fails when companion gitCommitSha is missing" [ "$doc37_miss_rc" -eq 1 ]
+check_contains "--doctor names missing gitCommitSha" "gitCommitSha" "$doc37_miss_out"
+: > "$stub_log37"
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" \
+    "$owo_sync_bin" >/dev/null
+check_contains "online sync refreshes companion missing gitCommitSha" \
+    "claude plugin install mattpocock-skills@owo-harness" "$(cat "$stub_log37")"
+
+# 37c. Disabled stale companion plugin is preserved without reinstall or re-enable
+cat > "$f37/home/.claude/plugins/installed_plugins.json" <<EOF
+{
+  "version": 2,
+  "plugins": {
+    "owo-harness@owo-harness": [{"scope": "user", "version": "1.0.0"}],
+    "mattpocock-skills@owo-harness": [{"scope": "user", "version": "1.3.2", "gitCommitSha": "$mp37_old_sha"}],
+    "ponytail@owo-harness": [{"scope": "user", "version": "1.0.0", "gitCommitSha": "$pt37_sha"}]
+  }
+}
+EOF
+cat > "$f37/stubs/plugins-state.json" <<'EOF'
+[
+  {"id": "owo-harness@owo-harness", "version": "1.0.0", "scope": "user", "enabled": true},
+  {"id": "mattpocock-skills@owo-harness", "version": "1.3.2", "scope": "user", "enabled": false},
+  {"id": "ponytail@owo-harness", "version": "1.0.0", "scope": "user", "enabled": true}
+]
+EOF
+: > "$stub_log37"
+sync37_dis_out="$(env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" \
+    "$owo_sync_bin" 2>&1)"
+sync37_dis_log="$(cat "$stub_log37")"
+check_not_contains "disabled stale companion emits zero uninstall calls" \
+    "claude plugin uninstall mattpocock-skills@owo-harness" "$sync37_dis_log"
+check_not_contains "disabled stale companion emits zero install calls" \
+    "claude plugin install mattpocock-skills@owo-harness" "$sync37_dis_log"
+check_contains "disabled stale companion prints preserved-disabled message" "disabled" "$sync37_dis_out"
+check_contains "disabled stale companion remains at old SHA" "$mp37_old_sha" "$(cat "$f37/home/.claude/plugins/installed_plugins.json")"
+check_contains "disabled stale companion stays enabled=false" '"enabled": false' "$(cat "$f37/stubs/plugins-state.json")"
+
+# 37d. Stale post-install read-back fails closed
+cat > "$f37/stubs/plugins-state.json" <<'EOF'
+[
+  {"id": "owo-harness@owo-harness", "version": "1.0.0", "scope": "user", "enabled": true},
+  {"id": "mattpocock-skills@owo-harness", "version": "1.3.2", "scope": "user", "enabled": true},
+  {"id": "ponytail@owo-harness", "version": "1.0.0", "scope": "user", "enabled": true}
+]
+EOF
+set +e
+stale37_rb_out="$(env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    MOCK_CLAUDE_STALE_INSTALL_SHA="$mp37_old_sha" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" \
+    "$owo_sync_bin" 2>&1)"
+stale37_rb_rc=$?
+set -e
+check "stale post-install companion SHA read-back fails closed" [ "$stale37_rb_rc" -ne 0 ]
+check_contains "stale companion read-back error names mattpocock-skills@owo-harness" \
+    "mattpocock-skills@owo-harness" "$stale37_rb_out"
+check_contains "stale companion read-back error mentions gitCommitSha or read-back" \
+    "read-back" "$stale37_rb_out"
+
+# 37e. Symlinked, dangling-symlink, or corrupt installed_plugins.json and symlinked plugins dir fail closed
+cp -- "$f37/home/.claude/plugins/installed_plugins.json" "$f37/valid-installed.json"
+rm -f -- "$f37/home/.claude/plugins/installed_plugins.json"
+ln -s -- "$f37/valid-installed.json" "$f37/home/.claude/plugins/installed_plugins.json"
+mkdir -p -- "$f37/home/.gemini"
+
+set +e
+doc37_sym_out="$(env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc37_sym_rc=$?
+sync37_sym_out="$(env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" "$owo_sync_bin" 2>&1)"
+sync37_sym_rc=$?
+dry37_sym_out="$(env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" "$owo_sync_bin" --dry-run 2>&1)"
+dry37_sym_rc=$?
+set -e
+check "--doctor fails closed on symlinked installed_plugins.json" [ "$doc37_sym_rc" -eq 1 ]
+check_contains "--doctor symlink failure reports refusing symlink installed_plugins.json" \
+    "FAIL  could not inspect installed_plugins.json: refusing symlink" "$doc37_sym_out"
+check "sync fails closed on symlinked installed_plugins.json" [ "$sync37_sym_rc" -ne 0 ]
+check_contains "sync symlink failure reports refusing symlink" "refusing symlink" "$sync37_sym_out"
+check "sync preflight refuses symlinked installed_plugins.json before staging ~/.gemini plugins" \
+    [ ! -e "$f37/home/.gemini/config/plugins/owo-harness" ]
+check "--dry-run fails closed on symlinked installed_plugins.json" [ "$dry37_sym_rc" -ne 0 ]
+rm -rf -- "$f37/home/.gemini"
+
+# Dangling symlink at installed_plugins.json
+rm -f -- "$f37/home/.claude/plugins/installed_plugins.json"
+ln -s -- "$f37/does-not-exist.json" "$f37/home/.claude/plugins/installed_plugins.json"
+set +e
+doc37_dang_rc=0
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc37_dang_rc=$?
+sync37_dang_rc=0
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" "$owo_sync_bin" >/dev/null 2>&1 || sync37_dang_rc=$?
+set -e
+check "--doctor fails closed on dangling symlinked installed_plugins.json" [ "$doc37_dang_rc" -eq 1 ]
+check "sync fails closed on dangling symlinked installed_plugins.json" [ "$sync37_dang_rc" -ne 0 ]
+
+# Corrupt JSON at installed_plugins.json
+rm -f -- "$f37/home/.claude/plugins/installed_plugins.json"
+printf '{broken json\n' > "$f37/home/.claude/plugins/installed_plugins.json"
+set +e
+doc37_corrupt_rc=0
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc37_corrupt_rc=$?
+sync37_corrupt_rc=0
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" "$owo_sync_bin" >/dev/null 2>&1 || sync37_corrupt_rc=$?
+set -e
+check "--doctor fails closed on corrupt installed_plugins.json" [ "$doc37_corrupt_rc" -eq 1 ]
+check "sync fails closed on corrupt installed_plugins.json" [ "$sync37_corrupt_rc" -ne 0 ]
+
+# Symlinked ~/.claude/plugins directory
+rm -rf -- "$f37/home/.claude/plugins"
+mkdir -p -- "$f37/real-claude-plugins"
+cp -- "$f37/valid-installed.json" "$f37/real-claude-plugins/installed_plugins.json"
+ln -s -- "$f37/real-claude-plugins" "$f37/home/.claude/plugins"
+set +e
+doc37_symdir_out="$(env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" "$owo_sync_bin" --doctor 2>&1)"
+doc37_symdir_rc=$?
+sync37_symdir_rc=0
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" "$owo_sync_bin" >/dev/null 2>&1 || sync37_symdir_rc=$?
+set -e
+rm -f -- "$f37/home/.claude/plugins"
+mv -- "$f37/real-claude-plugins" "$f37/home/.claude/plugins"
+check "--doctor fails closed on symlinked ~/.claude/plugins" [ "$doc37_symdir_rc" -eq 1 ]
+check_contains "--doctor symlinked ~/.claude/plugins reports refusing symlink" \
+    "FAIL  could not inspect installed_plugins.json: refusing symlink" "$doc37_symdir_out"
+check "sync fails closed on symlinked ~/.claude/plugins" [ "$sync37_symdir_rc" -ne 0 ]
+
+# 37f. Multi-scope partial stale record & list-shaped installed_plugins.json
+cat > "$f37/home/.claude/plugins/installed_plugins.json" <<EOF
+{
+  "version": 2,
+  "plugins": {
+    "mattpocock-skills@owo-harness": [
+      {"scope": "user", "version": "1.3.2", "gitCommitSha": "$mp37_new_sha"},
+      {"scope": "project", "version": "1.3.2", "gitCommitSha": "$mp37_old_sha"}
+    ]
+  }
+}
+EOF
+set +e
+doc37_multi_rc=0
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc37_multi_rc=$?
+set -e
+check "--doctor catches stale SHA in multi-scope installed_plugins.json" [ "$doc37_multi_rc" -eq 1 ]
+
+cat > "$f37/home/.claude/plugins/installed_plugins.json" <<EOF
+{
+  "version": 1,
+  "plugins": [
+    {"id": "mattpocock-skills@owo-harness", "gitCommitSha": "$mp37_new_sha"}
+  ]
+}
+EOF
+set +e
+doc37_list_ok_rc=0
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" "$owo_sync_bin" --doctor >/dev/null 2>&1 || doc37_list_ok_rc=$?
+set -e
+check "--doctor supports list-shaped installed_plugins.json when SHA matches" [ "$doc37_list_ok_rc" -eq 0 ]
+
+# 37g. Disabled owo-harness@owo-harness does not block refreshing enabled stale companion plugin
+cat > "$f37/home/.claude/plugins/installed_plugins.json" <<EOF
+{
+  "version": 2,
+  "plugins": {
+    "owo-harness@owo-harness": [{"scope": "user", "version": "1.0.0"}],
+    "mattpocock-skills@owo-harness": [{"scope": "user", "version": "1.3.2", "gitCommitSha": "$mp37_old_sha"}],
+    "ponytail@owo-harness": [{"scope": "user", "version": "1.0.0", "gitCommitSha": "$pt37_sha"}]
+  }
+}
+EOF
+cat > "$f37/stubs/plugins-state.json" <<'EOF'
+[
+  {"id": "owo-harness@owo-harness", "version": "1.0.0", "scope": "user", "enabled": false},
+  {"id": "mattpocock-skills@owo-harness", "version": "1.3.2", "scope": "user", "enabled": true},
+  {"id": "ponytail@owo-harness", "version": "1.0.0", "scope": "user", "enabled": true}
+]
+EOF
+: > "$stub_log37"
+env -i HOME="$f37/home" PATH="$f37/stubs:$base_clean_path" \
+    OWO_SYNC_UPSTREAM_MAP="$map37" \
+    "$owo_sync_bin" >/dev/null
+sync37_core_dis_log="$(cat "$stub_log37")"
+check_not_contains "disabled owo-harness emits zero update calls for owo-harness@owo-harness" \
+    "claude plugin update owo-harness@owo-harness" "$sync37_core_dis_log"
+check_contains "disabled owo-harness still refreshes enabled stale mattpocock-skills@owo-harness" \
+    "claude plugin install mattpocock-skills@owo-harness" "$sync37_core_dis_log"
+check_contains "disabled owo-harness companion refresh updates installed_plugins.json SHA" \
+    "$mp37_new_sha" "$(cat "$f37/home/.claude/plugins/installed_plugins.json")"
+
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
     exit 1
