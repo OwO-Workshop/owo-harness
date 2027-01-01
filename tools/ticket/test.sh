@@ -87,6 +87,17 @@ case "$*" in
     fi
     exit 0
     ;;
+  *"issues?state=closed&labels=ready-for-human"*)
+    [ -z "${FAIL_REVIEW_OWED:-}" ] || { echo "mock review-owed failed" >&2; exit 1; }
+    if [ -n "${EMPTY_REVIEW_OWED:-}" ]; then
+      printf '[]\n'
+    elif [ -f "$FIXTURE/review_owed.json" ]; then
+      cat "$FIXTURE/review_owed.json"
+    else
+      printf '[[]]\n'
+    fi
+    exit 0
+    ;;
   *"issues?state=open"*)
     if [ -n "${EMPTY_RESPONSE:-}" ]; then
       printf '[]\n'
@@ -173,6 +184,43 @@ reset_fixture() {
       "user": {"login": "me"},
       "assignees": [],
       "labels": [],
+      "pull_request": {}
+    }
+  ]
+]
+JSON
+  cat > "$FIXTURE/review_owed.json" <<'JSON'
+[
+  [
+    {
+      "number": 90,
+      "state": "closed",
+      "title": "My closed review-owed issue",
+      "html_url": "https://github.com/o/r/issues/90",
+      "user": {"login": "me"},
+      "assignees": [{"login": "me"}],
+      "labels": [{"name": "ready-for-human"}],
+      "closed_at": "2026-12-05T12:00:00Z"
+    },
+    {
+      "number": 91,
+      "state": "closed",
+      "title": "Other author closed review-owed issue",
+      "html_url": "https://github.com/o/r/issues/91",
+      "user": {"login": "other"},
+      "assignees": [],
+      "labels": [{"name": "ready-for-human"}],
+      "closed_at": "2026-12-06T12:00:00Z"
+    },
+    {
+      "number": 92,
+      "state": "closed",
+      "title": "Closed PR labeled ready-for-human",
+      "html_url": "https://github.com/o/r/pull/92",
+      "user": {"login": "me"},
+      "assignees": [],
+      "labels": [{"name": "ready-for-human"}],
+      "closed_at": "2026-12-06T13:00:00Z",
       "pull_request": {}
     }
   ]
@@ -363,7 +411,9 @@ assert_eq "forced release deletes ref" "$(get_claim_oid 78)" ""
 reset_fixture
 OWO_ACTOR="wrk-a@host/00000001" expect "worker claims under driver" 0 "claimed #78" -- claim 78 --driver "drv@host/00000001" --repo o/r
 : > "$FAKE_LOG"
+oid_managed=$(get_claim_oid 78)
 expect "unauthorized driver rejected on handoff" 3 "managed by driver" -- handoff 78 --driver "rogue@host/99999999" --to "rogue@host/99999999" --reason "hijack" --repo o/r
+assert_eq "rejected wrong-driver handoff leaves ref unchanged" "$(get_claim_oid 78)" "$oid_managed"
 expect "driver handoff succeeds" 0 "handed off #78 from=wrk-a@host/00000001 to=drv@host/00000001 driver=drv@host/00000001 epoch=2" -- handoff 78 --driver "drv@host/00000001" --to "drv@host/00000001" --reason "merge train" --repo o/r
 assert_log_lacks "handoff posts no GH comment" "issue comment"
 OWO_ACTOR="wrk-a@host/00000001" expect "old subagent fenced on step after handoff" 5 "claim lost" -- step 78 5 --repo o/r
@@ -371,6 +421,33 @@ OWO_ACTOR="wrk-a@host/00000001" expect "old subagent fenced on tick after handof
 OWO_ACTOR="wrk-a@host/00000001" expect "old subagent fenced on renew after handoff" 5 "claim lost" -- renew 78 --repo o/r
 OWO_ACTOR="wrk-a@host/00000001" expect "old subagent fenced on release after handoff" 5 "claim lost" -- release 78 --repo o/r
 OWO_ACTOR="drv@host/00000001" expect "driver verifies ownership after handoff" 0 "verify OK #78" -- verify 78 --repo o/r
+
+# 6b. Driverless handoff hijack rejected (distinct wording), owner --actor / --driver allowed, expired (5), closed/PR (2)
+reset_fixture
+OWO_ACTOR="wrk-a@host/00000001" expect "driverless claim succeeds" 0 "claimed #78" -- claim 78 --repo o/r
+oid_driverless=$(get_claim_oid 78)
+expect "rogue driverless handoff rejected with driverless wording (exit 3)" 3 "no recorded driver" -- handoff 78 --driver "rogue@host/99999999" --to "rogue@host/99999999" --reason "hijack" --repo o/r
+assert_eq "rejected driverless handoff leaves ref unchanged" "$(get_claim_oid 78)" "$oid_driverless"
+OWO_ACTOR="wrk-a@host/00000001" expect "legit owner still verifies after rejected rogue handoff" 0 "verify OK #78" -- verify 78 --repo o/r
+expect "owner hands off driverless claim via --actor" 0 "handed off #78 from=wrk-a@host/00000001 to=drv@host/00000001 driver=drv@host/00000001 epoch=2" -- handoff 78 --driver "drv@host/00000001" --to "drv@host/00000001" --actor "wrk-a@host/00000001" --reason "delegate" --repo o/r
+OWO_ACTOR="wrk-a@host/00000001" expect "old owner fenced after --actor handoff" 5 "claim lost" -- verify 78 --repo o/r
+
+reset_fixture
+OWO_ACTOR="wrk-a@host/00000001" expect "driverless claim for self-driver handoff" 0 "claimed #78" -- claim 78 --repo o/r
+expect "owner hands off driverless claim via --driver <owner>" 0 "handed off #78 from=wrk-a@host/00000001 to=wrk-b@host/00000002 driver=wrk-a@host/00000001 epoch=2" -- handoff 78 --driver "wrk-a@host/00000001" --to "wrk-b@host/00000002" --reason "subagent" --repo o/r
+
+reset_fixture
+oid_exp=$(seed_claim_ref 78 '{"v":1,"issue":78,"actor":"wrk-a@host/00000001","actor_type":"agent","driver":"drv@host/00000001","lease_epoch":1,"branch":"main","claimed_at":"2020-01-01T00:00:00Z","expires_at":"2020-01-01T01:00:00Z","gh_user":"me"}')
+expect "handoff rejects expired claim (exit 5)" 5 "expired" -- handoff 78 --driver "drv@host/00000001" --to "drv@host/00000001" --reason "late handoff" --repo o/r
+assert_eq "expired handoff leaves ref unchanged" "$(get_claim_oid 78)" "$oid_exp"
+
+reset_fixture
+OWO_ACTOR="wrk-a@host/00000001" expect "claim before close/PR handoff tests" 0 "claimed #78" -- claim 78 --driver "drv@host/00000001" --repo o/r
+oid_open=$(get_claim_oid 78)
+ISSUE_STATE=closed expect "handoff rejects closed issue (exit 2)" 2 "is closed" -- handoff 78 --driver "drv@host/00000001" --to "drv@host/00000001" --reason "after close" --repo o/r
+assert_eq "closed-issue handoff leaves ref unchanged" "$(get_claim_oid 78)" "$oid_open"
+ISSUE_IS_PR=1 expect "handoff rejects pull request (exit 2)" 2 "pull request" -- handoff 78 --driver "drv@host/00000001" --to "drv@host/00000001" --reason "pr target" --repo o/r
+assert_eq "PR handoff leaves ref unchanged" "$(get_claim_oid 78)" "$oid_open"
 
 # 7. step/tick: unclaimed/foreign exit 3, owner auto-renews lease via CAS, GitHub reassignment exit 5
 reset_fixture
@@ -495,10 +572,11 @@ FAKE_FAIL=1 expect "gh failure exits 4" 4 "GitHub command failed" -- claim 78 --
 OWO_CLAIM_REMOTE="/nonexistent/owo-missing-remote.git" expect "git transport failure exits 4" 4 "git" -- claim 78 --actor "bot-a@host/00000001" --repo o/r
 EMPTY_RESPONSE=1 expect "empty survey pages exit 4" 4 "missing issue pages" -- survey --repo o/r
 
-# 12. who --gc & survey (1-RTT fetch + closed-issue GC + blocked computation)
+# 12. who --gc & read-only survey (1-RTT fetch, zero ref mutations, opt-in --include-review-owed)
 reset_fixture
 OWO_ACTOR="bot-a@host/00000001" expect "claim #78 for survey/who" 0 "claimed #78" -- claim 78 --repo o/r
-seed_claim_ref 99 '{"v":1,"issue":99,"actor":"old@host/00000099","actor_type":"agent","driver":null,"lease_epoch":1,"branch":"main","claimed_at":"2026-12-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","gh_user":"me"}' >/dev/null
+closed_oid_99=$(seed_claim_ref 99 '{"v":1,"issue":99,"actor":"old@host/00000099","actor_type":"agent","driver":null,"lease_epoch":1,"branch":"main","claimed_at":"2026-12-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","gh_user":"me"}')
+: > "$FAKE_LOG"
 survey_json=$(cd "$tmp/work" && OWO_ACTOR="other-viewer@host/00000009" bash "$here/ticket.sh" survey --repo o/r)
 python3 - "$survey_json" <<'PY' || { echo "FAIL survey JSON check"; failures=$((failures + 1)); }
 import json, sys
@@ -509,9 +587,35 @@ assert [p["number"] for p in d["prs"]] == [81]
 assert d["issues"][0]["blocked"] is True
 assert d["issues"][0]["claim"]["actor"] == "bot-a@host/00000001"
 assert d["issues"][0]["claim"]["expired"] is False
-assert d["pruned_claims"] == [99], d["pruned_claims"]
+assert d["pruned_claims"] == [], d["pruned_claims"]
+assert "review_owed" not in d, d
 PY
-assert_eq "survey pruned closed claim #99" "$(get_claim_oid 99)" ""
+assert_log_lacks "default survey issues zero closed-issue API calls" "state=closed"
+assert_eq "survey leaves closed claim #99 intact" "$(get_claim_oid 99)" "$closed_oid_99"
+
+survey_rev_json=$(cd "$tmp/work" && OWO_ACTOR="other-viewer@host/00000009" bash "$here/ticket.sh" survey --include-review-owed --repo o/r)
+python3 - "$survey_rev_json" <<'PY' || { echo "FAIL survey --include-review-owed authored check"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["pruned_claims"] == [], d["pruned_claims"]
+assert [r["number"] for r in d["review_owed"]] == [90], d["review_owed"]
+assert d["review_owed"][0]["author"] == "me"
+assert d["review_owed"][0]["closed_at"] == "2026-12-05T12:00:00Z"
+PY
+assert_eq "survey --include-review-owed leaves closed claim #99 intact" "$(get_claim_oid 99)" "$closed_oid_99"
+
+survey_rev_all_json=$(cd "$tmp/work" && OWO_ACTOR="other-viewer@host/00000009" bash "$here/ticket.sh" survey --include-others --include-review-owed --repo o/r)
+python3 - "$survey_rev_all_json" <<'PY' || { echo "FAIL survey --include-others --include-review-owed check"; failures=$((failures + 1)); }
+import json, sys
+d = json.loads(sys.argv[1])
+assert [r["number"] for r in d["review_owed"]] == [90, 91], d["review_owed"]
+PY
+
+FAIL_REVIEW_OWED=1 expect "survey --include-review-owed fails closed on API error (exit 4)" 4 "GitHub command failed" -- survey --include-review-owed --repo o/r
+EMPTY_REVIEW_OWED=1 expect "survey --include-review-owed fails closed on empty pages (exit 4)" 4 "missing closed ready-for-human" -- survey --include-review-owed --repo o/r
+
+expect "who --gc prunes closed issue claim #99" 0 "pruned closed claims: #99" -- who --gc --repo o/r
+assert_eq "who --gc deleted closed claim #99" "$(get_claim_oid 99)" ""
 
 seed_claim_ref 98 '{"v":1,"issue":98,"actor":"old@host/00000098","actor_type":"agent","driver":null,"lease_epoch":1,"branch":"main","claimed_at":"2026-12-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","gh_user":"me"}' >/dev/null
 expect "who --gc prunes closed issue claim #98" 0 "pruned closed claims: #98" -- who --gc --repo o/r

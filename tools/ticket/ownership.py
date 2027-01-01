@@ -729,11 +729,20 @@ def cmd_survey(args, explicit_repo, root):
         raise TicketError(EXIT_TRANSPORT, "missing issue pages from GitHub")
     rows = flatten_pages(raw, "open issues")
 
-    open_issue_nums = {row["number"] for row in rows if "pull_request" not in row and isinstance(row.get("number"), int)}
+    review_owed_rows = None
+    if args.include_review_owed:
+        raw_review = gh_api(
+            f"{root}/issues?state=closed&labels=ready-for-human&per_page=100",
+            "--paginate",
+            "--slurp",
+        )
+        if not isinstance(raw_review, list) or not raw_review:
+            raise TicketError(EXIT_TRANSPORT, "missing closed ready-for-human issue pages from GitHub")
+        review_owed_rows = flatten_pages(raw_review, "closed ready-for-human issues")
+
     now = utc_now()
     with GitClaimStore(explicit_repo) as store:
         claims = store.fetch_all_claims()
-        pruned = gc_closed_claims(store, claims, open_issue_nums)
 
     result = {
         "login": login,
@@ -741,7 +750,8 @@ def cmd_survey(args, explicit_repo, root):
         "scope": "all" if args.include_others else "authored",
         "issues": [],
         "prs": [],
-        "pruned_claims": pruned,
+        # survey stays strictly read-only to match MCP read-only policy; closed-claim GC lives in `who --gc`.
+        "pruned_claims": [],
     }
     for row in rows:
         author = (row.get("user") or {}).get("login", "")
@@ -776,6 +786,29 @@ def cmd_survey(args, explicit_repo, root):
         if kind == "issues":
             entry["claim"] = claim_info
         result[kind].append(entry)
+    if review_owed_rows is not None:
+        review_owed = []
+        for row in review_owed_rows:
+            if "pull_request" in row:
+                continue
+            author = (row.get("user") or {}).get("login", "")
+            if not args.include_others and author != login:
+                continue
+            num = row.get("number")
+            if isinstance(num, bool) or not isinstance(num, int):
+                raise TicketError(EXIT_TRANSPORT, "invalid issue number in closed ready-for-human issues")
+            review_owed.append(
+                {
+                    "number": num,
+                    "title": row.get("title", ""),
+                    "url": row.get("html_url", ""),
+                    "author": author,
+                    "assignees": owners(row),
+                    "labels": label_names(row),
+                    "closed_at": row.get("closed_at"),
+                }
+            )
+        result["review_owed"] = review_owed
     print(json.dumps(result))
 
 
@@ -991,7 +1024,7 @@ def cmd_claim(args, explicit_repo, flags, root):
     print(f"claimed #{issue} actor={my_actor} type={actor_type} epoch={lease_epoch} expires={exp_label}")
 
 
-def cmd_handoff(args, explicit_repo):
+def cmd_handoff(args, explicit_repo, root):
     issue = validate_issue(args.issue)
     check_local_markdown_tracker(explicit_repo)
     driver = validate_actor(args.driver, "--driver")
@@ -1010,6 +1043,12 @@ def cmd_handoff(args, explicit_repo):
     ttl = resolve_ttl(args.ttl, "agent")
     caller_actor = resolve_actor(args.actor) if args.actor is not None else None
 
+    row = get_issue(root, issue)
+    if "pull_request" in row:
+        raise TicketError(EXIT_INVALID, f"#{issue} is a pull request, not an issue")
+    if str(row.get("state", "")).lower() != "open":
+        raise TicketError(EXIT_INVALID, f"#{issue} is closed")
+
     now = utc_now()
     with GitClaimStore(explicit_repo) as store:
         observed_oid, existing = store.fetch_claim(issue)
@@ -1019,10 +1058,26 @@ def cmd_handoff(args, explicit_repo):
             raise TicketError(EXIT_CONFLICT, f"#{issue} is claimed by a human ({existing.get('actor')}); use --force on claim")
         recorded_driver = existing.get("driver")
         current_actor = existing.get("actor")
-        if recorded_driver and recorded_driver != driver and current_actor != driver and current_actor != caller_actor:
+        authorized = (
+            (bool(recorded_driver) and recorded_driver == driver)
+            or current_actor == driver
+            or (caller_actor is not None and current_actor == caller_actor)
+        )
+        if not authorized:
+            if not recorded_driver:
+                raise TicketError(
+                    EXIT_CONFLICT,
+                    f"#{issue} has no recorded driver (claimed by '{current_actor}'); "
+                    f"pass --actor '{current_actor}' as owner or use --force on claim",
+                )
             raise TicketError(
                 EXIT_CONFLICT,
                 f"#{issue} is managed by driver '{recorded_driver}', not '{driver}'",
+            )
+        if is_claim_expired(existing, now):
+            raise TicketError(
+                EXIT_LOST,
+                f"claim lost: lease on #{issue} expired at {existing.get('expires_at')}; re-claim first",
             )
         new_epoch = int(existing.get("lease_epoch", 1)) + 1
         claimed_at_iso = format_iso(now)
@@ -1332,6 +1387,7 @@ def build_parser():
 
     p_survey = sub.add_parser("survey")
     p_survey.add_argument("--include-others", action="store_true")
+    p_survey.add_argument("--include-review-owed", action="store_true")
     p_survey.add_argument("--repo", default=None)
 
     p_file = sub.add_parser("file")
@@ -1421,7 +1477,7 @@ def main():
     elif args.command == "claim":
         cmd_claim(args, explicit_repo, flags, root)
     elif args.command == "handoff":
-        cmd_handoff(args, explicit_repo)
+        cmd_handoff(args, explicit_repo, root)
     elif args.command == "renew":
         cmd_renew(args, explicit_repo)
     elif args.command == "release":

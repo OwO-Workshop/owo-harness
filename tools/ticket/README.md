@@ -5,10 +5,10 @@ Mechanical GitHub issue CLI for `ticket-runbook` (`PROG-098`). Step 13 closing i
 ## Usage
 
 ```sh
-tools/ticket/ticket.sh survey [--include-others] [--repo <owner/repo>]
+tools/ticket/ticket.sh survey [--include-others] [--include-review-owed] [--repo <owner/repo>]
 tools/ticket/ticket.sh file --title <title> --body <body> [--check-contract] [--idempotency-key <key>] [--repo <owner/repo>]
 tools/ticket/ticket.sh claim <issue> [--ttl <5..480>] [--human] [--actor <id>] [--driver <id>] [--force --reason <why>] [--adopt-existing] [--json] [--repo <owner/repo>]
-tools/ticket/ticket.sh handoff <issue> --driver <id> --to <actor> --reason <why> [--check <cmd>] [--decision <text>] [--ttl <5..480>] [--json] [--repo <owner/repo>]
+tools/ticket/ticket.sh handoff <issue> --driver <id> --to <actor> --reason <why> [--actor <id>] [--check <cmd>] [--decision <text>] [--ttl <5..480>] [--json] [--repo <owner/repo>]
 tools/ticket/ticket.sh renew <issue> [--ttl <5..480>] [--actor <id>] [--json] [--repo <owner/repo>]
 tools/ticket/ticket.sh release <issue> [--actor <id>] [--force --reason <why>] [--json] [--repo <owner/repo>]
 tools/ticket/ticket.sh verify <issue> [--actor <id>] [--json] [--repo <owner/repo>]
@@ -33,13 +33,13 @@ python3 tools/ticket/audit-metrics.py [--repo-dir <path>] [--audit-dir <path>] [
 - **Actor identity & TTLs:** Auto-resolves `actor` from `--actor` -> `OWO_ACTOR` -> `<handle>@<host>/<sess8>` (`OWO_HANDLE` -> `BRANCH_HANDLE` in `$OWO_HOME/machine.env` -> `$USER`; lowercase `[a-z0-9._@/-]`, never raw home paths). Agent leases default to `60` minutes (`--ttl 5..480` or `OWO_CLAIM_TTL`). Human claims (`--human`) have `expires_at: null` (indefinite, never auto-expired); `--human` is rejected when `OWO_ACTOR_TYPE=agent`.
 - **Pre-flight & atomic rollback:** `claim` checks that `#<N>` is an open GitHub issue, not labeled `ready-for-human`, not assigned to another GitHub login, and has no open PR, merged PR, or unmerged remote branch matching `^[^/]+/0*<N>(-|$)` or `Refs|Closes|Fixes|Resolves #<N>` (unless `--adopt-existing` or `--force --reason`). A merged-PR conflict exits `3` and names the PR number and merge commit SHA. Expired reclaim, `--adopt-existing`, and `--force` print `takeover-forensics:` on stderr. If post-CAS GitHub projection (`gh issue edit` / audit comment) fails, `refs/owo/claims/<N>` rolls back via CAS before exiting `4`.
 - **Handoff, renewal & auto-release:**
-  - `handoff` transfers ownership (e.g., Mode 2 merge train), increments `lease_epoch`, fences the previous subagent (`exit 5`), and persists `handoff_reason` plus optional `handoff_check` / `handoff_decision` on the claim JSON. Ordinary handoff posts no issue comment.
+  - `handoff` transfers ownership (e.g., Mode 2 merge train), requires an open non-PR issue (`exit 2` if closed or a PR) with a non-expired agent claim (`exit 5` if expired or unclaimed), and authorizes only the recorded managing `--driver` or the current claim owner (via `--driver <owner>` or `--actor <owner>`, rejecting unauthorized or driverless takeovers with `exit 3`). On success it increments `lease_epoch`, fences the previous subagent (`exit 5`), and persists `handoff_reason` plus optional `handoff_check` / `handoff_decision` on the claim JSON. Ordinary handoff posts no issue comment.
   - `file --idempotency-key` returns the existing authored issue URL when the marker and title match, or exits `3` on title mismatch. `--check-contract` requires non-empty `## Outcome`, `## Scope`, `## Acceptance`, and `## Evidence`.
   - `step` and `tick` verify ownership first (`exit 5` if lost/fenced, `exit 3` if unclaimed/foreign) and auto-renew the lease via CAS.
   - `needs-human` swaps `ready-for-agent` -> `ready-for-human`, posts `**Needs human:** <message>` plus optional owner / missing-obs / summary / verify-cmd lines, and auto-releases `refs/owo/claims/<N>` (also permits flagging an already-closed unclaimed issue at step 13).
   - `ticket.sh close` verifies ownership, closes the issue, harvests ratchet and `live-verify: open` lines, removes `runbook:*` labels, and always auto-releases `refs/owo/claims/<N>` even if label removal partially fails.
   - Visible GitHub audit comments are posted **only** on `--force --reason` takeover or forced release.
-- **`who` & `survey`:** `who` fetches `refs/owo/claims/*` in 1 RTT, reports active/expired claims, and prunes closed-issue refs with `--gc`. `survey` returns JSON for open issues and PRs authored by the authenticated login (or all with `--include-others`), joins active claims, and prunes closed-issue claim refs.
+- **`who` & `survey`:** `who` fetches `refs/owo/claims/*` in 1 RTT, reports active/expired claims, and prunes closed-issue refs with `--gc`. `survey` is strictly read-only (zero remote Git ref mutations; emits `"pruned_claims": []` for backward compatibility while closed-claim GC stays in `who --gc`), returns JSON for open issues and PRs authored by the authenticated login (or all with `--include-others`), and joins active claims. Passing `--include-review-owed` additionally queries closed `ready-for-human` non-PR issues (respecting `--include-others`, fail-closed on API/transport errors) and populates `review_owed`; when unset, `survey` issues zero extra API calls and omits `review_owed`.
 - **Local markdown single-actor boundary:** Rejects file paths / non-integer IDs and refuses when `docs/agents/issue-tracker.md` declares a local markdown tracker (unless `--repo <owner/repo>` explicitly targets GitHub) with `exit 2` and zero `git`/`gh` calls. Local markdown trackers remain single-actor with zero lockfiles.
 
 ## Exit codes

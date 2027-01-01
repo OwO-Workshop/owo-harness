@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::thread;
 use owo_harness_mcp::ctl::build_ability_manifest;
 use owo_harness_mcp::error::HarnessError;
+use owo_harness_mcp::runner::{CommandOutput, CommandRequest, CommandRunner};
 use owo_harness_mcp::security::{
     MAX_DOC_BYTES, inspect_harness_toml, is_secret_path, list_non_secret_machine_env_keys,
     read_safe_doc,
@@ -604,10 +605,10 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
 
     // 5. Real ticket (all 12 Mechanism A + runbook subcommands).
     for (sub, payload) in [
-        ("survey", json!({ "subcommand": "survey", "include_others": true })),
+        ("survey", json!({ "subcommand": "survey", "include_others": true, "include_review_owed": true })),
         ("file", json!({ "subcommand": "file", "title": "Sample", "body": "Plan body", "repo": "OwO-Workshop/owo-harness" })),
         ("claim", json!({ "subcommand": "claim", "issue": 137, "ttl": 60, "actor": "ck@host/a1b2c3d4", "repo": "OwO-Workshop/owo-harness" })),
-        ("handoff", json!({ "subcommand": "handoff", "issue": 137, "driver": "ck@host/drv00001", "to": "ck@host/wrk00002", "force_reason": "merge train" })),
+        ("handoff", json!({ "subcommand": "handoff", "issue": 137, "driver": "ck@host/drv00001", "to": "ck@host/wrk00002", "actor": "ck@host/wrk00001", "force_reason": "merge train" })),
         ("renew", json!({ "subcommand": "renew", "issue": 137, "ttl": 90 })),
         ("release", json!({ "subcommand": "release", "issue": 137 })),
         ("verify", json!({ "subcommand": "verify", "issue": 137 })),
@@ -624,7 +625,20 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
         assert_eq!(out["executed"], json!(true), "ticket {sub}");
         assert_eq!(out["ok"], json!(true), "ticket {sub}");
         assert!(out["stdout"].as_str().is_some_and(|s| s.contains(sub)));
+        if sub == "survey" {
+            assert!(out["stdout"].as_str().is_some_and(|s| s.contains("--include-review-owed")));
+        }
+        if sub == "handoff" {
+            assert!(out["stdout"].as_str().is_some_and(|s| s.contains("--actor")));
+        }
     }
+    assert!(matches!(
+        ctx.execute_tool(
+            "owo_harness_ticket",
+            &json!({ "subcommand": "survey", "include_review_owed": "yes" })
+        ),
+        Err(HarnessError::InvalidParams { .. })
+    ));
 
     // 6. Real proof invocation.
     let attach_file = tmp.path().join("sample.txt");
@@ -1319,5 +1333,275 @@ fn config_edit_cas_conflict_leaves_disk_unchanged_and_reports_saved_vs_applied()
             .into());
         }
     }
+    Ok(())
+}
+
+struct IsolatedTicketRunner {
+    work_dir: PathBuf,
+    path_env: String,
+    bare_origin: PathBuf,
+    actor: String,
+    fixture_dir: PathBuf,
+    fake_log: PathBuf,
+}
+
+impl CommandRunner for IsolatedTicketRunner {
+    fn run(&self, req: &CommandRequest) -> Result<CommandOutput, HarnessError> {
+        let out = Command::new(&req.program)
+            .args(&req.args)
+            .current_dir(&self.work_dir)
+            .env("PATH", &self.path_env)
+            .env("OWO_HOME", &req.owo_home)
+            .env("OWO_CONFIG_DIR", &req.config_dir)
+            .env("OWO_CLAIM_REMOTE", &self.bare_origin)
+            .env("OWO_ACTOR", &self.actor)
+            .env("FIXTURE", &self.fixture_dir)
+            .env("FAKE_LOG", &self.fake_log)
+            .env_remove("OWO_ACTOR_TYPE")
+            .output()
+            .map_err(|e| HarnessError::unavailable(format!("spawn failed: {e}")))?;
+        Ok(CommandOutput {
+            ok: out.status.success(),
+            exit_code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
+}
+
+struct RealTicketFixture {
+    bare: PathBuf,
+    fixture_dir: PathBuf,
+    fake_log: PathBuf,
+    runner: Arc<IsolatedTicketRunner>,
+}
+
+fn setup_real_ticket_fixture(
+    root: &Path,
+    owo_home: &Path,
+) -> Result<RealTicketFixture, Box<dyn Error>> {
+    let ticket_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ticket");
+    let ticket_dst = owo_home.join("harness/tools/ticket");
+    fs::create_dir_all(&ticket_dst)?;
+    for name in ["ticket.sh", "ownership.py", "rollout.py"] {
+        fs::copy(ticket_src.join(name), ticket_dst.join(name))?;
+    }
+    fs::set_permissions(ticket_dst.join("ticket.sh"), fs::Permissions::from_mode(0o700))?;
+
+    let bare = root.join("bare/origin.git");
+    let work = root.join("work");
+    let bin_dir = root.join("bin");
+    let fixture_dir = root.join("fixture");
+    let fake_log = root.join("gh.log");
+    fs::create_dir_all(&bare)?;
+    fs::create_dir_all(&work)?;
+    fs::create_dir_all(&bin_dir)?;
+    fs::create_dir_all(&fixture_dir)?;
+    fs::write(&fake_log, "")?;
+
+    assert!(Command::new("git").args(["init", "--bare", "-q"]).arg(&bare).status()?.success());
+    let tree = String::from_utf8(
+        Command::new("git")
+            .args(["--git-dir"])
+            .arg(&bare)
+            .args(["hash-object", "-t", "tree", "-w", "/dev/null"])
+            .output()?
+            .stdout,
+    )?;
+    let tree = tree.trim();
+    for (num, payload) in [
+        (
+            78,
+            r#"{"v":1,"issue":78,"actor":"bot-a@host/00000001","actor_type":"agent","driver":null,"lease_epoch":1,"branch":"main","claimed_at":"2026-12-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","gh_user":"me"}"#,
+        ),
+        (
+            99,
+            r#"{"v":1,"issue":99,"actor":"old@host/00000099","actor_type":"agent","driver":null,"lease_epoch":1,"branch":"main","claimed_at":"2026-12-01T00:00:00Z","expires_at":"2099-01-01T00:00:00Z","gh_user":"me"}"#,
+        ),
+    ] {
+        let oid = String::from_utf8(
+            Command::new("git")
+                .args(["--git-dir"])
+                .arg(&bare)
+                .args(["commit-tree", tree, "-m", payload])
+                .env("GIT_AUTHOR_NAME", "owo-ticket")
+                .env("GIT_AUTHOR_EMAIL", "owo-ticket@localhost")
+                .env("GIT_COMMITTER_NAME", "owo-ticket")
+                .env("GIT_COMMITTER_EMAIL", "owo-ticket@localhost")
+                .output()?
+                .stdout,
+        )?;
+        assert!(
+            Command::new("git")
+                .args(["--git-dir"])
+                .arg(&bare)
+                .args(["update-ref", &format!("refs/owo/claims/{num}"), oid.trim()])
+                .status()?
+                .success()
+        );
+    }
+
+    fs::write(
+        fixture_dir.join("open_issues.json"),
+        r#"[[{"number":78,"state":"open","title":"Open mine","html_url":"https://github.com/o/r/issues/78","user":{"login":"me"},"assignees":[{"login":"me"}],"labels":[]},{"number":80,"state":"open","title":"Open other","html_url":"https://github.com/o/r/issues/80","user":{"login":"other"},"assignees":[],"labels":[]}]]"#,
+    )?;
+    fs::write(
+        fixture_dir.join("review_owed.json"),
+        r#"[[{"number":90,"state":"closed","title":"Review mine","html_url":"https://github.com/o/r/issues/90","user":{"login":"me"},"assignees":[{"login":"me"}],"labels":[{"name":"ready-for-human"}],"closed_at":"2026-12-05T12:00:00Z"},{"number":91,"state":"closed","title":"Review other","html_url":"https://github.com/o/r/issues/91","user":{"login":"other"},"assignees":[],"labels":[{"name":"ready-for-human"}],"closed_at":"2026-12-06T12:00:00Z"},{"number":92,"state":"closed","title":"Closed PR","html_url":"https://github.com/o/r/pull/92","user":{"login":"me"},"assignees":[],"labels":[{"name":"ready-for-human"}],"closed_at":"2026-12-06T13:00:00Z","pull_request":{}}]]"#,
+    )?;
+    let gh_stub = bin_dir.join("gh");
+    fs::write(
+        &gh_stub,
+        "#!/bin/sh\necho \"$*\" >> \"$FAKE_LOG\"\ncase \"$*\" in\n  \"api user\") printf '{\"login\":\"me\"}\\n' ;;\n  *\"issues?state=open\"*) cat \"$FIXTURE/open_issues.json\" ;;\n  *\"issues?state=closed&labels=ready-for-human\"*)\n    if [ -f \"$FIXTURE/fail_review_owed\" ]; then echo \"mock closed API failed\" >&2; exit 1; fi\n    cat \"$FIXTURE/review_owed.json\" ;;\n  *) echo \"unexpected gh: $*\" >&2; exit 1 ;;\nesac\n",
+    )?;
+    fs::set_permissions(&gh_stub, fs::Permissions::from_mode(0o700))?;
+
+    let base_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
+    let runner = Arc::new(IsolatedTicketRunner {
+        work_dir: work,
+        path_env: format!("{}:{base_path}", bin_dir.display()),
+        bare_origin: bare.clone(),
+        actor: "viewer@host/00000009".to_string(),
+        fixture_dir: fixture_dir.clone(),
+        fake_log: fake_log.clone(),
+    });
+    Ok(RealTicketFixture {
+        bare,
+        fixture_dir,
+        fake_log,
+        runner,
+    })
+}
+
+fn list_claim_refs(bare: &Path) -> Result<String, Box<dyn Error>> {
+    let out = Command::new("git")
+        .args(["--git-dir"])
+        .arg(bare)
+        .args(["for-each-ref", "--format=%(refname) %(objectname)", "refs/owo/claims"])
+        .output()?;
+    assert!(out.status.success());
+    Ok(String::from_utf8(out.stdout)?)
+}
+
+#[test]
+fn ticket_survey_read_only_policy_zero_ref_mutations_and_tier5_review_owed_parity()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("survey-ro")?;
+    let (owo_home, config_dir) = setup_fixture(tmp.path())?;
+    write_policy(&config_dir, "read-only")?;
+    let RealTicketFixture {
+        bare,
+        fixture_dir,
+        fake_log,
+        runner,
+    } = setup_real_ticket_fixture(tmp.path(), &owo_home)?;
+    let refs_before = list_claim_refs(&bare)?;
+    assert!(refs_before.contains("refs/owo/claims/99 "), "{refs_before}");
+
+    let ctx = HarnessContext::new(owo_home.clone(), config_dir.clone(), None)
+        .with_command_runner(runner.clone());
+    let ticket_sh = owo_home.join("harness/tools/ticket/ticket.sh");
+
+    let run_cli = |extra: &[&str]| -> Result<CommandOutput, Box<dyn Error>> {
+        let mut args = vec![ticket_sh.to_string_lossy().into_owned(), "survey".to_string()];
+        args.extend(extra.iter().map(|s| (*s).to_string()));
+        args.extend(["--repo".to_string(), "o/r".to_string()]);
+        let req = owo_harness_mcp::runner::command_request(
+            Path::new("bash"),
+            &args,
+            &owo_home,
+            &config_dir,
+            std::time::Duration::from_secs(30),
+        );
+        Ok(runner.run(&req)?)
+    };
+
+    // 1. Default survey under read-only policy: zero ref mutations, zero closed API calls, CLI == MCP.
+    fs::write(&fake_log, "")?;
+    let mcp_default = ctx.execute_tool(
+        "owo_harness_ticket",
+        &json!({ "subcommand": "survey", "repo": "o/r" }),
+    )?;
+    assert_eq!(mcp_default.get("ok"), Some(&Value::Bool(true)));
+    let mcp_default_json: Value = serde_json::from_str(
+        mcp_default.get("stdout").and_then(Value::as_str).ok_or("missing stdout")?,
+    )?;
+    assert_eq!(mcp_default_json.get("pruned_claims"), Some(&json!([])));
+    assert!(mcp_default_json.get("review_owed").is_none());
+    assert!(!fs::read_to_string(&fake_log)?.contains("state=closed"));
+    assert_eq!(list_claim_refs(&bare)?, refs_before);
+
+    let cli_default = run_cli(&[])?;
+    assert!(cli_default.ok);
+    let cli_default_json: Value = serde_json::from_str(&cli_default.stdout)?;
+    assert_eq!(mcp_default_json, cli_default_json);
+    assert_eq!(list_claim_refs(&bare)?, refs_before);
+
+    // 2. Opt-in include_review_owed (authored scope): PR #92 & foreign #91 filtered, CLI == MCP.
+    let mcp_rev = ctx.execute_tool(
+        "owo_harness_ticket",
+        &json!({ "subcommand": "survey", "include_review_owed": true, "repo": "o/r" }),
+    )?;
+    assert_eq!(mcp_rev.get("ok"), Some(&Value::Bool(true)));
+    let mcp_rev_json: Value = serde_json::from_str(
+        mcp_rev.get("stdout").and_then(Value::as_str).ok_or("missing stdout")?,
+    )?;
+    let cli_rev = run_cli(&["--include-review-owed"])?;
+    assert!(cli_rev.ok);
+    let cli_rev_json: Value = serde_json::from_str(&cli_rev.stdout)?;
+    assert_eq!(mcp_rev_json, cli_rev_json);
+    assert_eq!(mcp_rev_json["review_owed"].as_array().map(Vec::len), Some(1));
+    assert_eq!(mcp_rev_json["review_owed"][0]["number"], json!(90));
+    assert_eq!(list_claim_refs(&bare)?, refs_before);
+
+    // 3. Opt-in include_review_owed + include_others: includes #90 and #91, still filters PR #92.
+    let mcp_all = ctx.execute_tool(
+        "owo_harness_ticket",
+        &json!({
+            "subcommand": "survey",
+            "include_others": true,
+            "include_review_owed": true,
+            "repo": "o/r"
+        }),
+    )?;
+    assert_eq!(mcp_all.get("ok"), Some(&Value::Bool(true)));
+    let mcp_all_json: Value = serde_json::from_str(
+        mcp_all.get("stdout").and_then(Value::as_str).ok_or("missing stdout")?,
+    )?;
+    let cli_all = run_cli(&["--include-others", "--include-review-owed"])?;
+    assert!(cli_all.ok);
+    let cli_all_json: Value = serde_json::from_str(&cli_all.stdout)?;
+    assert_eq!(mcp_all_json, cli_all_json);
+    let nums: Vec<i64> = mcp_all_json["review_owed"]
+        .as_array()
+        .ok_or("missing review_owed array")?
+        .iter()
+        .filter_map(|row| row.get("number").and_then(Value::as_i64))
+        .collect();
+    assert_eq!(nums, vec![90, 91]);
+    assert_eq!(list_claim_refs(&bare)?, refs_before);
+
+    // 4. Fail-closed on closed-issue API error (exit 4 on both CLI and MCP).
+    fs::write(fixture_dir.join("fail_review_owed"), "1")?;
+    let mcp_err = ctx.execute_tool(
+        "owo_harness_ticket",
+        &json!({ "subcommand": "survey", "include_review_owed": true, "repo": "o/r" }),
+    )?;
+    assert_eq!(mcp_err.get("ok"), Some(&Value::Bool(false)));
+    assert_eq!(mcp_err.get("exit_code"), Some(&json!(4)));
+    let cli_err = run_cli(&["--include-review-owed"])?;
+    assert!(!cli_err.ok);
+    assert_eq!(cli_err.exit_code, Some(4));
+    assert_eq!(list_claim_refs(&bare)?, refs_before);
+
+    // 5. Mutating ticket actions remain denied under read-only policy.
+    assert!(matches!(
+        ctx.execute_tool(
+            "owo_harness_ticket",
+            &json!({ "subcommand": "who", "gc": true, "repo": "o/r" })
+        ),
+        Err(HarnessError::PolicyDenied { .. })
+    ));
+    assert_eq!(list_claim_refs(&bare)?, refs_before);
     Ok(())
 }
