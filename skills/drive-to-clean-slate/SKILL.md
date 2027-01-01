@@ -11,7 +11,7 @@ You are the **driver** (RULE-009, RULE-052): you survey, dispatch non-colliding 
 
 **A ticket is a go-ahead.** Humans shape tickets before they are filed; after that, agents finish them with no further input (RULE-010). Open questions are answered by research, then by making the call and logging it (RULE-011, `ticket-runbook`'s research-before-asking rule).
 
-**Merge & deploy authority.** Follow `RULE-013` and `Merge vs. deploy authority` in `guides/workflow.md`: under **Free rein**, land reversible PRs continuously once reviews and checks pass (`VOICE-025` `One-way door` PRs still require human approval); deploys remain human-gated (golden rule 7) unless repo `## Ticket runbook` settings explicitly opt in with `- Autonomous deploy: yes`. Park a ticket only when the user, `RULE-013`, or deploy authority reserves its next step for a human; the drive continues around parked items.
+**Merge & deploy authority.** Follow `RULE-013` and `Merge vs. deploy authority` in `guides/workflow.md`. Under **Free rein**, land reversible PRs continuously once reviews and checks pass; `VOICE-025` `One-way door` PRs still require human approval. Deploys remain human-gated (golden rule 7) unless repo `## Ticket runbook` settings opt in with `- Autonomous deploy: yes`. Park a ticket only when the user, `RULE-013`, or deploy authority reserves its next step for a human; the drive continues around parked items.
 
 ## 1. Survey
 
