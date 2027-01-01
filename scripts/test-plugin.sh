@@ -1198,9 +1198,9 @@ for skill_dir in actual_dirs:
     for line in fm.splitlines():
         if not line.strip():
             continue
-        km = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        km = re.match(r"^([A-Za-z0-9_-]+):(?:[ \t]+(.*))?$", line)
         assert km, f"{skill_path}: invalid frontmatter line: {line!r}"
-        k, v = km.group(1), km.group(2).strip()
+        k, v = km.group(1), (km.group(2) or "").strip()
         assert k not in keys, f"{skill_path}: duplicate frontmatter key {k!r}"
         if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
             v = v[1:-1]
@@ -1213,7 +1213,11 @@ for skill_dir in actual_dirs:
         f"{skill_path}: invalid agentskills.io name {keys['name']!r}"
     )
     desc = keys.get("description", "").strip()
-    assert 1 <= len(desc) <= 1024, f"{skill_path}: invalid description length ({len(desc)})"
+    assert desc not in ("|", ">", "|-", ">-", "|+", ">+"), (
+        f"{skill_path}: description must be a single-line scalar, got {desc!r}"
+    )
+    desc_bytes = len(desc.encode("utf-8"))
+    assert 1 <= desc_bytes <= 160, f"{skill_path}: invalid description length ({desc_bytes} B, ceiling 160 B)"
     if "disable-model-invocation" in keys:
         assert keys["disable-model-invocation"] in ("true", "false"), (
             f"{skill_path}: disable-model-invocation must be true/false, got {keys['disable-model-invocation']!r}"
@@ -1258,24 +1262,28 @@ PY
 check "wipe-agent-context, harness-setup, and research-leaders stay quarantined with disable-model-invocation true" python3 - "$repo_root" <<'PY'
 import os, re, sys
 root = sys.argv[1]
+fm_re = re.compile(r"^---\n([\s\S]*?)\n---[^\S\n]*(?:\n|$)")
 for skill in ("wipe-agent-context", "harness-setup", "research-leaders"):
     path = os.path.join(root, "skills", skill, "SKILL.md")
-    text = open(path, encoding="utf-8").read()
-    fm = text.split("---", 2)[1]
-    assert re.search(r"^disable-model-invocation:\s*true\s*$", fm, re.M), skill
+    text = open(path, encoding="utf-8").read().replace("\r\n", "\n")
+    m = fm_re.match(text)
+    assert m, f"{skill}: missing anchored YAML frontmatter"
+    assert re.search(r"^disable-model-invocation:[ \t]+true[ \t]*$", m.group(1), re.M), skill
 PY
 
-check "research-leaders ships initial thoughtleader whitelist and <= 160 B description" python3 - "$repo_root" <<'PY'
-import os, re, sys
+check "research-leaders ships seeded thoughtleader whitelist and RULE-038 safety boundaries" python3 - "$repo_root" <<'PY'
+import os, sys
 root = sys.argv[1]
-skill_path = os.path.join(root, "skills", "research-leaders", "SKILL.md")
-fm = open(skill_path, encoding="utf-8").read().split("---", 2)[1]
-desc_match = re.search(r"^description:\s*(.+)$", fm, re.M)
-assert desc_match, "missing description in research-leaders/SKILL.md"
-desc = desc_match.group(1).strip()
-if len(desc) >= 2 and desc[0] == desc[-1] and desc[0] in ("'", '"'):
-    desc = desc[1:-1]
-assert len(desc.encode("utf-8")) <= 160, f"research-leaders description is {len(desc.encode('utf-8'))} B (> 160 B)"
+skill_text = open(os.path.join(root, "skills", "research-leaders", "SKILL.md"), encoding="utf-8").read()
+for token in (
+    "$OWO_HOME/extensions/research-leaders.md",
+    "$OWO_HOME/audits/research-leaders.md",
+    "RULE-038",
+    "tools/artifact/artifact.sh",
+    "Never execute fetched external scripts",
+    "zero `<script>`",
+):
+    assert token in skill_text, f"research-leaders/SKILL.md missing required token: {token}"
 
 wl_path = os.path.join(root, "skills", "research-leaders", "whitelist.md")
 assert os.path.isfile(wl_path), f"missing {wl_path}"
@@ -1284,9 +1292,14 @@ for token in (
     "@mattpocockuk",
     "@poteto",
     "github.com/mattpocock/skills",
+    "github.com/mattpocock/cookout",
+    "github.com/mattpocock/cookout-decisions",
     "github.com/poteto/brainmaxxing",
-    "owo-harness",
-    "owo-whitepapers",
+    "github.com/poteto/noodle",
+    "github.com/poteto/verification-skill-example",
+    "github.com/poteto/how",
+    "OwO-Workshop/owo-harness",
+    "OwO-Workshop/owo-whitepapers",
     "$OWO_HOME/extensions/research-leaders.md",
 ):
     assert token in wl, f"whitelist.md missing required token: {token}"
