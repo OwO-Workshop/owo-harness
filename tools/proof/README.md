@@ -26,7 +26,7 @@ tools/proof/proof.py \
 
 | Flag | Required | What it does |
 |---|---|---|
-| `--title <text>` | yes | Artifact title (also used to derive the default filename under `$OWO_HOME/artifacts/`) |
+| `--title <text>` | yes | Artifact title (also used to derive the default subfolder under `$OWO_HOME/artifacts/`) |
 | `--summary <text-or-file>` | no | Summary sticky note; if the value is an existing regular file, reads UTF-8 text from it, otherwise uses the literal string |
 | `--run "<label>=<cmd>"` | no (repeatable) | Runs `<cmd>` (60s timeout), records command, exit code, duration, git provenance, and escaped stdout/stderr; exit `0` is `PASS`, nonzero or timeout is `FAIL`. At least one `--run` or `--expect-fail` is required. Zero-executed test output fails closed unless `--allow-zero-tests` names the label. |
 | `--expect-fail "<label>=<cmd>"` | no (repeatable) | Planted-fault negative control: a real nonzero exit is `PASS`. Exit `0`, timeout, `126`, `127`, or a signal crash is `FAIL`. Use this to prove a boundary still rejects the fault (empty title, missing command, leaked secret). |

@@ -16,19 +16,22 @@ mkdir -p "$fake_home" "$fake_bin"
 # The fake opener writes down what it was asked to open, in place of a browser
 printf '#!/bin/bash\nprintf "%%s\\n" "$1" >> "%s"\n' "$opened_record" > "$fake_bin/fake-opener"
 # The fake scp serves files and folders from $scratch_folder/remotes/<host>/<relpath>
-# so tests cover folder bundles (.owo/artifacts/latest/.) plus legacy single-file pull paths
+# Mirrors real OpenSSH scp: strict flags, scp -r follows symlinks (cp -RL), non-recursive
+# rejects directories, and special test hostnames simulate OpenSSH 8.x/9.x error strings.
 cat > "$fake_bin/scp" <<EOF
 #!/bin/bash
 set -euo pipefail
 recursive=0
-while [ "\$#" -gt 2 ]; do
+while [ "\$#" -gt 0 ]; do
     case "\$1" in
-        -r) recursive=1 ;;
-        -rq | -qr) recursive=1 ;;
-        -q) ;;
+        --) shift; break ;;
+        -r | -rq | -qr) recursive=1; shift ;;
+        -q) shift ;;
+        -*) echo "scp: unknown option: \$1" >&2; exit 2 ;;
+        *) break ;;
     esac
-    shift
 done
+[ "\$#" -eq 2 ] || { echo "scp: expected src and dst" >&2; exit 2; }
 src="\$1"
 dst="\$2"
 host="\${src%%:*}"
@@ -36,6 +39,18 @@ rel="\${src#*:}"
 if [ "\$host" = "deniedbox" ]; then
     echo "scp: \$rel: Permission denied" >&2
     exit 1
+fi
+if [ "\$host" = "deniedhtmlbox" ] && [ "\$rel" = ".owo/artifacts/latest.html" ]; then
+    echo "scp: \$rel: Permission denied" >&2
+    exit 1
+fi
+if [ "\$host" = "legacyscpbox" ]; then
+    case "\$rel" in
+        */.)
+            echo "error: unexpected filename: ." >&2
+            exit 1
+            ;;
+    esac
 fi
 copy_contents=0
 rel_clean="\$rel"
@@ -49,13 +64,13 @@ target="$scratch_folder/remotes/\$host/\$rel_clean"
 if [ "\$recursive" -eq 1 ]; then
     if [ -d "\$target" ]; then
         if [ "\$copy_contents" -eq 1 ]; then
-            mkdir -p "\$dst"
+            mkdir -p -- "\$dst"
             for item in "\$target"/* "\$target"/.[!.]* "\$target"/..?*; do
                 [ -e "\$item" ] || [ -L "\$item" ] || continue
-                cp -RP -- "\$item" "\$dst/"
+                cp -RL -- "\$item" "\$dst/"
             done
         else
-            cp -RP -- "\$target" "\$dst"
+            cp -RL -- "\$target" "\$dst"
         fi
         exit 0
     fi
@@ -63,14 +78,26 @@ if [ "\$recursive" -eq 1 ]; then
         echo "scp: \$rel: Not a directory" >&2
         exit 1
     fi
-    echo "scp: \$rel: No such file or directory" >&2
+    if [ "\$host" = "sftp9box" ]; then
+        echo "scp: \$rel: No such file" >&2
+    else
+        echo "scp: \$rel: No such file or directory" >&2
+    fi
+    exit 1
+fi
+if [ -d "\$target" ]; then
+    echo "scp: \$rel: not a regular file" >&2
     exit 1
 fi
 if [ -f "\$target" ]; then
     cp -- "\$target" "\$dst"
     exit 0
 fi
-echo "scp: \$rel: No such file or directory" >&2
+if [ "\$host" = "sftp9box" ]; then
+    echo "scp: \$rel: No such file" >&2
+else
+    echo "scp: \$rel: No such file or directory" >&2
+fi
 exit 1
 EOF
 chmod +x "$fake_bin/fake-opener" "$fake_bin/scp"
@@ -165,14 +192,42 @@ run_local > /dev/null
 check "no argument reopens the latest" [ "$(cat "$opened_record")" = "$artifact_folder/remote-page/index.html" ]
 check "reopening adds no log line" [ "$(wc -l < "$artifact_folder/log.tsv" | tr -d ' ')" -eq 5 ]
 
-# The same title again is an update - one subfolder, and list shows it once
-run_local open "Audit Report: Q4!" "$scratch_folder/page.html" > /dev/null
+# The same title again is an update - overwrites content in place and list shows it once
+echo '<html><body>audit v2</body></html>' > "$scratch_folder/page-v2.html"
+run_local open "Audit Report: Q4!" "$scratch_folder/page-v2.html" > /dev/null
 check "an update keeps one entry in list" [ "$(run_local list | grep -c 'Audit Report')" -eq 1 ]
+check "single-file update overwrites stored index.html" grep -qF "audit v2" "$artifact_folder/audit-report-q4/index.html"
+
+# Rejecting a strict_csp-violating single-HTML v2 update preserves v1 intact
+printf '<html><script src="https://cdn.example.com/bad.js"></script></html>\n' > "$scratch_folder/page-bad.html"
+set +e
+run_local open "Audit Report: Q4!" "$scratch_folder/page-bad.html" > /dev/null 2>&1
+v2_bad_rc=$?
+set -e
+check "strict_csp-violating v2 update exits non-zero" [ "$v2_bad_rc" -ne 0 ]
+check "strict_csp-violating v2 update preserves v1 content" grep -qF "audit v2" "$artifact_folder/audit-report-q4/index.html"
 
 # In-place single HTML re-open (source is already $ARTIFACT_FOLDER/<slug>/index.html) succeeds without clobbering
-rm -f "$opened_record"
 run_local open "Audit Report: Q4!" "$artifact_folder/audit-report-q4/index.html" > /dev/null
-check "in-place single HTML open preserves file" cmp -s "$scratch_folder/page.html" "$artifact_folder/audit-report-q4/index.html"
+check "in-place single HTML open preserves file" cmp -s "$scratch_folder/page-v2.html" "$artifact_folder/audit-report-q4/index.html"
+
+# Hosted URL with the same title as an existing local HTML artifact writes index.md without breaking index.html or latest
+run_local open "Audit Report: Q4!" "https://example.com/audit-q4" > /dev/null
+check "colliding URL writes index.md alongside existing index.html" grep -qF "[Audit Report: Q4!](https://example.com/audit-q4)" "$artifact_folder/audit-report-q4/index.md"
+check "colliding URL preserves existing local index.html" grep -qF "audit v2" "$artifact_folder/audit-report-q4/index.html"
+check "colliding URL keeps latest.html pointing at existing file" [ -f "$artifact_folder/$(readlink "$artifact_folder/latest.html")" ]
+
+# Hosted URL title with brackets escapes Markdown link syntax, and control/whitespace URLs fail closed
+run_local open "[critical] Release Notes" "https://en.wikipedia.org/wiki/Foo_(bar)" > /dev/null
+check "hosted URL escapes brackets and wraps paren URL in index.md" grep -qF '[\[critical\] Release Notes](<https://en.wikipedia.org/wiki/Foo_(bar)>)' "$artifact_folder/critical-release-notes/index.md"
+log_lines_before="$(wc -l < "$artifact_folder/log.tsv" | tr -d ' ')"
+set +e
+bad_url_out="$(run_local open "Bad URL" "$(printf 'https://example.com/a\n2027-01-01T00:00:00Z\tForged\t/tmp/x')")"
+bad_url_rc=$?
+set -e
+check "URL with newline fails closed" [ "$bad_url_rc" -ne 0 ]
+check "URL with newline explains invalid URL" contains "$bad_url_out" "invalid URL"
+check "URL with newline adds no log.tsv lines" [ "$(wc -l < "$artifact_folder/log.tsv" | tr -d ' ')" -eq "$log_lines_before" ]
 
 # Legacy flat HTML entry already in log.tsv can still be reopened cleanly
 echo '<html><body>legacy flat</body></html>' > "$artifact_folder/legacy-flat.html"
@@ -222,10 +277,29 @@ check "bundle sets latest.html pointer to slug/index.html" [ "$(readlink "$artif
 
 # Opening an already-stored bundle directory in place succeeds without deleting itself
 printf ':root { --ink: #222; }\n' > "$artifact_folder/rich-bundle/css/tokens.css"
-rm -f "$opened_record"
 run_local open "Rich Bundle" "$artifact_folder/rich-bundle" > /dev/null
 check "in-place bundle open preserves modified tokens.css" grep -qF "#222" "$artifact_folder/rich-bundle/css/tokens.css"
 check "in-place bundle open preserves assets/logo.png" cmp -s "$rich_bundle/assets/logo.png" "$artifact_folder/rich-bundle/assets/logo.png"
+
+# Read-only 0555/0444 source bundle installs with owner-writable permissions and updates cleanly
+ro_bundle="$scratch_folder/ro-bundle"
+mkdir -p "$ro_bundle"
+printf '<html><body>ro v1</body></html>\n' > "$ro_bundle/index.html"
+chmod 0444 "$ro_bundle/index.html"
+chmod 0555 "$ro_bundle"
+run_local open "Read Only Bundle" "$ro_bundle" > /dev/null
+check "read-only bundle installs writable destination" [ -w "$artifact_folder/read-only-bundle" ] && [ -w "$artifact_folder/read-only-bundle/index.html" ]
+run_local open "Read Only Bundle" "$scratch_folder/page.html" > /dev/null
+check "read-only bundle can be updated afterwards" cmp -s "$scratch_folder/page.html" "$artifact_folder/read-only-bundle/index.html"
+chmod 0755 "$ro_bundle" && chmod 0644 "$ro_bundle/index.html"
+
+# Concurrent same-slug opens never nest bundle/ inside destination directory
+for _ in 1 2 3 4; do
+    run_local open "Concurrent Slug" "$rich_bundle" > /dev/null &
+done
+wait
+check "concurrent opens install index.html cleanly" [ -f "$artifact_folder/concurrent-slug/index.html" ]
+check "concurrent opens never nest bundle/ inside dest_dir" [ ! -e "$artifact_folder/concurrent-slug/bundle" ]
 
 # Updating a bundle atomically replaces old assets with the new bundle
 rich_bundle_v2="$scratch_folder/rich-bundle-v2"
@@ -237,8 +311,11 @@ check "bundle update installs new index.html" grep -qF "v2" "$artifact_folder/ri
 check "bundle update removes stale files from prior version" [ ! -e "$artifact_folder/rich-bundle/js/app.js" ]
 check "bundle update keeps single list entry" [ "$(run_local list | grep -c 'Rich Bundle')" -eq 1 ]
 
-# Bundle counterexamples: missing index.html, symlinked root, escaping symlink, symlinked index.html, and external CSS CDN
-# All must fail closed with exit 1 AND leave the existing rich-bundle untouched
+# Bundle counterexamples: missing index.html, dir index.html, symlinks, FIFO, find-operator dir '!',
+# ancestor containment, and strict_csp across bundled HTML/CSS/SVG/non-UTF-8
+# All must fail closed with exit 1, launch nothing, add no log line, AND leave existing rich-bundle untouched
+rm -f "$opened_record"
+rich_log_before="$(wc -l < "$artifact_folder/log.tsv" | tr -d ' ')"
 no_index_dir="$scratch_folder/no-index-dir"
 mkdir -p "$no_index_dir"
 printf 'body {}\n' > "$no_index_dir/style.css"
@@ -249,6 +326,17 @@ set -e
 check "bundle missing index.html exits non-zero" [ "$no_index_rc" -ne 0 ]
 check "bundle missing index.html explains why" contains "$no_index_out" "index.html"
 check "bundle missing index.html leaves existing bundle intact" grep -qF "v2" "$artifact_folder/rich-bundle/index.html"
+check "bundle missing index.html launches nothing" nothing_opened
+check "bundle missing index.html adds no log line" [ "$(wc -l < "$artifact_folder/log.tsv" | tr -d ' ')" -eq "$rich_log_before" ]
+
+dir_index_bundle="$scratch_folder/dir-index-bundle"
+mkdir -p "$dir_index_bundle/index.html"
+set +e
+dir_index_out="$(run_local open "Rich Bundle" "$dir_index_bundle")"
+dir_index_rc=$?
+set -e
+check "bundle with directory index.html exits non-zero" [ "$dir_index_rc" -ne 0 ]
+check "bundle with directory index.html explains why" contains "$dir_index_out" "index.html"
 
 escape_dir="$scratch_folder/escape-dir"
 mkdir -p "$escape_dir/assets"
@@ -263,6 +351,28 @@ check "bundle with escaping symlink exits non-zero" [ "$escape_rc" -ne 0 ]
 check "bundle with escaping symlink explains refusal" contains "$escape_out" "symlink"
 check "bundle with escaping symlink leaves existing bundle intact" [ ! -e "$artifact_folder/rich-bundle/assets/leak.txt" ]
 
+dir_sym_bundle="$scratch_folder/dir-sym-bundle"
+mkdir -p "$dir_sym_bundle"
+printf '<html><body>ok</body></html>\n' > "$dir_sym_bundle/index.html"
+ln -s "$scratch_folder" "$dir_sym_bundle/linked-dir"
+set +e
+dir_sym_out="$(run_local open "Rich Bundle" "$dir_sym_bundle")"
+dir_sym_rc=$?
+set -e
+check "bundle with directory symlink exits non-zero" [ "$dir_sym_rc" -ne 0 ]
+check "bundle with directory symlink explains refusal" contains "$dir_sym_out" "symlink"
+
+fifo_bundle="$scratch_folder/fifo-bundle"
+mkdir -p "$fifo_bundle"
+printf '<html><body>ok</body></html>\n' > "$fifo_bundle/index.html"
+mkfifo "$fifo_bundle/stream.fifo"
+set +e
+fifo_out="$(run_local open "Rich Bundle" "$fifo_bundle")"
+fifo_rc=$?
+set -e
+check "bundle with FIFO non-regular file exits non-zero" [ "$fifo_rc" -ne 0 ]
+check "bundle with FIFO explains non-regular refusal" contains "$fifo_out" "non-regular"
+
 sym_root="$scratch_folder/sym-root"
 ln -s "$rich_bundle" "$sym_root"
 set +e
@@ -271,6 +381,33 @@ sym_root_rc=$?
 set -e
 check "symlinked bundle root (with trailing slash) exits non-zero" [ "$sym_root_rc" -ne 0 ]
 check "symlinked bundle root explains refusal" contains "$sym_root_out" "symlink"
+set +e
+sym_root_dot_out="$(run_local open "Rich Bundle" "$sym_root/.")"
+sym_root_dot_rc=$?
+set -e
+check "symlinked bundle root (with trailing /.) exits non-zero" [ "$sym_root_dot_rc" -ne 0 ]
+check "symlinked bundle root /. explains refusal" contains "$sym_root_dot_out" "symlink"
+
+# Relative directory named '!' (find expression operator) is still validated fail-closed
+bang_work="$scratch_folder/bang-work"
+mkdir -p "$bang_work/!"
+printf '<html><script src="https://cdn.example.com/evil.js"></script></html>\n' > "$bang_work/!/index.html"
+set +e
+bang_out="$(cd "$bang_work" && run_local open "Rich Bundle" "!")"
+bang_rc=$?
+set -e
+check "relative bundle dir named '!' fails closed on strict_csp" [ "$bang_rc" -ne 0 ]
+check "relative bundle dir named '!' mentions strict_csp" contains "$bang_out" "strict_csp"
+
+# Ancestor directory containing ARTIFACT_FOLDER is refused before copying
+printf '<html><body>root</body></html>\n' > "$fake_home/.owo/index.html"
+set +e
+anc_out="$(run_local open "Rich Bundle" "$fake_home/.owo")"
+anc_rc=$?
+set -e
+check "ancestor directory containing artifact storage exits non-zero" [ "$anc_rc" -ne 0 ]
+check "ancestor containment explains refusal" contains "$anc_out" "contains artifact storage"
+rm -f "$fake_home/.owo/index.html"
 
 sym_index_dir="$scratch_folder/sym-index-dir"
 mkdir -p "$sym_index_dir"
@@ -293,6 +430,36 @@ set -e
 check "bundle with external CSS @import violates strict_csp" [ "$bad_css_rc" -ne 0 ]
 check "bundle external CSS explains strict_csp" contains "$bad_css_out" "strict_csp"
 check "bundle external CSS leaves existing bundle intact" grep -qF "v2" "$artifact_folder/rich-bundle/index.html"
+
+bad_html_bundle="$scratch_folder/bad-html-bundle"
+mkdir -p "$bad_html_bundle/sub"
+printf '<html><head><base href="https://cdn.example.com/"></head><body>ok</body></html>\n' > "$bad_html_bundle/index.html"
+set +e
+bad_base_out="$(run_local open "Rich Bundle" "$bad_html_bundle")"
+bad_base_rc=$?
+set -e
+check "bundle with <base href=https://...> violates strict_csp" [ "$bad_base_rc" -ne 0 ]
+check "bundle <base href> explains strict_csp" contains "$bad_base_out" "strict_csp"
+
+printf '<html><body>ok</body></html>\n' > "$bad_html_bundle/index.html"
+printf '\xff<script src="https://cdn.example.com/app.js"></script>\n' > "$bad_html_bundle/sub/frame.htm"
+set +e
+bad_sub_out="$(env -i LC_ALL=en_US.UTF-8 HOME="$fake_home" PATH="$fake_bin:$clean_sys_path" DISPLAY=:0 ARTIFACT_OPENER="$fake_bin/fake-opener" bash "$script_path" open "Rich Bundle" "$bad_html_bundle" 2>&1)"
+bad_sub_rc=$?
+set -e
+check "bundle nested .htm with non-UTF-8 prefix byte violates strict_csp under UTF-8 locale" [ "$bad_sub_rc" -ne 0 ]
+check "bundle nested .htm explains strict_csp" contains "$bad_sub_out" "strict_csp"
+
+bad_svg_bundle="$scratch_folder/bad-svg-bundle"
+mkdir -p "$bad_svg_bundle/assets"
+printf '<html><body><img src="./assets/fig.svg"></body></html>\n' > "$bad_svg_bundle/index.html"
+printf '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example.com/x.png"/></svg>\n' > "$bad_svg_bundle/assets/fig.svg"
+set +e
+bad_svg_out="$(run_local open "Rich Bundle" "$bad_svg_bundle")"
+bad_svg_rc=$?
+set -e
+check "bundle .svg with external <image href> violates strict_csp" [ "$bad_svg_rc" -ne 0 ]
+check "bundle .svg explains strict_csp" contains "$bad_svg_out" "strict_csp"
 
 bad_css_url_bundle="$scratch_folder/bad-css-url-bundle"
 mkdir -p "$bad_css_url_bundle"
@@ -319,6 +486,7 @@ sym_dest_out="$(run_local open "Symlink Dest" "$scratch_folder/page.html")"
 sym_dest_rc=$?
 set -e
 check "symlinked destination slug refused for HTML open" [ "$sym_dest_rc" -ne 0 ]
+check "symlinked destination slug explains symlink refusal" contains "$sym_dest_out" "symlink"
 check "symlinked destination slug leaves outside dir empty" [ ! -e "$outside_dest/index.html" ]
 set +e
 run_local open "Symlink Dest" "https://example.com/nope" > /dev/null 2>&1
@@ -328,7 +496,7 @@ check "symlinked destination slug refused for URL open" [ "$sym_dest_url_rc" -ne
 check "symlinked destination slug leaves outside dir free of index.md" [ ! -e "$outside_dest/index.md" ]
 rm -f "$artifact_folder/symlink-dest"
 
-# Pull - fetches full folder bundle via .owo/artifacts/latest/. first, falling back to legacy single-file paths
+# Pull - fetches full folder bundle via .owo/artifacts/latest/. first, falling back cleanly
 mkdir -p "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/assets" "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/js"
 printf '<html><head><link rel="stylesheet" href="./style.css"></head><body>from bundlebox</body></html>\n' > "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/index.html"
 printf 'body { background: url("./assets/pic.png"); }\n' > "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/style.css"
@@ -347,7 +515,7 @@ check "pull folder bundle opens stored index.html" [ "$(cat "$opened_record")" =
 check "pull folder bundle updates latest pointer" [ "$(readlink "$artifact_folder/latest")" = "bundlebox-latest" ]
 check "pull folder bundle updates latest.html pointer" [ "$(readlink "$artifact_folder/latest.html")" = "bundlebox-latest/index.html" ]
 
-# Pull folder bundle rejects remote CSS strict_csp violation and symlink without clobbering existing pulled bundle
+# Pull folder bundle rejects remote CSS strict_csp violation, missing index.html, and dangling symlink without clobbering prior bundle
 printf '@import "https://cdn.example.com/evil.css";\n' > "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/style.css"
 set +e
 run_local pull bundlebox > /dev/null 2>&1
@@ -357,14 +525,74 @@ check "pull rejects remote bundle violating strict_csp in CSS" [ "$pull_bundle_c
 check "pull CSS failure preserves prior bundlebox-latest style.css" grep -qF "assets/pic.png" "$artifact_folder/bundlebox-latest/style.css"
 
 printf 'body { color: #000; }\n' > "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/style.css"
-ln -s "$scratch_folder/outside-secret.txt" "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/assets/evil-link"
+mv "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/index.html" "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/not-index.html"
 set +e
 run_local pull bundlebox > /dev/null 2>&1
-pull_bundle_sym_rc=$?
+pull_bundle_noidx_rc=$?
 set -e
-check "pull rejects remote bundle containing symlink" [ "$pull_bundle_sym_rc" -ne 0 ]
-check "pull symlink failure preserves prior bundlebox-latest" [ ! -e "$artifact_folder/bundlebox-latest/assets/evil-link" ]
-rm -f "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/assets/evil-link"
+check "pull rejects remote bundle missing index.html" [ "$pull_bundle_noidx_rc" -ne 0 ]
+check "pull missing index.html preserves prior bundlebox-latest" grep -qF "from bundlebox" "$artifact_folder/bundlebox-latest/index.html"
+mv "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/not-index.html" "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/index.html"
+
+ln -s "/nonexistent/dangling-target" "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/assets/dangling"
+set +e
+run_local pull bundlebox > /dev/null 2>&1
+pull_bundle_dangling_rc=$?
+set -e
+check "pull fails cleanly on dangling remote symlink" [ "$pull_bundle_dangling_rc" -ne 0 ]
+check "pull dangling symlink failure preserves prior bundlebox-latest" [ ! -e "$artifact_folder/bundlebox-latest/assets/dangling" ]
+rm -f "$scratch_folder/remotes/bundlebox/.owo/artifacts/my-report/assets/dangling"
+
+# Legacy OpenSSH < 9.0 ("error: unexpected filename: .") retries without '/.' and pulls full bundle
+mkdir -p "$scratch_folder/remotes/legacyscpbox/.owo/artifacts/old-scp/assets"
+printf '<html><body>legacy scp bundle</body></html>\n' > "$scratch_folder/remotes/legacyscpbox/.owo/artifacts/old-scp/index.html"
+printf 'ASSET-OLD-SCP' > "$scratch_folder/remotes/legacyscpbox/.owo/artifacts/old-scp/assets/a.txt"
+ln -sfn "old-scp" "$scratch_folder/remotes/legacyscpbox/.owo/artifacts/latest"
+rm -f "$opened_record"
+run_local pull legacyscpbox > /dev/null
+check "pull handles legacy OpenSSH unexpected filename and pulls bundle" cmp -s "$scratch_folder/remotes/legacyscpbox/.owo/artifacts/old-scp/assets/a.txt" "$artifact_folder/legacyscpbox-latest/assets/a.txt"
+
+# OpenSSH 9.0-9.3 SFTP "No such file" (without " or directory") falls back cleanly to latest.html
+mkdir -p "$scratch_folder/remotes/sftp9box/.owo/artifacts"
+printf '<html><body>sftp9 fallback</body></html>\n' > "$scratch_folder/remotes/sftp9box/.owo/artifacts/latest.html"
+rm -f "$opened_record"
+run_local pull sftp9box > /dev/null
+check "pull falls back on OpenSSH 9.0-9.3 No such file to latest.html" grep -qF "sftp9 fallback" "$artifact_folder/sftp9box-latest/index.html"
+
+# Remote where latest is a regular file ("Not a directory") falls back to latest.html
+mkdir -p "$scratch_folder/remotes/filelatestbox/.owo/artifacts"
+printf 'not a dir\n' > "$scratch_folder/remotes/filelatestbox/.owo/artifacts/latest"
+printf '<html><body>not-a-dir fallback</body></html>\n' > "$scratch_folder/remotes/filelatestbox/.owo/artifacts/latest.html"
+run_local pull filelatestbox > /dev/null
+check "pull falls back on Not a directory to latest.html" grep -qF "not-a-dir fallback" "$artifact_folder/filelatestbox-latest/index.html"
+
+# Upgraded ~/context remote folder bundle pulls full bundle via context/artifacts/latest/.
+mkdir -p "$scratch_folder/remotes/ctxbundlebox/context/artifacts/ctx-rep/assets"
+printf '<html><body>ctx bundle</body></html>\n' > "$scratch_folder/remotes/ctxbundlebox/context/artifacts/ctx-rep/index.html"
+printf 'CTX-ASSET' > "$scratch_folder/remotes/ctxbundlebox/context/artifacts/ctx-rep/assets/a.txt"
+ln -sfn "ctx-rep" "$scratch_folder/remotes/ctxbundlebox/context/artifacts/latest"
+run_local pull ctxbundlebox > /dev/null
+check "pull supports upgraded ~/context folder bundles" cmp -s "$scratch_folder/remotes/ctxbundlebox/context/artifacts/ctx-rep/assets/a.txt" "$artifact_folder/ctxbundlebox-latest/assets/a.txt"
+
+# Non-NotFound error on second fallback (.owo/artifacts/latest.html) aborts without falling back to context/
+mkdir -p "$scratch_folder/remotes/deniedhtmlbox/context/artifacts"
+printf '<html><body>should not reach</body></html>\n' > "$scratch_folder/remotes/deniedhtmlbox/context/artifacts/latest.html"
+set +e
+denied_html_out="$(run_local pull deniedhtmlbox)"
+denied_html_rc=$?
+set -e
+check "pull aborts on Permission denied during latest.html fallback" [ "$denied_html_rc" -ne 0 ]
+check "pull preserves latest.html Permission denied stderr" contains "$denied_html_out" "Permission denied"
+
+# Invalid hostnames (leading '-', ':', '/') are rejected fail-closed before scp
+for bad_host in "-oProxyCommand=id" "box:evil" "../local"; do
+    set +e
+    bad_host_out="$(run_local pull "$bad_host")"
+    bad_host_rc=$?
+    set -e
+    check "pull rejects invalid host ($bad_host)" [ "$bad_host_rc" -ne 0 ]
+    check "pull invalid host explains why ($bad_host)" contains "$bad_host_out" "invalid host"
+done
 
 # Legacy single-file pull fallbacks (.owo/artifacts/latest.html then context/artifacts/latest.html)
 mkdir -p "$scratch_folder/remotes/devbox/.owo/artifacts"
