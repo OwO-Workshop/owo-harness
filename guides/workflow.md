@@ -32,11 +32,13 @@ Once per repo, by step 8 (Each repo) of `INSTALL.md`. Done when the repo has a t
 
 **RULE-010 - Humans shape tickets**
 
-Humans shape tickets; agents finish them. The human agrees on what each ticket is before it's filed, and each one is small enough that an agent can run every step alone. After that, agents take tickets with no further input until code lands, which a human reviews.
+Humans shape tickets; agents finish them. Agree on each ticket before filing so an agent runs every step alone until human review.
+
+**Stage-0 brief check.** Before cutting or starting a non-trivial ticket, check ranked tradeoff principles and measurable subsystem goals/guardrails in `project-brief.md`. If a change conflicts with a higher-ranked principle or guardrail, get an owner decision before coding.
 
 **Pre-ticket spec bar.** Before non-trivial tickets, write `templates/repo/spec.md` (`to-spec`): example, fool-a-reviewer counterexample, and lost-reply contract (inspect the source of truth, retry only with proof of non-execution, else stop `unresolved`). A fresh agent names one rejected result and why. Record `Preserve X; leave Y to its owner`. Keep open questions beside their decision, with a named resolver. A superseding decision records what changed and why.
 
-**Vertical-slice first ticket.** Ask "what could another agent demonstrate?" Recut horizontal interface/service/storage tickets that only add one more piece. Size tickets to the smart zone and leave room for a failed attempt. A bug ticket attaches the first failing observation and a full-record retrieval handle.
+**Vertical-slice first ticket.** Ask "what can another agent demonstrate?" Recut horizontal layer-only tickets. Size to the smart zone with room for a retry. Bug tickets attach the first failing observation and a full-record retrieval handle.
 
 ## Driver & subagent delegation
 
@@ -73,27 +75,29 @@ Use `tools/ticket/ticket.sh file` to assign new issues to that identity and veri
 
 **RULE-034 - One agent per worktree**
 
-One agent per worktree. Each agent's brief names the other agents in the same repo, with their branches and the files they own.
+One agent per worktree. Each agent's brief names concurrent agents in the same repo, their branches, and owned files. Stay CWD-safe across worktree teardown: use `git -C` or subshells; never bare `cd` into a worktree.
 
 ## Merge levels
 
 **RULE-013 - Merge level**
 
-Each repo has a merge level: how far you merge your own PRs once their reviews and checks pass.
+Merge level sets how far you merge reviewed, green PRs:
 
-- **Restrictive** - push your own branches and open PRs; a human presses merge on every PR.
-- **Branch dominion** - merge and rebase on any branch except `main` (or `master`). A PR into `main` merges when a human presses merge, or when I tell you in this session to merge it.
+- **Restrictive** - push branches and open PRs; a human merges every PR.
+- **Branch dominion** - merge/rebase non-`main` (or `master`) branches; `main` PRs need a human merge or explicit session approval.
 - **Free rein** - merge into any branch, `main` included.
 
-Look for the level in two places: the repo's agent rules file, under Ticket runbook (`- Merge level: Branch dominion`), and my machine rules in `$OWO_HOME/extensions/rules.md`, which may name one for a group of repos. Where both name one, the stricter holds. Where neither does, ask me which level, say it back to me to confirm, and write it into the repo's agent rules file. Until I answer, it's Restrictive. The host's branch protection outranks every level. Every level keeps RULE-037 and golden rules 3 and 7 of `ticket-runbook`, except Free rein: under Free rein, `[critical]` PRs still keep golden rule 3's `[critical]` title and blast-radius checks, but do not need a human to read the diff before merging.
+Check the repo rules file (`## Ticket runbook`: `- Merge level: Branch dominion`) and `$OWO_HOME/extensions/rules.md` (which may name a repo group); the stricter holds. If neither names one, ask, echo to confirm, and write it to the repo rules file (Restrictive until answered). Host branch protection outranks every level. Every level keeps `RULE-037` and `ticket-runbook` golden rules 3 and 7. Under **Free rein**, reversible `[critical]` PRs keep golden rule 3's title and blast-radius checks without human diff review.
+
+- **One-way door gate (`VOICE-025`):** Under **Free rein**, irreversible changes require human approval before merge. This covers breaking public contracts, irreversible schema migrations, weaker trust boundaries, or data-loss paths. Audit the two-way vs `One-way door` tag in review. Two-way changes merge autonomously under Free rein.
 
 ### Merge vs. deploy authority
 
 Merging and deploying are decoupled (single source of truth for `drive-to-clean-slate` and `ticket-runbook`):
 
-- **Merging** follows `RULE-013`. Under **Free rein**, agents merge PRs continuously once reviews and checks pass.
-- **Deploying** defaults to human approval (golden rule 7 in `skills/ticket-runbook/SKILL.md`): batch or schedule deploys and flag **Needs human** at step 8/9 unless the repo's `## Ticket runbook` settings explicitly opt in with `- Autonomous deploy: yes` (still enforcing rollback target, baseline, deploy window, and monitoring).
-- When `Merge deploys: yes` and `Autonomous deploy` is not `yes`, merging itself deploys and therefore requires a human deploy yes before merge (step 8). When `Merge deploys: no` (or `no deploy`), **Free rein** lands PRs continuously while deploys remain batched for human approval.
+- **Merging** follows `RULE-013`. Under **Free rein**, agents merge reversible PRs continuously once reviews and checks pass.
+- **Deploying** defaults to human approval (golden rule 7 in `skills/ticket-runbook/SKILL.md`): batch or schedule deploys and flag **Needs human** at step 8/9 unless `## Ticket runbook` sets `- Autonomous deploy: yes` (still enforcing rollback target, baseline, deploy window, and monitoring).
+- When `Merge deploys: yes` and `Autonomous deploy` is not `yes`, merging itself deploys and therefore requires a human deploy yes before merge (step 8). When `Merge deploys: no` (or `no deploy`), **Free rein** lands reversible PRs continuously while deploys remain batched for human approval.
 
 ### Release authority & evaluation
 
