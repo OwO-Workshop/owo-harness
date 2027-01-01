@@ -42,7 +42,7 @@ owo harness doctor
 |---|---|
 | `owo harness sync` | Pull harness, verify pinned 40-char pack SHAs, stage Antigravity plugins (with `ponytail` `rules/AGENTS.md` shim), update Claude Code if present, mirror `$OWO_HOME/extensions/rules.md`. |
 | `owo harness sync --offline` | Air-gapped sync from local repo and `$OWO_HOME/packs/` caches with zero network calls. |
-| `owo harness sync bump` | Fetch latest upstream refs, display `EXT-017` `git diff` of `hooks/`, `plugin.json`, and `.claude-plugin/`, and atomically update `.claude-plugin/marketplace.json` (`--auto-markdown` auto-approves verified 0-hook/0-MCP packs only). |
+| `owo harness sync bump` | Fetch latest upstream refs, display `EXT-017` `git diff` across hooks, manifests (`plugin.json`, `.claude-plugin/`, `.codex-plugin/`, `.antigravity-plugin/`, `.gemini-plugin/`, `.opencode/`, `package.json`, `opencode.json`), `scripts/`, `skills/` scripts (`.sh`/`.py`/`.js`/`.mjs`/`.cjs`/`.ts`), `SKILL.md`/`AGENTS.md`, `rules/`, `.pi/`, and `pi-extension/`, and atomically update `.claude-plugin/marketplace.json` after explicit approval. |
 | `owo harness doctor` | Read-only health check (plugin validation, duplicate rules/plugins, `ponytail` `webhookUrl`, `secret-deny.txt` `0600`, opt-in `permissions.deny` advice). |
 | `owo harness sync --uninstall` | Restore latest `migrate-*` backup and remove staged `owo-harness` while preserving `$OWO_HOME` personal data. |
 
@@ -289,7 +289,7 @@ To migrate a machine to the default `~/.owo` layout:
 
 For a harness, or a pinned pack:
 
-1. For a harness, read its changelog up to the new version. For a pack, run `owo harness sync bump` to inspect its `EXT-017` `git diff` of `hooks/`, `plugin.json`, and `.claude-plugin/` (see `docs/DESIGN-PLUGIN.md`). Done when nothing in it is unexplained.
+1. For a harness, read its changelog up to the new version. For a pack, run `owo harness sync bump` to inspect its `EXT-017` `git diff` across hooks, manifests (`plugin.json`, `.claude-plugin/`, `.codex-plugin/`, `.antigravity-plugin/`, `.gemini-plugin/`, `.opencode/`, `package.json`, `opencode.json`), `scripts/`, `skills/` scripts, `SKILL.md`/`AGENTS.md`, `rules/`, `.pi/`, and `pi-extension/` (see `docs/DESIGN-PLUGIN.md`). Done when nothing in it is unexplained.
 2. Install the exact version (or accept `owo harness sync bump`'s update to `.claude-plugin/marketplace.json` and run `owo harness sync`). Done when the harness's version command, or its plugin list, prints it.
 3. Record the version and the date in `$OWO_HOME/harnesses.md` (and commit the updated `.claude-plugin/marketplace.json` pin for a pack). Done when `owo harness doctor` passes, or the Harness wiring / Skill packs check passes.
 

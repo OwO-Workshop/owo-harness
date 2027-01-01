@@ -1067,6 +1067,12 @@ fn ability_manifest_has_complete_draft_2020_12_schemas_including_sync() -> Resul
         .ok_or("missing harness.sync")?;
     assert_eq!(sync_cmd.risk_tier, RiskTier::Privileged);
     assert!(!sync_cmd.requires_approval);
+    assert!(
+        sync_cmd.input_schema["properties"]
+            .get("auto_markdown")
+            .is_none(),
+        "removed auto_markdown property must not appear in harness.sync schema"
+    );
     for flag in [
         "doctor",
         "offline",
@@ -1074,7 +1080,6 @@ fn ability_manifest_has_complete_draft_2020_12_schemas_including_sync() -> Resul
         "bump",
         "uninstall",
         "dry_run",
-        "auto_markdown",
         "accept_personal",
         "yes",
     ] {
@@ -1275,6 +1280,81 @@ fn harness_sync_doctor_runs_directly_and_mutating_modes_require_approval()
         }
         other => return Err(format!("expected InvalidParams on conflict, got {other:?}").into()),
     }
+
+    // 6. Removed auto_markdown parameter is rejected fail-closed with zero side effects.
+    let count_file = tmp.path().join("auto_markdown_invocations.log");
+    let counting_sync = libexec_dir.join("owo-sync-counting");
+    fs::write(
+        &counting_sync,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> \"{}\"\necho \"fake-owo-sync args=$*\"\nexit 0\n",
+            count_file.display()
+        ),
+    )?;
+    fs::set_permissions(&counting_sync, fs::Permissions::from_mode(0o755))?;
+    let allow_dir = tmp.path().join("allow-cfg");
+    fs::create_dir_all(&allow_dir)?;
+    let ctx_allow = Arc::new(
+        HarnessContext::new(owo_home.clone(), allow_dir, None).with_sync_bin(counting_sync),
+    );
+    let mut state_allow = HarnessCtlState::new(ctx_allow, None);
+
+    let rejected = state_allow.handle_envelope(
+        Envelope::Req {
+            id: 12,
+            method: "command.invoke".to_string(),
+            params: json_map(json!({
+                "command": "harness.sync",
+                "arguments": { "bump": true, "auto_markdown": true }
+            })),
+        },
+        &peer,
+    );
+    match rejected {
+        Some(Envelope::ResErr { error, .. }) => {
+            assert_eq!(error.code, ErrorCode::InvalidParams);
+            assert!(
+                error.message.contains("auto_markdown"),
+                "expected error message to name auto_markdown, got: {}",
+                error.message
+            );
+        }
+        other => {
+            return Err(format!("expected InvalidParams for auto_markdown, got {other:?}").into());
+        }
+    }
+    assert!(
+        !count_file.exists(),
+        "rejected auto_markdown call must not invoke libexec/owo-sync"
+    );
+
+    // Nearest valid passing neighbor: bump + yes succeeds and invokes owo-sync once.
+    let valid_bump = state_allow.handle_envelope(
+        Envelope::Req {
+            id: 13,
+            method: "command.invoke".to_string(),
+            params: json_map(json!({
+                "command": "harness.sync",
+                "arguments": { "bump": true, "yes": true }
+            })),
+        },
+        &peer,
+    );
+    match valid_bump {
+        Some(Envelope::ResOk { result, .. }) => {
+            assert_eq!(result["output"]["executed"], json!(true));
+            assert_eq!(result["output"]["ok"], json!(true));
+            assert_eq!(result["output"]["mode"], json!("bump"));
+            assert_eq!(result["output"]["args"], json!(["bump", "--yes"]));
+        }
+        other => return Err(format!("expected ResOk for valid bump+yes, got {other:?}").into()),
+    }
+    let logged = fs::read_to_string(&count_file)?;
+    assert_eq!(
+        logged.lines().collect::<Vec<_>>(),
+        vec!["bump --yes"],
+        "expected exactly one owo-sync invocation for valid bump+yes"
+    );
 
     Ok(())
 }
