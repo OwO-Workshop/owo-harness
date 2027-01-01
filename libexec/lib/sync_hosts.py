@@ -17,6 +17,7 @@ MARKETPLACE_NAME = "owo-harness"
 SHA40_RE = re.compile(r"\A[0-9a-fA-F]{40}\Z")
 PLUGIN_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 UNTRACKED_PATHS = (
     "hooks/",
     "scripts/",
@@ -66,7 +67,7 @@ def _read_regular_json(path: str, label: str, required: bool = False) -> object 
         raise SyncHostError(f"{label} must be a regular file: {path}")
     fd = -1
     try:
-        fd = os.open(path, os.O_RDONLY | NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | NOFOLLOW | NONBLOCK)
         fst = os.fstat(fd)
         if not stat.S_ISREG(fst.st_mode):
             raise SyncHostError(f"{label} must be a regular file: {path}")
@@ -75,13 +76,12 @@ def _read_regular_json(path: str, label: str, required: bool = False) -> object 
         with fh:
             return json.load(fh)
     except SyncHostError:
-        if fd >= 0:
-            os.close(fd)
         raise
-    except (OSError, ValueError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError) as exc:
+        raise SyncHostError(f"invalid or unreadable {label} ({path}): {exc}") from exc
+    finally:
         if fd >= 0:
             os.close(fd)
-        raise SyncHostError(f"invalid or unreadable {label} ({path}): {exc}") from exc
 
 
 def read_pinned_companions(repo_dir: str) -> list[tuple[str, str, str]]:
@@ -106,15 +106,13 @@ def read_pinned_companions(repo_dir: str) -> list[tuple[str, str, str]]:
         if name in seen_names:
             raise SyncHostError(f"duplicate pinned companion plugin {name!r} in {mkt_path}")
         if not isinstance(sha, str) or not SHA40_RE.match(sha):
-            raise SyncHostError(f"invalid 40-char sha for {name} in {mkt_path}: {sha!r}")
+            raise SyncHostError(f"invalid 40-char sha for {name!r} in {mkt_path}: {sha!r}")
         seen_names.add(name)
         companions.append((name, f"{name}@{MARKETPLACE_NAME}", sha.lower()))
     return companions
 
 
 def read_claude_installed_plugins(home_dir: str) -> dict[str, list[dict]] | None:
-    if not home_dir:
-        raise SyncHostError("HOME directory is empty")
     claude_dir = os.path.join(home_dir, ".claude")
     plugins_dir = os.path.join(claude_dir, "plugins")
     installed_path = os.path.join(plugins_dir, "installed_plugins.json")
@@ -134,12 +132,12 @@ def read_claude_installed_plugins(home_dir: str) -> dict[str, list[dict]] | None
             if isinstance(val, list):
                 for item in val:
                     if not isinstance(item, dict):
-                        raise SyncHostError(f"invalid plugin record for {pid} in {installed_path}")
+                        raise SyncHostError(f"invalid plugin record for {pid!r} in {installed_path}")
                 records_by_id[pid] = list(val)
             elif isinstance(val, dict):
                 records_by_id[pid] = [val]
             else:
-                raise SyncHostError(f"invalid plugin entry for {pid} in {installed_path}")
+                raise SyncHostError(f"invalid plugin entry for {pid!r} in {installed_path}")
     elif isinstance(plugins, list):
         for item in plugins:
             if isinstance(item, str) and item:
@@ -154,6 +152,36 @@ def read_claude_installed_plugins(home_dir: str) -> dict[str, list[dict]] | None
     else:
         raise SyncHostError(f"invalid installed_plugins.json ({installed_path}): 'plugins' must be object or list")
     return records_by_id
+
+
+def _record_scope(rec: dict) -> str:
+    scope = rec.get("scope")
+    if scope is None:
+        return "user"
+    if isinstance(scope, str) and scope:
+        return scope
+    return "unknown"
+
+
+def _read_claude_disabled_user_plugins(home_dir: str) -> set[str]:
+    settings_path = os.path.join(home_dir, ".claude", "settings.json")
+    _refuse_symlink_path(settings_path)
+    try:
+        data = _read_regular_json(settings_path, "settings.json", required=False)
+    except SyncHostError:
+        # Fail closed toward checking SHAs when settings.json is malformed;
+        # print_permissions_deny_advice reports settings.json parse warnings separately.
+        return set()
+    if not isinstance(data, dict):
+        return set()
+    enabled_plugins = data.get("enabledPlugins")
+    if not isinstance(enabled_plugins, dict):
+        return set()
+    return {
+        pid
+        for pid, enabled in enabled_plugins.items()
+        if isinstance(pid, str) and enabled is False
+    }
 
 
 def evaluate_companion_sha(records: list[dict] | None, expected_sha: str) -> tuple[str, str]:
@@ -171,14 +199,17 @@ def evaluate_companion_sha(records: list[dict] | None, expected_sha: str) -> tup
     return ("match", normalized[0])
 
 
-def claude_plugin_enabled_map() -> dict[str, bool]:
+def claude_user_plugin_enabled_map() -> dict[str, bool]:
     by_id: dict[str, list[dict]] = {}
     for item in plugin_records("claude"):
         ident = item.get("id")
-        if isinstance(ident, str) and ident:
-            by_id.setdefault(ident, []).append(item)
+        if not isinstance(ident, str) or not ident:
+            continue
+        if _record_scope(item) != "user":
+            continue
+        by_id.setdefault(ident, []).append(item)
     return {
-        ident: any(it.get("enabled") is not False for it in items)
+        ident: all(it.get("enabled") is not False for it in items)
         for ident, items in by_id.items()
     }
 
@@ -186,7 +217,7 @@ def claude_plugin_enabled_map() -> dict[str, bool]:
 def resolve_home_dir(home_dir: str) -> str:
     resolved = home_dir or os.environ.get("HOME", "")
     if not resolved:
-        die("HOME is not set", 2)
+        raise SyncHostError("HOME is not set")
     return resolved
 
 
@@ -203,22 +234,37 @@ def cmd_claude_companion_plan(repo_dir: str, home_dir: str) -> None:
         records_by_id = read_claude_installed_plugins(resolve_home_dir(home_dir))
     except SyncHostError as exc:
         die(str(exc), 1)
-    enabled_map = claude_plugin_enabled_map()
+    user_enabled_map = claude_user_plugin_enabled_map()
     for _name, pid, expected_sha in companions:
-        if pid not in enabled_map:
-            continue
-        records = records_by_id.get(pid) if records_by_id is not None else None
-        status, actual = evaluate_companion_sha(records, expected_sha)
-        if status == "missing_sha":
-            actual_token = "invalid" if actual else "missing"
-        else:
-            actual_token = actual
-        if not enabled_map[pid]:
-            print(f"disabled\t{pid}\t{expected_sha}\t{actual_token}")
-        elif status == "match":
-            print(f"match\t{pid}\t{expected_sha}\t{actual_token}")
-        else:
-            print(f"refresh\t{pid}\t{expected_sha}\t{actual_token}")
+        all_records = records_by_id.get(pid) if records_by_id is not None else None
+        if pid in user_enabled_map:
+            user_records = (
+                [r for r in all_records if _record_scope(r) == "user"]
+                if all_records is not None
+                else None
+            )
+            status, actual = evaluate_companion_sha(user_records, expected_sha)
+            if status == "missing_sha":
+                actual_token = "invalid" if actual else "missing"
+            else:
+                actual_token = actual
+            if not user_enabled_map[pid]:
+                print(f"disabled\t{pid}\t{expected_sha}\t{actual_token}")
+            elif status == "match":
+                print(f"match\t{pid}\t{expected_sha}\t{actual_token}")
+            else:
+                print(f"refresh\t{pid}\t{expected_sha}\t{actual_token}")
+        if all_records:
+            non_user_by_scope: dict[str, list[dict]] = {}
+            for rec in all_records:
+                scope = _record_scope(rec)
+                if scope != "user":
+                    non_user_by_scope.setdefault(scope, []).append(rec)
+            for scope in sorted(non_user_by_scope):
+                s_status, _s_actual = evaluate_companion_sha(non_user_by_scope[scope], expected_sha)
+                if s_status != "match":
+                    scope_token = scope if PLUGIN_NAME_RE.match(scope) else "non-user"
+                    print(f"warn_scope\t{pid}\t{expected_sha}\t{scope_token}")
 
 
 def cmd_claude_companion_read_back(repo_dir: str, home_dir: str, plugin_id: str) -> None:
@@ -226,24 +272,30 @@ def cmd_claude_companion_read_back(repo_dir: str, home_dir: str, plugin_id: str)
         companions = read_pinned_companions(repo_dir)
         expected_map = {pid: sha for _name, pid, sha in companions}
         if plugin_id not in expected_map:
-            raise SyncHostError(f"{plugin_id} is not a pinned companion plugin in marketplace.json")
+            raise SyncHostError(f"{plugin_id!r} is not a pinned companion plugin in marketplace.json")
         expected_sha = expected_map[plugin_id]
         records_by_id = read_claude_installed_plugins(resolve_home_dir(home_dir))
     except SyncHostError as exc:
         die(str(exc), 1)
     if records_by_id is None:
-        die(f"claude companion read-back failed for {plugin_id}: installed_plugins.json is missing")
-    status, actual = evaluate_companion_sha(records_by_id.get(plugin_id), expected_sha)
+        die(f"claude companion read-back failed for {plugin_id!r}: installed_plugins.json is missing")
+    all_records = records_by_id.get(plugin_id)
+    user_records = (
+        [r for r in all_records if _record_scope(r) == "user"]
+        if all_records is not None
+        else None
+    )
+    status, actual = evaluate_companion_sha(user_records, expected_sha)
     if status != "match":
         shown = actual if actual else "<missing>"
         die(
             f"claude companion read-back failed for {plugin_id}: "
             f"gitCommitSha {shown!r} expected {expected_sha!r}"
         )
-    enabled_map = claude_plugin_enabled_map()
-    if plugin_id not in enabled_map:
+    user_enabled_map = claude_user_plugin_enabled_map()
+    if plugin_id not in user_enabled_map:
         die(f"claude companion read-back failed for {plugin_id}: plugin is not installed")
-    if not enabled_map[plugin_id]:
+    if not user_enabled_map[plugin_id]:
         die(f"claude companion read-back failed for {plugin_id}: plugin is disabled after install")
     print("ok")
 
@@ -255,35 +307,79 @@ def cmd_claude_companion_doctor(repo_dir: str, home_dir: str) -> None:
         print(f"FAIL  could not inspect marketplace.json companion pins: {exc}")
         sys.exit(1)
     try:
-        records_by_id = read_claude_installed_plugins(resolve_home_dir(home_dir))
+        resolved_home = resolve_home_dir(home_dir)
+        records_by_id = read_claude_installed_plugins(resolved_home)
     except SyncHostError as exc:
         print(f"FAIL  could not inspect installed_plugins.json: {exc}")
         sys.exit(1)
     if records_by_id is None:
         print("OK    no installed Claude companion plugins to verify")
         return
+    try:
+        disabled_user_plugins = _read_claude_disabled_user_plugins(resolved_home)
+    except SyncHostError as exc:
+        print(f"FAIL  could not inspect settings.json: {exc}")
+        sys.exit(1)
     checked = 0
     failed = 0
     for _name, pid, expected_sha in companions:
-        if pid not in records_by_id:
+        records = records_by_id.get(pid)
+        if not records:
             continue
-        checked += 1
-        status, actual = evaluate_companion_sha(records_by_id[pid], expected_sha)
-        if status == "match":
-            print(f"OK    Claude companion plugin {pid} SHA matches pinned {expected_sha}")
-        elif status == "missing_sha":
-            detail = f" ({actual!r})" if actual else ""
-            print(
-                f"FAIL  Claude companion plugin {pid} missing or invalid gitCommitSha{detail}, "
-                f"expected {expected_sha} (run owo-sync)"
-            )
-            failed += 1
-        else:
-            print(
-                f"FAIL  Claude companion plugin {pid} SHA mismatch: "
-                f"installed {actual}, expected {expected_sha} (run owo-sync)"
-            )
-            failed += 1
+        user_records = [r for r in records if _record_scope(r) == "user"]
+        non_user_by_scope: dict[str, list[dict]] = {}
+        for rec in records:
+            scope = _record_scope(rec)
+            if scope != "user":
+                non_user_by_scope.setdefault(scope, []).append(rec)
+        if user_records:
+            checked += 1
+            status, actual = evaluate_companion_sha(user_records, expected_sha)
+            if pid in disabled_user_plugins:
+                if status == "match":
+                    print(f"OK    Claude companion plugin {pid} SHA matches pinned {expected_sha} (disabled)")
+                else:
+                    shown = actual if actual else "<missing>"
+                    print(
+                        f"OK    Claude companion plugin {pid} is disabled "
+                        f"(SHA refresh skipped; installed {shown!r}, pinned {expected_sha})"
+                    )
+            elif status == "match":
+                print(f"OK    Claude companion plugin {pid} SHA matches pinned {expected_sha}")
+            elif status == "missing_sha":
+                detail = f" ({actual!r})" if actual else ""
+                print(
+                    f"FAIL  Claude companion plugin {pid} missing or invalid gitCommitSha{detail}, "
+                    f"expected {expected_sha} (run owo-sync)"
+                )
+                failed += 1
+            else:
+                print(
+                    f"FAIL  Claude companion plugin {pid} SHA mismatch: "
+                    f"installed {actual}, expected {expected_sha} (run owo-sync)"
+                )
+                failed += 1
+        for scope in sorted(non_user_by_scope):
+            checked += 1
+            safe_scope = scope if PLUGIN_NAME_RE.match(scope) else repr(scope)
+            status, actual = evaluate_companion_sha(non_user_by_scope[scope], expected_sha)
+            if status == "match":
+                print(f"OK    Claude companion plugin {pid} ({safe_scope} scope) SHA matches pinned {expected_sha}")
+            elif status == "missing_sha":
+                detail = f" ({actual!r})" if actual else ""
+                print(
+                    f"FAIL  Claude companion plugin {pid} ({safe_scope} scope) missing or invalid "
+                    f"gitCommitSha{detail}, expected {expected_sha} "
+                    f"(reinstall with --scope {safe_scope} in its project)"
+                )
+                failed += 1
+            else:
+                print(
+                    f"FAIL  Claude companion plugin {pid} ({safe_scope} scope) SHA mismatch: "
+                    f"installed {actual}, expected {expected_sha} "
+                    f"(reinstall with --scope {safe_scope} in its project)"
+                )
+                failed += 1
     if checked == 0:
         print("OK    no installed Claude companion plugins to verify")
     if failed > 0:
@@ -295,6 +391,7 @@ def run_host(argv: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             argv,
             check=False,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
