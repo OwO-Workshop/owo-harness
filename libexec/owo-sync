@@ -105,6 +105,74 @@ refuse_untracked_plugin_files() {
     python3 "$OWO_SYNC_LIB/sync_hosts.py" untracked "$repo_dir"
 }
 
+sync_claude_companion_plugins() {
+    local repo_dir="$1"
+    local dry_run="$2"
+
+    local plan=""
+    if ! plan="$(python3 "$OWO_SYNC_LIB/sync_hosts.py" claude-companion-plan --repo "$repo_dir" --home "${HOME:-}" 2>&1)"; then
+        die "${plan#owo-sync: error: }"
+    fi
+
+    local keep_data_checked=0
+    local keep_data=0
+    local line
+    while IFS= read -r line <&4; do
+        [ -n "$line" ] || continue
+        local action pid expected_sha detail
+        IFS=$'\t' read -r action pid expected_sha detail <<EOF
+$line
+EOF
+        case "$action" in
+            match)
+                ;;
+            disabled)
+                if [ "$dry_run" -eq 1 ]; then
+                    info "[dry-run] claude companion plugin $pid is disabled; would preserve disabled state"
+                else
+                    info "claude companion plugin $pid is disabled; preserving disabled state"
+                fi
+                ;;
+            warn_scope)
+                warn "claude companion plugin $pid ($detail scope) SHA differs from pinned $expected_sha; refresh in its project with: claude plugin uninstall --scope $detail $pid && claude plugin install --scope $detail $pid"
+                ;;
+            refresh)
+                if [ "$dry_run" -eq 1 ]; then
+                    info "[dry-run] would refresh claude companion plugin $pid (uninstall + install; installed $detail, expected $expected_sha)"
+                else
+                    if [ "$keep_data_checked" -eq 0 ]; then
+                        keep_data_checked=1
+                        local uninstall_help=""
+                        uninstall_help="$(claude plugin uninstall --help </dev/null 2>&1 || true)"
+                        case "$uninstall_help" in
+                            *--keep-data*) keep_data=1 ;;
+                        esac
+                    fi
+                    info "refreshing claude companion plugin $pid (installed $detail, expected $expected_sha)..."
+                    if [ "$keep_data" -eq 1 ]; then
+                        claude plugin uninstall --keep-data --scope user "$pid" </dev/null \
+                            || die "claude plugin uninstall $pid failed"
+                    else
+                        claude plugin uninstall --scope user "$pid" </dev/null \
+                            || die "claude plugin uninstall $pid failed"
+                    fi
+                    claude plugin install --scope user "$pid" </dev/null \
+                        || die "claude plugin install $pid failed (plugin was uninstalled; run: claude plugin install --scope user $pid)"
+                    local rb_out=""
+                    if ! rb_out="$(python3 "$OWO_SYNC_LIB/sync_hosts.py" claude-companion-read-back --repo "$repo_dir" --home "${HOME:-}" --plugin "$pid" </dev/null 2>&1)"; then
+                        die "${rb_out#owo-sync: error: }"
+                    fi
+                fi
+                ;;
+            *)
+                die "unexpected claude companion plan action: $action"
+                ;;
+        esac
+    done 4<<EOF
+$plan
+EOF
+}
+
 sync_host_plugin() {
     local host="$1"
     local repo_dir="$2"
@@ -125,7 +193,14 @@ sync_host_plugin() {
     fi
 
     if [ "$dry_run" -eq 1 ]; then
+        if [ "$offline" -eq 1 ]; then
+            info "[dry-run] skipping $host plugin update (--offline)"
+            return 0
+        fi
         info "[dry-run] $host plugin marketplace ownership check and owo-harness plugin refresh"
+        if [ "$host" = "claude" ]; then
+            sync_claude_companion_plugins "$repo_dir" "$dry_run"
+        fi
         return 0
     fi
     if [ "$offline" -eq 1 ]; then
@@ -166,27 +241,30 @@ sync_host_plugin() {
         info "$host plugin owo-harness is disabled; preserving disabled state"
         python3 "$OWO_SYNC_LIB/sync_hosts.py" read-back --host "$host" --expect-enabled false \
             || die "$host disabled plugin read-back failed"
-        return 0
+    else
+        if [ "$host" = "claude" ]; then
+            if [ "$installed" = "1" ]; then
+                claude plugin update owo-harness@owo-harness || {
+                    info "claude plugin update owo-harness@owo-harness failed; attempting install..."
+                    claude plugin install owo-harness@owo-harness || die "claude plugin install owo-harness@owo-harness failed"
+                }
+            else
+                claude plugin install owo-harness@owo-harness || die "claude plugin install owo-harness@owo-harness failed"
+            fi
+        else
+            codex plugin add owo-harness@owo-harness || die "codex plugin add owo-harness@owo-harness failed"
+        fi
+
+        local expect_version=""
+        expect_version="$(python3 "$OWO_SYNC_LIB/sync_hosts.py" plugin-version --host "$host" --repo "$repo_dir")" \
+            || die "failed to read expected $host plugin version"
+        python3 "$OWO_SYNC_LIB/sync_hosts.py" read-back --host "$host" --expect-enabled true --expect-version "$expect_version" \
+            || die "$host post-install read-back failed"
     fi
 
     if [ "$host" = "claude" ]; then
-        if [ "$installed" = "1" ]; then
-            claude plugin update owo-harness@owo-harness || {
-                info "claude plugin update owo-harness@owo-harness failed; attempting install..."
-                claude plugin install owo-harness@owo-harness || die "claude plugin install owo-harness@owo-harness failed"
-            }
-        else
-            claude plugin install owo-harness@owo-harness || die "claude plugin install owo-harness@owo-harness failed"
-        fi
-    else
-        codex plugin add owo-harness@owo-harness || die "codex plugin add owo-harness@owo-harness failed"
+        sync_claude_companion_plugins "$repo_dir" "$dry_run"
     fi
-
-    local expect_version=""
-    expect_version="$(python3 "$OWO_SYNC_LIB/sync_hosts.py" plugin-version --host "$host" --repo "$repo_dir")" \
-        || die "failed to read expected $host plugin version"
-    python3 "$OWO_SYNC_LIB/sync_hosts.py" read-back --host "$host" --expect-enabled true --expect-version "$expect_version" \
-        || die "$host post-install read-back failed"
 }
 
 refuse_pi_symlinks() {
@@ -585,6 +663,8 @@ cmd_sync() {
     fi
 
     local marketplace_file="$repo_dir/.claude-plugin/marketplace.json"
+    refuse_symlink "$repo_dir/.claude-plugin"
+    refuse_symlink "$marketplace_file"
     local external_lines
     external_lines="$(parse_external_plugins "$marketplace_file" "$repo_dir")"
 
@@ -595,6 +675,12 @@ cmd_sync() {
 
     # Preflight symlink, JSON schema, and pre-migration clobber checks before mutating anything (fail closed).
     if [ "$dry_run" -eq 0 ]; then
+        if [ "$offline" -eq 0 ] && command -v claude >/dev/null 2>&1; then
+            local claude_inst_err=""
+            if ! claude_inst_err="$(python3 "$OWO_SYNC_LIB/sync_hosts.py" validate-claude-installed --home "${HOME:-}" 2>&1)"; then
+                die "${claude_inst_err#owo-sync: error: }"
+            fi
+        fi
         if pi_is_present; then
             refuse_pi_symlinks
             pi_json_op validate-existing "$HOME/.pi/agent/settings.json" "$HOME/.pi/agent/mcp.json"
@@ -763,7 +849,21 @@ check_rules_file_safety_gate() {
 }
 
 list_duplicate_claude_plugins() {
-    local installed_json="$HOME/.claude/plugins/installed_plugins.json"
+    local claude_dir="${HOME:-}/.claude"
+    local plugins_dir="$claude_dir/plugins"
+    local installed_json="$plugins_dir/installed_plugins.json"
+    if [ -L "$claude_dir" ]; then
+        printf 'refusing symlink path: %s\n' "$claude_dir" >&2
+        return 1
+    fi
+    if [ -L "$plugins_dir" ]; then
+        printf 'refusing symlink path: %s\n' "$plugins_dir" >&2
+        return 1
+    fi
+    if [ -L "$installed_json" ]; then
+        printf 'refusing symlink installed_plugins.json: %s\n' "$installed_json" >&2
+        return 1
+    fi
     [ -f "$installed_json" ] || return 0
 
     python3 "$OWO_SYNC_LIB/list_duplicate_claude_plugins.py" "$installed_json"
@@ -1215,7 +1315,13 @@ cmd_doctor() {
     local marketplace_file="$repo_dir/.claude-plugin/marketplace.json"
     local external_lines=""
     local mkt_valid=0
-    if [ ! -f "$marketplace_file" ]; then
+    if [ -L "$repo_dir/.claude-plugin" ]; then
+        printf 'FAIL  marketplace directory must not be a symlink: %s\n' "$repo_dir/.claude-plugin"
+        problems=$((problems + 1))
+    elif [ -L "$marketplace_file" ]; then
+        printf 'FAIL  marketplace manifest must not be a symlink: %s\n' "$marketplace_file"
+        problems=$((problems + 1))
+    elif [ ! -f "$marketplace_file" ]; then
         report_missing_marketplace "$repo_dir"
         printf 'FAIL  marketplace manifest missing: %s\n' "$marketplace_file"
         problems=$((problems + 1))
@@ -1408,6 +1514,35 @@ $dup_out
 EOF
     else
         printf 'OK    no duplicate standalone Claude plugins\n'
+    fi
+
+    # 3b. Verify installed Claude companion plugin SHAs against marketplace.json (read-only).
+    if [ "$mkt_valid" -eq 1 ]; then
+        local cc_out=""
+        local cc_rc=0
+        set +e
+        cc_out="$(python3 "$OWO_SYNC_LIB/sync_hosts.py" claude-companion-doctor --repo "$repo_dir" --home "${HOME:-}" 2>&1)"
+        cc_rc=$?
+        set -e
+        local cc_fails=0
+        if [ -n "$cc_out" ]; then
+            local cc_line
+            while IFS= read -r cc_line; do
+                [ -n "$cc_line" ] || continue
+                printf '%s\n' "$cc_line"
+                case "$cc_line" in
+                    FAIL\ *) cc_fails=$((cc_fails + 1)) ;;
+                esac
+            done <<EOF
+$cc_out
+EOF
+        fi
+        if [ "$cc_fails" -gt 0 ]; then
+            problems=$((problems + cc_fails))
+        elif [ "$cc_rc" -ne 0 ]; then
+            printf 'FAIL  Claude companion plugin SHA check failed (exit %d)\n' "$cc_rc"
+            problems=$((problems + 1))
+        fi
     fi
 
     # 4. Verify ponytail webhookUrl is empty if configured.
