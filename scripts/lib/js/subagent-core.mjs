@@ -509,17 +509,39 @@ export function extractRatchetCandidates(markdown) {
 const DRIVE_BAR_CELLS = 20;
 /** Stable largest-remainder bucket order for the 4-state drive bar. */
 const DRIVE_BAR_BUCKETS = Object.freeze(['closed', 'active', 'needsAttention', 'hopper']);
-/** Glyphs for Closed / Active / Needs Attention / Hopper. */
+/** Single-codepoint colored square glyphs for Closed / Active / Needs Attention / Hopper. */
 const DRIVE_BAR_GLYPHS = Object.freeze({
-  closed: '█',
-  active: '▓',
-  needsAttention: '▒',
-  hopper: '░',
+  closed: '🟩',
+  active: '🟦',
+  needsAttention: '🟨',
+  hopper: '⬜',
 });
+/** Wrap-safe (~50-col) top divider rule for the clean-slate progress block. */
+const DRIVE_BAR_TOP_RULE = '━━━━━━━━━━━━━━ Clean Slate Progress ━━━━━━━━━━━━━━';
+/** Wrap-safe (50-col) bottom divider rule matching `DRIVE_BAR_TOP_RULE`. */
+const DRIVE_BAR_BOTTOM_RULE = '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━';
+/** Default artifact title shown inside the ruled tracker block when `snapshot.artifactOpen` is provided. */
+const DEFAULT_DRIVE_ARTIFACT_TITLE = 'Clean Slate Tracker';
+/** Minutes per hour used to switch pace estimates from `~Xm` to `~Xhr` / `~X.Yhr`. */
+const MINUTES_PER_HOUR = 60;
 
 /** Returns a finite non-negative integer count, treating invalid values as 0. */
 function driveCount(value) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+/** Returns a trimmed single-line string free of control/bidi chars, `│`, and (by default) `%`, or `''`. */
+function driveText(value, allowPercent = false) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (!trimmed || CONTROL_OR_BIDI_RE.test(trimmed) || trimmed.includes('│')) return '';
+  if (!allowPercent && trimmed.includes('%')) return '';
+  return trimmed;
+}
+
+/** Returns a positive finite number, or `null` when absent or invalid. */
+function positiveFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
 /** Returns snapshot item arrays, treating missing values as empty lists. */
@@ -527,10 +549,44 @@ function driveItems(value) {
   return Array.isArray(value) ? value : [];
 }
 
-/** Formats `k/N (pct%)` with a zero-safe denominator. */
-function driveShare(part, total) {
-  if (total <= 0) return '0%';
-  return `${Math.round((part / total) * 100)}%`;
+/** Formats a positive minute estimate as `~Xm`, `~Xhr`, or `~X.Yhr` with a 1-minute floor. */
+function formatDriveDuration(minutes) {
+  const roundedMinutes = Math.max(1, Math.round(minutes));
+  if (roundedMinutes < MINUTES_PER_HOUR) {
+    return `~${roundedMinutes}m`;
+  }
+  const tenths = Math.round((minutes / MINUTES_PER_HOUR) * 10);
+  const hours = Number.isSafeInteger(tenths) && tenths % 10 === 0 ? String(tenths / 10) : (tenths / 10).toFixed(1);
+  return `~${hours}hr`;
+}
+
+/** Computes an honest `Est Time:` label from counts and observed timing without fabricating estimates (VOICE-026). */
+function formatDriveEstTime(counts, snapshot) {
+  const automatedRemaining = counts.active + counts.hopper;
+  const totalRemaining = automatedRemaining + counts.needsAttention;
+  if (totalRemaining === 0) {
+    return '0m (done)';
+  }
+  const explicit = driveText(snapshot.estTime);
+  if (explicit) {
+    return explicit;
+  }
+  if (automatedRemaining === 0) {
+    return `waiting on human (${counts.needsAttention})`;
+  }
+  const avgMinutes = positiveFiniteNumber(snapshot.avgTicketMinutes);
+  const elapsedMinutes = positiveFiniteNumber(snapshot.elapsedMinutes);
+  const minutesPerTicket =
+    avgMinutes ?? (elapsedMinutes !== null && counts.closed > 0 ? elapsedMinutes / counts.closed : null);
+  if (minutesPerTicket === null) {
+    return 'unknown';
+  }
+  const totalEstMinutes = minutesPerTicket * automatedRemaining;
+  if (!Number.isFinite(totalEstMinutes)) {
+    return 'unknown';
+  }
+  const estimate = formatDriveDuration(totalEstMinutes);
+  return counts.needsAttention > 0 ? `${estimate} + human review` : estimate;
 }
 
 /** Renders one itemized progress bullet list. */
@@ -673,14 +729,19 @@ export function classifyDriveProgress(input) {
 }
 
 /**
- * Formats the compact 4-state clean-slate progress bar, legend, and itemized bullets.
- * The bar is always exactly 20 cells.
+ * Formats the wrap-safe (~50-col) ruled 4-state clean-slate tracker block and itemized bucket lines.
+ * Accepts optional timing fields (`estTime`, `avgTicketMinutes`, `elapsedMinutes`), `mainSha`, and
+ * in-block artifact metadata (`artifactOpen`, `artifactTitle`); null/non-object snapshots fall back
+ * to an empty `0/0` done block and strings with control/bidi chars or `│` fail closed to fallback/omission.
+ * Emits a 20-codepoint colored bar (`🟩🟦🟨⬜`) with zero side borders (`│`) and zero `%` in generated
+ * tracker lines (percent-encoding is preserved only inside `artifactOpen` URLs).
  */
 export function formatDriveProgressBar(snapshot = {}) {
-  const closed = driveItems(snapshot.closed);
-  const active = driveItems(snapshot.active);
-  const needsAttention = driveItems(snapshot.needsAttention);
-  const hopper = driveItems(snapshot.hopper);
+  const safeSnapshot = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot : {};
+  const closed = driveItems(safeSnapshot.closed);
+  const active = driveItems(safeSnapshot.active);
+  const needsAttention = driveItems(safeSnapshot.needsAttention);
+  const hopper = driveItems(safeSnapshot.hopper);
   const counts = {
     closed: closed.length,
     active: active.length,
@@ -690,11 +751,18 @@ export function formatDriveProgressBar(snapshot = {}) {
   const total = counts.closed + counts.active + counts.needsAttention + counts.hopper;
   const cells = allocateDriveProgressCells(counts);
   const bar = DRIVE_BAR_BUCKETS.map((bucket) => DRIVE_BAR_GLYPHS[bucket].repeat(cells[bucket])).join('');
-  const mainSha = typeof snapshot.mainSha === 'string' && snapshot.mainSha.trim() ? snapshot.mainSha.trim() : '';
+  const mainSha = driveText(safeSnapshot.mainSha);
   const closedExtra = mainSha ? ` (main at ${mainSha})` : '';
+  const artifactOpen = driveText(safeSnapshot.artifactOpen, true);
+  const artifactTitle = driveText(safeSnapshot.artifactTitle) || DEFAULT_DRIVE_ARTIFACT_TITLE;
+
   return [
-    `Clean Slate Progress: [${bar}] ${counts.closed}/${total} (${driveShare(counts.closed, total)}) · ${counts.active} active · ${counts.needsAttention} needs attention (${driveShare(counts.needsAttention, total)}) · ${counts.hopper} hopper`,
-    'Legend: █ closed  ▓ active  ▒ needs attention  ░ hopper',
+    DRIVE_BAR_TOP_RULE,
+    `[${bar}] ${counts.closed}/${total}`,
+    `${DRIVE_BAR_GLYPHS.closed} ${counts.closed} closed · ${DRIVE_BAR_GLYPHS.active} ${counts.active} active · ${DRIVE_BAR_GLYPHS.needsAttention} ${counts.needsAttention} attn · ${DRIVE_BAR_GLYPHS.hopper} ${counts.hopper} hopper`,
+    `Est Time: ${formatDriveEstTime(counts, safeSnapshot)}`,
+    ...(artifactOpen ? ['', `📄 ${artifactTitle}`, `   ${artifactOpen}`] : []),
+    DRIVE_BAR_BOTTOM_RULE,
     '',
     formatDriveBucketLine('Closed', closed, closedExtra),
     formatDriveBucketLine('Active', active),

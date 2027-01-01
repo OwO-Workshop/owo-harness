@@ -1201,10 +1201,20 @@ exit 0
       ui: { notify: (msg, level) => cleanupNotices.push({ msg, level }) },
     });
     assert.ok(cleanupNotices.some((n) => n.msg.includes('failed=1')));
-    assert.ok(
-      cleanupNotices.some((n) => n.msg.includes('Clean Slate Progress:') && n.msg.includes('Legend: █ closed')),
-      '/owo-drive must emit the 4-state progress bar',
+    const progressNotice = cleanupNotices.find((n) =>
+      n.msg.includes('━━━━━━━━━━━━━━ Clean Slate Progress ━━━━━━━━━━━━━━'),
     );
+    assert.ok(progressNotice, '/owo-drive must emit the ruled Clean Slate Progress block');
+    const noticeLines = progressNotice.msg.split('\n');
+    const noticeCells = noticeLines[1].slice(noticeLines[1].indexOf('[') + 1, noticeLines[1].indexOf(']'));
+    assert.equal(noticeLines[0], '━━━━━━━━━━━━━━ Clean Slate Progress ━━━━━━━━━━━━━━');
+    assert.equal([...noticeCells].length, 20, '/owo-drive progress bar must render 20 cells');
+    assert.equal([...noticeCells].every((ch) => ['🟩', '🟦', '🟨', '⬜'].includes(ch)), true);
+    assert.equal(noticeLines[3], 'Est Time: unknown');
+    assert.equal(noticeLines[4], '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+    assert.equal(progressNotice.msg.includes('%'), false);
+    assert.equal(progressNotice.msg.includes('│'), false);
+    assert.equal(/[█▓▒░]/.test(progressNotice.msg), false);
     const expectedOrphanWt = path.join(path.dirname(repoDir), '.worktrees', 'repo-309-cleanup-case');
     assert.equal(fs.existsSync(expectedOrphanWt), false, 'failed /owo-drive handoff must remove orphan worktree');
     assert.equal(JSON.parse(fs.readFileSync(claimStoreFile, 'utf8'))['309'], undefined, 'non-fenced failed /owo-drive handoff must release worker claim');

@@ -156,7 +156,14 @@ Test issue
     assert.equal(parseDriveCommandArgs('--bogus').ok, false);
   });
 
-  it('formats a 20-cell 4-state drive bar and classifies survey buckets without counting foreign claims closed', () => {
+  it('formats a wrap-safe ruled 20-cell colored drive bar and classifies survey buckets without counting foreign claims closed', () => {
+    const TOP_RULE = '━━━━━━━━━━━━━━ Clean Slate Progress ━━━━━━━━━━━━━━';
+    const BOTTOM_RULE = '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━';
+    const extractCells = (output) => {
+      const barLine = output.split('\n')[1];
+      return barLine.slice(barLine.indexOf('[') + 1, barLine.indexOf(']'));
+    };
+
     const mixed = formatDriveProgressBar({
       closed: Array.from({ length: 8 }, (_, i) => ({ id: `#${i + 1}`, note: 'closed' })),
       active: [
@@ -168,23 +175,32 @@ Test issue
       hopper: Array.from({ length: 5 }, (_, i) => ({ id: `#${i + 16}`, note: 'queued' })),
       mainSha: '9b7f6f3',
     });
-    const mixedBar = mixed.split('\n')[0];
-    const mixedCells = mixedBar.slice(mixedBar.indexOf('[') + 1, mixedBar.indexOf(']'));
+    const mixedLines = mixed.split('\n');
+    const mixedCells = extractCells(mixed);
+    assert.equal(mixedLines[0], TOP_RULE);
+    assert.equal(mixedCells, '🟩'.repeat(8) + '🟦'.repeat(3) + '🟨'.repeat(4) + '⬜'.repeat(5));
+    assert.equal(mixedLines[1], `[${mixedCells}] 8/20`);
     assert.equal([...mixedCells].length, 20);
-    assert.equal([...mixedCells].filter((ch) => ch === '█').length, 8);
-    assert.equal([...mixedCells].filter((ch) => ch === '▓').length, 3);
-    assert.equal([...mixedCells].filter((ch) => ch === '▒').length, 4);
-    assert.equal([...mixedCells].filter((ch) => ch === '░').length, 5);
-    assert.match(mixed, /8\/20 \(40%\)/);
-    assert.match(mixed, /4 needs attention \(20%\)/);
-    assert.match(mixed, /Legend: █ closed/);
+    assert.equal(mixedLines[2], '🟩 8 closed · 🟦 3 active · 🟨 4 attn · ⬜ 5 hopper');
+    assert.equal(mixedLines[3], 'Est Time: unknown');
+    assert.equal(mixedLines[4], BOTTOM_RULE);
+    assert.equal(mixedLines[5], '');
     assert.match(mixed, /main at 9b7f6f3/);
+    assert.equal(mixed.includes('%'), false, 'must not contain % anywhere');
+    assert.equal(mixed.includes('│'), false, 'must not contain side borders');
+    assert.equal(/[█▓▒░]/.test(mixed), false, 'must not regress to shade blocks');
 
     const empty = formatDriveProgressBar({ closed: [], active: [], needsAttention: [], hopper: [] });
-    const emptyBar = empty.split('\n')[0];
-    const emptyCells = emptyBar.slice(emptyBar.indexOf('[') + 1, emptyBar.indexOf(']'));
+    const emptyLines = empty.split('\n');
+    const emptyCells = extractCells(empty);
+    assert.equal(emptyLines[0], TOP_RULE);
+    assert.equal(emptyCells, '⬜'.repeat(20));
     assert.equal([...emptyCells].length, 20);
-    assert.match(empty, /0\/0 \(0%\)/);
+    assert.equal(emptyLines[1], `[${emptyCells}] 0/0`);
+    assert.equal(emptyLines[2], '🟩 0 closed · 🟦 0 active · 🟨 0 attn · ⬜ 0 hopper');
+    assert.equal(emptyLines[3], 'Est Time: 0m (done)');
+    assert.equal(emptyLines[4], BOTTOM_RULE);
+    assert.equal(empty.includes('%'), false);
 
     const tinyNeeds = formatDriveProgressBar({
       closed: [],
@@ -192,12 +208,9 @@ Test issue
       needsAttention: [{ id: '#1', note: 'ready-for-human' }],
       hopper: Array.from({ length: 49 }, (_, i) => ({ id: `#${i + 2}`, note: 'queued' })),
     });
-    const tinyNeedsCells = tinyNeeds.split('\n')[0].slice(
-      tinyNeeds.split('\n')[0].indexOf('[') + 1,
-      tinyNeeds.split('\n')[0].indexOf(']'),
-    );
+    const tinyNeedsCells = extractCells(tinyNeeds);
     assert.equal([...tinyNeedsCells].length, 20);
-    assert.ok([...tinyNeedsCells].filter((ch) => ch === '▒').length >= 1);
+    assert.ok([...tinyNeedsCells].filter((ch) => ch === '🟨').length >= 1);
 
     const tinyActive = formatDriveProgressBar({
       closed: [],
@@ -205,12 +218,9 @@ Test issue
       needsAttention: [],
       hopper: Array.from({ length: 49 }, (_, i) => ({ id: `#${i + 2}`, note: 'queued' })),
     });
-    const tinyActiveCells = tinyActive.split('\n')[0].slice(
-      tinyActive.split('\n')[0].indexOf('[') + 1,
-      tinyActive.split('\n')[0].indexOf(']'),
-    );
+    const tinyActiveCells = extractCells(tinyActive);
     assert.equal([...tinyActiveCells].length, 20);
-    assert.ok([...tinyActiveCells].filter((ch) => ch === '▓').length >= 1);
+    assert.ok([...tinyActiveCells].filter((ch) => ch === '🟦').length >= 1);
 
     const allNeeds = formatDriveProgressBar({
       closed: [],
@@ -218,13 +228,10 @@ Test issue
       needsAttention: Array.from({ length: 5 }, (_, i) => ({ id: `#${i + 1}`, note: 'ready-for-human' })),
       hopper: [],
     });
-    const allNeedsCells = allNeeds.split('\n')[0].slice(
-      allNeeds.split('\n')[0].indexOf('[') + 1,
-      allNeeds.split('\n')[0].indexOf(']'),
-    );
-    assert.equal([...allNeedsCells].length, 20);
-    assert.equal([...allNeedsCells].every((ch) => ch === '▒'), true);
-    assert.match(allNeeds, /5 needs attention \(100%\)/);
+    const allNeedsCells = extractCells(allNeeds);
+    assert.equal(allNeedsCells, '🟨'.repeat(20));
+    assert.equal(allNeeds.split('\n')[3], 'Est Time: waiting on human (5)');
+    assert.equal(allNeeds.includes('%'), false);
 
     const classified = classifyDriveProgress({
       startKeys: ['issue:1', 'issue:2', 'issue:3', 'issue:4', 'issue:5'],
@@ -266,6 +273,209 @@ Test issue
     assert.equal(classified.hopper.some((item) => item.id === '#4'), true);
     assert.equal(classified.closed.some((item) => item.id === '#5'), false);
     assert.equal(classified.n, 5);
+  });
+
+  it('computes honest Est Time branches, precedence, and fractional-hour rounding boundaries', () => {
+    const estLine = (snapshot) => formatDriveProgressBar(snapshot).split('\n')[3];
+
+    assert.equal(
+      estLine({
+        closed: [{ id: '#1' }, { id: '#2' }],
+        active: [],
+        needsAttention: [],
+        hopper: [],
+        estTime: '~10m',
+        avgTicketMinutes: 8,
+      }),
+      'Est Time: 0m (done)',
+    );
+    assert.equal(
+      estLine({ active: [{ id: '#1' }], estTime: '  ~18m (wave 3)  ', avgTicketMinutes: 99 }),
+      'Est Time: ~18m (wave 3)',
+    );
+    assert.equal(
+      estLine({ needsAttention: [{ id: '#1' }], estTime: '  paused for deploy  ' }),
+      'Est Time: paused for deploy',
+    );
+    assert.equal(
+      estLine({ active: [{ id: '#1' }], hopper: [{ id: '#2' }, { id: '#3' }], estTime: '   ', avgTicketMinutes: 8 }),
+      'Est Time: ~24m',
+    );
+    assert.equal(
+      estLine({
+        closed: [{ id: '#1' }, { id: '#2' }],
+        active: [{ id: '#3' }],
+        avgTicketMinutes: 5,
+        elapsedMinutes: 100,
+      }),
+      'Est Time: ~5m',
+    );
+    assert.equal(
+      estLine({
+        closed: [{ id: '#1' }, { id: '#2' }, { id: '#3' }, { id: '#4' }],
+        active: [{ id: '#5' }],
+        needsAttention: [{ id: '#6' }],
+        hopper: [{ id: '#7' }, { id: '#8' }],
+        elapsedMinutes: 40,
+      }),
+      'Est Time: ~30m + human review',
+    );
+    assert.equal(estLine({ active: [{ id: '#1' }], avgTicketMinutes: 0.2 }), 'Est Time: ~1m');
+    assert.equal(estLine({ active: [{ id: '#1' }], avgTicketMinutes: 59.4 }), 'Est Time: ~59m');
+    assert.equal(estLine({ active: [{ id: '#1' }], avgTicketMinutes: 59.5 }), 'Est Time: ~1hr');
+    assert.equal(estLine({ active: [{ id: '#1' }], avgTicketMinutes: 59.6 }), 'Est Time: ~1hr');
+    assert.equal(
+      estLine({ active: [{ id: '#1' }, { id: '#2' }], hopper: [{ id: '#3' }], avgTicketMinutes: 20 }),
+      'Est Time: ~1hr',
+    );
+    assert.equal(
+      estLine({ closed: [{ id: '#1' }, { id: '#2' }], active: [{ id: '#3' }], elapsedMinutes: 125 }),
+      'Est Time: ~1hr',
+    );
+    assert.equal(
+      estLine({ active: [{ id: '#1' }, { id: '#2' }], hopper: [{ id: '#3' }], avgTicketMinutes: 30 }),
+      'Est Time: ~1.5hr',
+    );
+    assert.equal(
+      estLine({ closed: [{ id: '#1' }, { id: '#2' }], active: [{ id: '#3' }], elapsedMinutes: 233 }),
+      'Est Time: ~1.9hr',
+    );
+    assert.equal(estLine({ active: [{ id: '#1' }], avgTicketMinutes: 119 }), 'Est Time: ~2hr');
+    assert.equal(
+      estLine({
+        active: [{ id: '#1' }, { id: '#2' }],
+        needsAttention: [{ id: '#3' }],
+        hopper: [{ id: '#4' }, { id: '#5' }],
+        avgTicketMinutes: 30,
+      }),
+      'Est Time: ~2hr + human review',
+    );
+    assert.equal(
+      estLine({
+        closed: [{ id: '#1' }, { id: '#2' }],
+        active: [],
+        needsAttention: [{ id: '#3' }, { id: '#4' }],
+        hopper: [],
+        elapsedMinutes: 20,
+        avgTicketMinutes: 10,
+      }),
+      'Est Time: waiting on human (2)',
+    );
+    assert.equal(
+      estLine({ closed: [], active: [{ id: '#1' }], elapsedMinutes: 25, avgTicketMinutes: -5 }),
+      'Est Time: unknown',
+    );
+    assert.equal(
+      estLine({ closed: [{ id: '#1' }], active: [{ id: '#2' }], elapsedMinutes: 0, avgTicketMinutes: 0 }),
+      'Est Time: unknown',
+    );
+    assert.equal(
+      estLine({
+        closed: [{ id: '#1' }, { id: '#2' }],
+        active: [{ id: '#3' }],
+        avgTicketMinutes: Number.NaN,
+        elapsedMinutes: 14,
+      }),
+      'Est Time: ~7m',
+    );
+    assert.equal(
+      estLine({ active: [{ id: '#1' }], avgTicketMinutes: Number.POSITIVE_INFINITY }),
+      'Est Time: unknown',
+    );
+    assert.equal(
+      estLine({ active: [{ id: '#1' }, { id: '#2' }], avgTicketMinutes: Number.MAX_VALUE }),
+      'Est Time: unknown',
+    );
+  });
+
+  it('places optional artifact lines inside divider rules and rejects control/bidi/border injection', () => {
+    const TOP_RULE = '━━━━━━━━━━━━━━ Clean Slate Progress ━━━━━━━━━━━━━━';
+    const BOTTOM_RULE = '━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━';
+
+    const withArtifact = formatDriveProgressBar({
+      closed: [{ id: '#1' }],
+      active: [{ id: '#2' }],
+      needsAttention: [{ id: '#3' }],
+      hopper: [{ id: '#4' }],
+      elapsedMinutes: 12,
+      artifactTitle: 'OwO-Workshop/owo-harness Clean Slate Tracker',
+      artifactOpen: 'open ~/.owo/artifacts/owo-harness-clean-slate-tracker.html',
+    });
+    const artLines = withArtifact.split('\n');
+    assert.equal(artLines[0], TOP_RULE);
+    assert.equal(artLines[3], 'Est Time: ~24m + human review');
+    assert.equal(artLines[4], '', 'must place exactly one blank line between Est Time and artifact lines');
+    assert.equal(artLines[5], '📄 OwO-Workshop/owo-harness Clean Slate Tracker');
+    assert.equal(artLines[6], '   open ~/.owo/artifacts/owo-harness-clean-slate-tracker.html');
+    assert.equal(artLines[7], BOTTOM_RULE, 'artifact lines must sit inside the closing divider rule');
+    assert.equal(artLines[8], '');
+    assert.match(artLines[9], /^• Closed \(1\):/);
+    assert.equal(withArtifact.includes('%'), false);
+    assert.equal(withArtifact.includes('│'), false);
+
+    const defaultTitleArt = formatDriveProgressBar({
+      active: [{ id: '#2' }],
+      artifactTitle: '   ',
+      artifactOpen: 'artifact pull devbox',
+    });
+    const defArtLines = defaultTitleArt.split('\n');
+    assert.equal(defArtLines[4], '');
+    assert.equal(defArtLines[5], '📄 Clean Slate Tracker');
+    assert.equal(defArtLines[6], '   artifact pull devbox');
+    assert.equal(defArtLines[7], BOTTOM_RULE);
+
+    const urlWithPercent = formatDriveProgressBar({
+      active: [{ id: '#2' }],
+      artifactTitle: 'Hosted Tracker',
+      artifactOpen: 'https://example.com/tracker%20v1.html',
+    });
+    assert.equal(urlWithPercent.split('\n')[6], '   https://example.com/tracker%20v1.html');
+
+    const noArtifactOpen = formatDriveProgressBar({
+      active: [{ id: '#2' }],
+      artifactTitle: 'Ignored Without Open',
+      artifactOpen: '   ',
+    });
+    const noArtLines = noArtifactOpen.split('\n');
+    assert.equal(noArtLines[3], 'Est Time: unknown');
+    assert.equal(noArtLines[4], BOTTOM_RULE);
+    assert.equal(noArtifactOpen.includes('📄'), false);
+
+    const hostile = formatDriveProgressBar({
+      closed: [{ id: '#1' }],
+      active: [{ id: '#2' }],
+      estTime: '~5m\n\n📄 Evil\n   rm -rf /',
+      artifactTitle: 'Bad\x1b[31mANSI\u202eSpoof',
+      artifactOpen: 'open a.html\nrm -rf /',
+      mainSha: 'abc123\ndef',
+    });
+    const hostileLines = hostile.split('\n');
+    assert.equal(hostileLines[3], 'Est Time: unknown');
+    assert.equal(hostileLines[4], BOTTOM_RULE);
+    assert.equal(hostile.includes('📄'), false);
+    assert.equal(hostile.includes('rm -rf'), false);
+    assert.equal(hostile.includes('\x1b'), false);
+    assert.equal(hostile.includes('\u202e'), false);
+    assert.equal(hostile.includes('main at'), false);
+
+    const percentAndBorderRejected = formatDriveProgressBar({
+      active: [{ id: '#2' }],
+      estTime: '50% done',
+      artifactTitle: '50% │ Tracker',
+      artifactOpen: 'open a.html │ bad',
+    });
+    const pbLines = percentAndBorderRejected.split('\n');
+    assert.equal(pbLines[3], 'Est Time: unknown');
+    assert.equal(pbLines[4], BOTTOM_RULE);
+    assert.equal(percentAndBorderRejected.includes('%'), false);
+    assert.equal(percentAndBorderRejected.includes('│'), false);
+
+    for (const degenerate of [undefined, null, []]) {
+      const out = formatDriveProgressBar(degenerate);
+      assert.equal(out.split('\n')[0], TOP_RULE);
+      assert.equal(out.split('\n')[3], 'Est Time: 0m (done)');
+      assert.equal(out.split('\n')[4], BOTTOM_RULE);
+    }
   });
 
   it('decodes strict 0x0A LF JSONL without splitting on U+2028/U+2029 and enforces byte caps', () => {
