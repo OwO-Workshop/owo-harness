@@ -32,9 +32,9 @@ Once per repo, by step 8 (Each repo) of `INSTALL.md`. Done when the repo has a t
 
 **RULE-010 - Humans shape tickets**
 
-Humans shape tickets; agents finish them. Agree on each ticket before filing, sized so an agent runs every step alone without further input until human review after landing.
+Humans shape tickets; agents finish them. Agree on each ticket before filing so an agent runs every step alone until human review.
 
-**Stage-0 brief check.** Before cutting or starting a non-trivial ticket, check the repo's `project-brief.md` ranked tradeoff principles and measurable subsystem goals/guardrails; any conflict with a higher-ranked principle or guardrail requires an explicit owner decision before coding.
+**Stage-0 brief check.** Before cutting or starting a non-trivial ticket, check ranked tradeoff principles and measurable subsystem goals/guardrails in `project-brief.md`. If a change conflicts with a higher-ranked principle or guardrail, get an owner decision before coding.
 
 **Pre-ticket spec bar.** Before non-trivial tickets, write `templates/repo/spec.md` (`to-spec`): example, fool-a-reviewer counterexample, and lost-reply contract (inspect the source of truth, retry only with proof of non-execution, else stop `unresolved`). A fresh agent names one rejected result and why. Record `Preserve X; leave Y to its owner`. Keep open questions beside their decision, with a named resolver. A superseding decision records what changed and why.
 
@@ -53,13 +53,13 @@ Protect the driver's context. Split large or multi-part prompts into scoped suba
 
 **RULE-053 - Plan in waves**
 
-Cut tickets (`RULE-006`) in dependency-ordered waves and work each wave in parallel:
+Plan and ticket in waves, then work them in parallel. When cutting tickets (`RULE-006`), sort them by what each one depends on:
 
 - **Wave 1**: tickets with no open dependencies. Waves 2, 3, ... each depend only on earlier waves.
-- Concurrent tickets must not overlap files; on collision, merge them or hold the higher number until the lower worktree closes.
-- **Reverse-order commutativity:** parallelize only if reverse landing holds; otherwise declare the dependency.
-- After each wave, run an assembled-system check (two doubles can agree on an unimplemented interface).
-- Record waves in the plan and ticket labels so any driver can resume.
+- Tickets running concurrently must not touch the same files; if two collide, merge them or keep the lower number active and hold the other until the colliding worktree closes.
+- **Reverse-order commutativity:** parallelize only when landing in reverse order still holds. If the second needs a new guarantee from the first, make that dependency explicit.
+- After a wave lands, run an assembled-system check. Two test doubles can agree on an interface neither working component provides.
+- Write the waves into the plan and label each ticket with its wave, so any driver can resume.
 - **Continuous DAG dispatch:** dispatch every ready, unblocked, non-colliding ticket (`RULE-007`, `RULE-034`). When a subagent finishes and releases its slot, re-survey and dispatch newly ready tickets.
 - Planning parallelizes too: split independent research or grilling questions into parallel subagents (`RULE-052`).
 
@@ -83,21 +83,21 @@ One agent per worktree. Each agent's brief names concurrent agents in the same r
 
 Merge level sets how far you merge reviewed, green PRs:
 
-- **Restrictive** - push branches and open PRs; human merges every PR.
-- **Branch dominion** - merge/rebase non-`main` branches; `main` PRs need human merge or explicit session approval.
+- **Restrictive** - push branches and open PRs; a human merges every PR.
+- **Branch dominion** - merge/rebase non-`main` (or `master`) branches; `main` PRs need a human merge or explicit session approval.
 - **Free rein** - merge into any branch, `main` included.
 
-Check both the repo rules file (`## Ticket runbook`) and `$OWO_HOME/extensions/rules.md`; stricter wins, default is Restrictive until confirmed and recorded. Host branch protection outranks all levels. Every level keeps `RULE-037` and `ticket-runbook` golden rules 3 and 7, except **Free rein** skips human diff review on `[critical]` PRs (still requiring `[critical]` titles and blast-radius checks).
+Check the repo rules file (`## Ticket runbook`: `- Merge level: Branch dominion`) and `$OWO_HOME/extensions/rules.md` (which may name a repo group); the stricter holds. If neither names one, ask, echo to confirm, and write it to the repo rules file (Restrictive until answered). Host branch protection outranks every level. Every level keeps `RULE-037` and `ticket-runbook` golden rules 3 and 7. Under **Free rein**, reversible `[critical]` PRs keep golden rule 3's title and blast-radius checks without human diff review.
 
-- **One-way door gate (`VOICE-025`):** Even under **Free rein**, irreversible shifts - breaking public contracts, non-reversible schema/migration changes, weakening trust boundaries, or destructive data-loss paths - require human approval before merge (audit the two-way vs `One-way door` tag in review). Reversible two-way changes merge autonomously under Free rein.
+- **One-way door gate (`VOICE-025`):** Under **Free rein**, irreversible changes require human approval before merge. This covers breaking public contracts, irreversible schema migrations, weaker trust boundaries, or data-loss paths. Audit the two-way vs `One-way door` tag in review. Two-way changes merge autonomously under Free rein.
 
 ### Merge vs. deploy authority
 
-Merging and deploying are decoupled (source of truth for `drive-to-clean-slate` and `ticket-runbook`):
+Merging and deploying are decoupled (single source of truth for `drive-to-clean-slate` and `ticket-runbook`):
 
-- **Merging** follows `RULE-013`. Under **Free rein**, agents merge PRs continuously once reviews and checks pass.
-- **Deploying** requires human approval (`ticket-runbook` golden rule 7): batch/schedule deploys and flag **Needs human** at step 8/9 unless `## Ticket runbook` sets `- Autonomous deploy: yes` (still keeping rollback, baseline, window, and monitoring).
-- When `Merge deploys: yes` without `Autonomous deploy: yes`, merge needs a human deploy yes (step 8). When `Merge deploys: no` (or `no deploy`), **Free rein** merges continuously while deploys stay batched for human approval.
+- **Merging** follows `RULE-013`. Under **Free rein**, agents merge reversible PRs continuously once reviews and checks pass.
+- **Deploying** defaults to human approval (golden rule 7 in `skills/ticket-runbook/SKILL.md`): batch or schedule deploys and flag **Needs human** at step 8/9 unless `## Ticket runbook` sets `- Autonomous deploy: yes` (still enforcing rollback target, baseline, deploy window, and monitoring).
+- When `Merge deploys: yes` and `Autonomous deploy` is not `yes`, merging itself deploys and therefore requires a human deploy yes before merge (step 8). When `Merge deploys: no` (or `no deploy`), **Free rein** lands reversible PRs continuously while deploys remain batched for human approval.
 
 ### Release authority & evaluation
 

@@ -8,7 +8,7 @@
 
 ## Authority
 - **Agent may:** `<autonomous work, tests, PRs>`
-- **Only `<owner>` may:** `<deploys, prod writes, breaks>`
+- **Only `<owner>` may:** `<deploys, prod writes, API breaks>`
 - **Ask `<owner>`:** `<tradeoffs, one-way doors>`
 
 ## Ranked tradeoff principles
@@ -18,7 +18,7 @@
 ## Subsystem goals & guardrails
 | Subsystem | Goal | Metric | Baseline | Guardrail | Check |
 | --- | --- | --- | --- | --- | --- |
-| `<unit>` | `<target>` | `<unit>` | `<now>` | `<floor/cap>` | `<cmd>` |
+| `<unit>` | `<target>` | `<metric>` | `<now>` | `<floor/cap>` | `<cmd>` |
 
 ## Isolated oracle
 - **Run:** `<baseline cmd>` | **Read:** `<output/table/url>` | **Wrong:** `<failure signal>`
@@ -31,4 +31,4 @@
 ## Starting context
 - **First open decision:** `<decision>` -> `<resolver>`
 - **Fresh-agent pointers:** `<entry files, tests, cmds>`
-- **Readiness gate:** Fresh agent states first outcome, guarantees, ranked principles, and authority cold.
+- **Readiness gate:** A fresh agent states the first outcome, guarantees, ranked principles, and authority cold.
