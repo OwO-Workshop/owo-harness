@@ -595,15 +595,11 @@ fn action_parity_real_execution_config_scripts_sync_ticket_proof_artifact_and_ke
         Err(HarnessError::InvalidParams { message }) => {
             assert!(
                 message.contains("auto_markdown"),
-                "expected error to name auto_markdown, got: {message}"
+                "expected InvalidParams message to name auto_markdown"
             );
         }
-        other => {
-            return Err(format!(
-                "expected InvalidParams for removed auto_markdown, got: {other:?}"
-            )
-            .into());
-        }
+        Err(_) => return Err("expected InvalidParams error for removed auto_markdown".into()),
+        Ok(_) => return Err("expected removed auto_markdown argument to fail closed".into()),
     }
 
     // 5. Real ticket (all 12 Mechanism A + runbook subcommands).
