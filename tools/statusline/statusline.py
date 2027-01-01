@@ -14,12 +14,21 @@ import sys
 import tempfile
 import time
 
+# Default active context-token path, legacy cumulative fallback, and dict fields summed for current_usage.
+DEFAULT_CONTEXT_TOKENS_PATH = "context_window.current_usage"
+FALLBACK_CONTEXT_TOKENS_PATH = "context_window.total_input_tokens"
+CURRENT_USAGE_TOKEN_KEYS = (
+    "input_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_input_tokens",
+)
+
 # Default dotted JSON paths per harness field. Override via OWO_STATUSLINE_FIELDS_JSON.
 FIELDS = {
     "model": "model.display_name",
     "effort": "effort.level",
     "context_used_percentage": "context_window.used_percentage",
-    "context_tokens": "context_window.total_input_tokens",
+    "context_tokens": DEFAULT_CONTEXT_TOKENS_PATH,
     "five_hour_used_percentage": "rate_limits.five_hour.used_percentage",
     "five_hour_resets_at": "rate_limits.five_hour.resets_at",
     "seven_day_used_percentage": "rate_limits.seven_day.used_percentage",
@@ -106,17 +115,48 @@ def load_fields():
     return mapping
 
 
-def extract_field(data, fields, name):
-    """Walk the dotted JSON path configured for `name` in `data`; return None when missing."""
-    path = fields.get(name)
+def _lookup_path(data, path):
+    """Walk a dotted JSON path in `data`; return `(found, value)` distinguishing absent keys from null."""
     if not isinstance(path, str) or not path:
-        return None
+        return False, None
     cursor = data
     for segment in path.split("."):
         if not isinstance(cursor, dict) or segment not in cursor:
-            return None
+            return False, None
         cursor = cursor[segment]
-    return cursor
+    return True, cursor
+
+
+def extract_field(data, fields, name):
+    """Walk the dotted JSON path configured for `name` in `data`; return None when missing."""
+    _, value = _lookup_path(data, fields.get(name))
+    return value
+
+
+def _sum_current_usage(raw):
+    """Sum valid non-negative non-bool ints in a `current_usage` dict, or pass through scalars."""
+    if isinstance(raw, dict):
+        total = 0
+        found = False
+        for key in CURRENT_USAGE_TOKEN_KEYS:
+            value = raw.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                total += value
+                found = True
+        return total if found else None
+    return raw
+
+
+def extract_context_tokens(data, fields):
+    """Resolve context tokens, preferring `current_usage` with fallback only when absent on default path."""
+    path = fields.get("context_tokens")
+    found, raw = _lookup_path(data, path)
+    if found:
+        return _sum_current_usage(raw)
+    if path == DEFAULT_CONTEXT_TOKENS_PATH:
+        _, fallback = _lookup_path(data, FALLBACK_CONTEXT_TOKENS_PATH)
+        return fallback
+    return None
 
 
 def _parse_finite_float(value):
@@ -284,7 +324,7 @@ def seg_context(data, fields):
     if pct is None:
         return paint("ctx --", "dim")
     body = paint("ctx {}%".format(pct), colour_for(pct, CTX_THRESHOLDS))
-    tokens = fmt_tokens(extract_field(data, fields, "context_tokens"))
+    tokens = fmt_tokens(extract_context_tokens(data, fields))
     return body + " " + paint(tokens, "dim") if tokens else body
 
 

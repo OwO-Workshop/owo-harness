@@ -383,6 +383,164 @@ check "plain-text PEM body is scrubbed from HTML" file_lacks "$secret_html" "lea
 check "plain-text Bearer value is scrubbed from HTML" file_lacks "$secret_html" "plain-bearer-secret"
 check "plain-text scrub inserts REDACTED marker" file_contains "$secret_html" "[REDACTED]"
 
+# 6d2. Principled credential-key matching preserves benign JSON keys while scrubbing real credentials & embedded secret values
+cred_html="$scratch/cred-keys.html"
+cat > "$scratch/cred-keys.json" <<EOF
+{
+  "decision_key": "adopt-v2-protocol",
+  "key_metric": 42719,
+  "token_budget": 8000,
+  "authorization_model": "rbac-strict",
+  "key_risk": "cache-skew",
+  "input_tokens": 12345,
+  "request_key": "req-9981",
+  "decisionKey": "camel-decision",
+  "token-budget": 9000,
+  "authorizationModel": "abac-v1",
+  "client_request_key": "client-req-77",
+  "ssh_public_key": "pub-label-ok",
+  "nested_benign": {
+    "token_budget": 4096,
+    "api_key": "nested-api-secret"
+  },
+  "key": "raw-key-val",
+  "token": "raw-tok-val",
+  "password": "raw-pw-val",
+  "passwd": "raw-passwd-val",
+  "passphrase": "raw-passphrase-val",
+  "authorization": "raw-authz-val",
+  "secret": {"nested": "raw-secret-nested"},
+  "proxy-authorization": "proxy-auth-kebab",
+  "proxy_authorization": "proxy-auth-snake",
+  "proxyAuthorization": "proxy-auth-camel",
+  "bearer_token": "bearer-tok-val",
+  "refreshToken": "refresh-tok-val",
+  "db_password": "db-pw-val",
+  "userPassword": "user-pw-val",
+  "root-passwd": "root-passwd-val",
+  "sshPassphrase": "ssh-phrase-val",
+  "webhook_secret": "wh-sec-val",
+  "clientSecret": "cli-sec-val",
+  "x-api-key": "xapi-kebab-val",
+  "X-API-Key": "xapi-upper-val",
+  "api_key": "api-key-val",
+  "apiKey": "api-key-camel",
+  "access_key": "access-key-val",
+  "accessKey": "access-key-camel",
+  "secret_key": "secret-key-val",
+  "secretKey": "secret-key-camel",
+  "private_key": "priv-key-val",
+  "privateKey": "priv-key-camel",
+  "signing_key": "sign-key-val",
+  "signingKey": "sign-key-camel",
+  "encryption_key": "enc-key-val",
+  "encryptionKey": "enc-key-camel",
+  "auth_key": "auth-key-val",
+  "authKey": "auth-key-camel",
+  "ssh_key": "ssh-key-val",
+  "sshKey": "ssh-key-camel",
+  "master_key": "master-key-val",
+  "masterKey": "master-key-camel",
+  "client_key": "client-key-val",
+  "clientKey": "client-key-camel",
+  "apikey": "compact-apikey-val",
+  "aws_secret_access_key": "aws-sec-access-val"
+}
+EOF
+"$py_bin" -c '
+import json, sys
+path, tok_prefix, pem_b, pem_e = sys.argv[1:5]
+payload = {
+    "decision_key": "Bearer hidden-bearer-in-benign",
+    "key_metric": tok_prefix + "HIDDENBENIGN999",
+    "request_key": "api_key=inline-api-secret",
+    "key_risk": pem_b + "\nhidden-pem-body\n" + pem_e,
+}
+with open(path, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh)
+' "$scratch/benign-with-secrets.json" "$token_prefix" "$pem_begin" "$pem_end"
+set +e
+run_proof \
+    --title "cred-key-precision" \
+    --run "benign-cmd=cat \"$scratch/cred-keys.json\"" \
+    --attach "cred-file=$scratch/cred-keys.json" \
+    --attach "benign-leaks=$scratch/benign-with-secrets.json" \
+    --out "$cred_html" \
+    --no-open >/dev/null
+cred_rc=$?
+set -e
+check "credential-key precision proof exits 0" [ "$cred_rc" -eq 0 ]
+for benign_val in \
+    "adopt-v2-protocol" \
+    "42719" \
+    "8000" \
+    "rbac-strict" \
+    "cache-skew" \
+    "12345" \
+    "req-9981" \
+    "camel-decision" \
+    "9000" \
+    "abac-v1" \
+    "client-req-77" \
+    "pub-label-ok" \
+    "4096"
+do
+    check "benign JSON field value preserved ($benign_val)" file_contains "$cred_html" "$benign_val"
+done
+for secret_val in \
+    "nested-api-secret" \
+    "raw-key-val" \
+    "raw-tok-val" \
+    "raw-pw-val" \
+    "raw-passwd-val" \
+    "raw-passphrase-val" \
+    "raw-authz-val" \
+    "raw-secret-nested" \
+    "proxy-auth-kebab" \
+    "proxy-auth-snake" \
+    "proxy-auth-camel" \
+    "bearer-tok-val" \
+    "refresh-tok-val" \
+    "db-pw-val" \
+    "user-pw-val" \
+    "root-passwd-val" \
+    "ssh-phrase-val" \
+    "wh-sec-val" \
+    "cli-sec-val" \
+    "xapi-kebab-val" \
+    "xapi-upper-val" \
+    "api-key-val" \
+    "api-key-camel" \
+    "access-key-val" \
+    "access-key-camel" \
+    "secret-key-val" \
+    "secret-key-camel" \
+    "priv-key-val" \
+    "priv-key-camel" \
+    "sign-key-val" \
+    "sign-key-camel" \
+    "enc-key-val" \
+    "enc-key-camel" \
+    "auth-key-val" \
+    "auth-key-camel" \
+    "ssh-key-val" \
+    "ssh-key-camel" \
+    "master-key-val" \
+    "master-key-camel" \
+    "client-key-val" \
+    "client-key-camel" \
+    "compact-apikey-val" \
+    "aws-sec-access-val" \
+    "hidden-bearer-in-benign" \
+    "${token_prefix}HIDDENBENIGN999" \
+    "inline-api-secret" \
+    "hidden-pem-body"
+do
+    check "credential or embedded secret value redacted ($secret_val)" file_lacks "$cred_html" "$secret_val"
+done
+check "Bearer scrub inside benign JSON preserves closing quote" file_contains "$cred_html" "Bearer [REDACTED]&quot;"
+check "api_key scrub inside benign JSON preserves closing quote" file_contains "$cred_html" "api_key=[REDACTED]&quot;"
+
 # 6e. Provenance header and dossier cards
 prov_html="$scratch/provenance.html"
 set +e

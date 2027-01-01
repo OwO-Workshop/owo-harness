@@ -190,6 +190,62 @@ check_eq "invalid JSON prints fallback label" "statusline" "$bad_out"
 check_eq "non-object JSON exits 0" "0" "$list_rc"
 check_eq "non-object JSON prints fallback label" "statusline" "$list_out"
 
+# 13. context_window.current_usage preference, dict summation, scalar int, explicit null, and override preservation
+cu_dict_out="$(printf '%s' '{"model":{"display_name":"Active"},"context_window":{"used_percentage":27,"total_input_tokens":950000,"current_usage":{"input_tokens":12000,"cache_creation_input_tokens":8000,"cache_read_input_tokens":248000,"output_tokens":99000}}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" NO_COLOR=1 python3 "$statusline_path")"
+check_eq "current_usage dict sums input + cache creation + cache read over total_input_tokens" \
+    "Active │ ctx 27% 268k │ plan n/a" "$cu_dict_out"
+
+cu_scalar_out="$(printf '%s' '{"model":{"display_name":"Scalar"},"context_window":{"used_percentage":40,"total_input_tokens":950000,"current_usage":150000}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" NO_COLOR=1 python3 "$statusline_path")"
+check_eq "current_usage scalar int overrides total_input_tokens" \
+    "Scalar │ ctx 40% 150k │ plan n/a" "$cu_scalar_out"
+
+cu_null_out="$(printf '%s' '{"model":{"display_name":"Compact"},"context_window":{"used_percentage":12,"total_input_tokens":950000,"current_usage":null}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" NO_COLOR=1 python3 "$statusline_path")"
+check_eq "explicit current_usage null post-/compact omits stale total_input_tokens" \
+    "Compact │ ctx 12% │ plan n/a" "$cu_null_out"
+
+cu_mixed_out="$(printf '%s' '{"model":{"display_name":"Mixed"},"context_window":{"used_percentage":20,"total_input_tokens":950000,"current_usage":{"input_tokens":5000,"cache_creation_input_tokens":true,"cache_read_input_tokens":-100,"output_tokens":4000}}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" NO_COLOR=1 python3 "$statusline_path")"
+check_eq "current_usage dict ignores bools, negatives, and output_tokens" \
+    "Mixed │ ctx 20% 5k │ plan n/a" "$cu_mixed_out"
+
+cu_invalid_dict_out="$(printf '%s' '{"model":{"display_name":"BadDict"},"context_window":{"used_percentage":20,"total_input_tokens":950000,"current_usage":{"input_tokens":true,"cache_creation_input_tokens":-5,"cache_read_input_tokens":"bad"}}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" NO_COLOR=1 python3 "$statusline_path")"
+check_eq "current_usage dict with zero valid ints omits tokens without falling back" \
+    "BadDict │ ctx 20% │ plan n/a" "$cu_invalid_dict_out"
+
+cu_empty_dict_out="$(printf '%s' '{"model":{"display_name":"EmptyDict"},"context_window":{"used_percentage":20,"total_input_tokens":950000,"current_usage":{}}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" NO_COLOR=1 python3 "$statusline_path")"
+check_eq "empty current_usage dict omits tokens cleanly" \
+    "EmptyDict │ ctx 20% │ plan n/a" "$cu_empty_dict_out"
+
+cu_zero_dict_out="$(printf '%s' '{"model":{"display_name":"Zero"},"context_window":{"used_percentage":1,"total_input_tokens":950000,"current_usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" NO_COLOR=1 python3 "$statusline_path")"
+check_eq "current_usage dict of explicit zeros renders 0" \
+    "Zero │ ctx 1% 0 │ plan n/a" "$cu_zero_dict_out"
+
+cu_bool_scalar_out="$(printf '%s' '{"model":{"display_name":"BoolScalar"},"context_window":{"used_percentage":20,"total_input_tokens":950000,"current_usage":true}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" NO_COLOR=1 python3 "$statusline_path")"
+check_eq "current_usage scalar bool is ignored without falling back" \
+    "BoolScalar │ ctx 20% │ plan n/a" "$cu_bool_scalar_out"
+
+cu_override_total_out="$(printf '%s' '{"model":{"display_name":"OverrideTotal"},"context_window":{"used_percentage":27,"total_input_tokens":950000,"current_usage":{"input_tokens":12000}}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" OWO_STATUSLINE_FIELDS_JSON='{"context_tokens":"context_window.total_input_tokens"}' NO_COLOR=1 python3 "$statusline_path")"
+check_eq "OWO_STATUSLINE_FIELDS_JSON override to total_input_tokens is respected" \
+    "OverrideTotal │ ctx 27% 950k │ plan n/a" "$cu_override_total_out"
+
+cu_override_missing_out="$(printf '%s' '{"model":{"display_name":"OverrideMissing"},"context_window":{"used_percentage":27,"total_input_tokens":950000}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" OWO_STATUSLINE_FIELDS_JSON='{"context_tokens":"ctx.missing_tok"}' NO_COLOR=1 python3 "$statusline_path")"
+check_eq "custom OWO_STATUSLINE_FIELDS_JSON context_tokens does not fall back to total_input_tokens" \
+    "OverrideMissing │ ctx 27% │ plan n/a" "$cu_override_missing_out"
+
+cu_override_null_out="$(printf '%s' '{"model":{"display_name":"OverrideNull"},"context_window":{"used_percentage":27,"total_input_tokens":950000,"current_usage":150000}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" OWO_STATUSLINE_FIELDS_JSON='{"context_tokens":null}' NO_COLOR=1 python3 "$statusline_path")"
+check_eq "custom OWO_STATUSLINE_FIELDS_JSON context_tokens=null disables tokens" \
+    "OverrideNull │ ctx 27% │ plan n/a" "$cu_override_null_out"
+
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
     exit 1

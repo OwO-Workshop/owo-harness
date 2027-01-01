@@ -1,5 +1,5 @@
 #!/bin/bash
-# Driver-only SessionStart local checks (<10ms, strictly ZERO network calls).
+# Driver-only SessionStart local checks (local-only, strictly ZERO network calls).
 # Emits {} (0 tokens) when clean; emits concise drift or RULE-021 daily audit nudges when needed.
 set -euo pipefail
 
@@ -279,7 +279,7 @@ if [ -z "$notes" ]; then
     exit 0
 fi
 
-# Pure-bash JSON string escaper (zero subprocesses for <10ms runtime).
+# Pure-bash JSON string escaper (zero subprocesses to keep local hook overhead low).
 json_escape() {
     local text="$1"
     text="${text//\\/\\\\}"

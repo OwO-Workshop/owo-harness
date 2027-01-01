@@ -20,7 +20,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:
+    tomllib = None
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 DEFAULT_SKIP_DIRS: Set[str] = {
@@ -831,6 +834,33 @@ def public_violation(item: Violation) -> Dict[str, str]:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
+    if tomllib is None:
+        py_version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+        hint = "Install or select Python 3.11+ (which includes stdlib tomllib) and rerun."
+        if args.json:
+            json.dump(
+                {
+                    "ok": False,
+                    "violations": [
+                        {
+                            "code": "unsupported_python",
+                            "file": "",
+                            "summary": "Python 3.11+ is required (stdlib tomllib unavailable)",
+                            "cause": f"Python {py_version} does not include stdlib tomllib",
+                            "remediation_hint": hint,
+                            "retryable": False,
+                        }
+                    ],
+                },
+                sys.stdout,
+            )
+            sys.stdout.write("\n")
+            return 2
+        print(
+            f"error: Python 3.11+ is required (found Python {py_version} without stdlib tomllib). {hint}",
+            file=sys.stderr,
+        )
+        return 2
     skip_dirs = set(DEFAULT_SKIP_DIRS)
     skip_dirs.update(args.exclude_dir)
     try:

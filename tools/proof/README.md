@@ -45,8 +45,8 @@ tools/proof/proof.py \
 ## Secret scrubbing & safety
 
 - All captured stdout, stderr, titles, summaries, and text attachments are sanitized with `html.escape(..., quote=True)`.
-- JSON attachments and JSON command outputs redact values of keys matching `key|token|password|authorization|secret` (case-insensitive) to `[REDACTED]` (`PROG-081`).
-- `scrub_plain_text()` also redacts PEM private-key blocks, Bearer tokens, API-key assignments, and credential prefixes in non-JSON stdout/stderr and text attachments.
+- JSON attachments and JSON command outputs use camelCase/snake_case/kebab-case token-boundary matching (`is_secret_key`) to redact credential keys (`key`, `token`, `password`, `passwd`, `passphrase`, `authorization`, `secret`, `*_token`/`*Token`, `*_password`/`*Password`, `*_passwd`, `*_passphrase`, `*_secret`/`*Secret`, `proxy[-_]authorization`, and credential-modified `*_key`/`*Key` such as `api`, `access`, `secret`, `private`, `signing`, `encryption`, `auth`, `ssh`, `master`, `client`) to `[REDACTED]` (`PROG-081`), while preserving benign telemetry/decision keys (`decision_key`, `key_metric`, `token_budget`, `authorization_model`, `key_risk`, `input_tokens`, `request_key`).
+- `scrub_plain_text()` runs on every surviving JSON string value as well as non-JSON stdout/stderr and text attachments, redacting PEM private-key blocks, Bearer tokens, API-key assignments, and credential prefixes.
 - SVG attachments that contain `<script>` fail closed. Safe SVGs render through an `<img>` data URI so markup cannot enter the HTML DOM.
 - The header records the full 40-character `HEAD` SHA, an amber `DIRTY WORKTREE` badge when `git status --porcelain` is nonempty, and host OS/release/arch plus the Python version.
 - Generated HTML contains zero external network fetches, zero `<script>` tags, and passes `tools/artifact/artifact.sh` with `strict_csp = true`.

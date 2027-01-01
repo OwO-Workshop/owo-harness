@@ -25,7 +25,7 @@ Eight inputs feed the segments. A `FIELDS` dict at the top of `statusline.py` ma
 | `model` | The model's display name |
 | `effort` | The reasoning effort level |
 | `context_used_percentage` | How full the context window is, 0 to 100 |
-| `context_tokens` | Tokens in the context window |
+| `context_tokens` | Active tokens in the context window (defaults to `context_window.current_usage`, falling back to `context_window.total_input_tokens` only when `current_usage` is absent) |
 | `five_hour_used_percentage` | Share of the 5-hour plan window used, 0 to 100 |
 | `five_hour_resets_at` | When the 5-hour window resets, epoch seconds |
 | `seven_day_used_percentage` | Share of the 7-day plan window used, 0 to 100 |
@@ -45,7 +45,7 @@ Segments are joined by a dim ` │ `.
 
 **Model** - `<model>·<effort>`. The model in bold, `?` when missing. Then `·` and the effort, dim, left off when missing.
 
-**Context** - `ctx <used%> <tokens>`. How full the context window is, coloured by the context scale, then the tokens in it, dim, left off when missing. With no percentage the whole segment is a dim `ctx --`.
+**Context** - `ctx <used%> <tokens>`. How full the context window is, coloured by the context scale, then the active tokens in it, dim, left off when missing. With no percentage the whole segment is a dim `ctx --`. By default, `context_tokens` reads `context_window.current_usage` (summing valid non-negative integer `input_tokens`, `cache_creation_input_tokens`, and `cache_read_input_tokens` when it is an object, or accepting a scalar integer; an explicit `current_usage: null` after `/compact` omits the token count cleanly), falling back to `context_window.total_input_tokens` only when `current_usage` is absent. Custom `OWO_STATUSLINE_FIELDS_JSON` overrides are respected without fallback.
 
 **Plan windows** - `5h <used%> ⟳<reset>` and `7d <used%> ⟳<reset>`. The share of each window used, coloured by the window scale, then a dim `⟳` and the time until it resets. The reset is left off when it's missing or already past. A window with no percentage drops out.
 

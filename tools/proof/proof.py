@@ -22,14 +22,72 @@ DEFAULT_TIMEOUT_SECS = 60
 # Shell setup failures: 126 = found but not executable, 127 = command not found.
 SETUP_FAILURE_EXIT_CODES = frozenset((126, 127))
 
-_SECRET_KEY_RE = re.compile(r"(?:key|token|password|authorization|secret)", re.IGNORECASE)
+_CAMEL_ACRONYM_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+_KEY_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
+_EXACT_SECRET_KEYS = frozenset((
+    "key",
+    "token",
+    "password",
+    "passwd",
+    "passphrase",
+    "authorization",
+    "secret",
+    "apikey",
+    "accesstoken",
+    "authtoken",
+    "refreshtoken",
+    "bearertoken",
+    "clientsecret",
+    "secretkey",
+    "privatekey",
+    "accesskey",
+    "signingkey",
+    "encryptionkey",
+    "authkey",
+    "sshkey",
+    "masterkey",
+    "clientkey",
+    "proxyauthorization",
+))
+_SECRET_SUFFIX_TOKENS = frozenset((
+    "token",
+    "password",
+    "passwd",
+    "passphrase",
+    "secret",
+))
+_CREDENTIAL_KEY_MODIFIERS = frozenset((
+    "api",
+    "access",
+    "secret",
+    "private",
+    "signing",
+    "encryption",
+    "auth",
+    "ssh",
+    "master",
+    "client",
+    "bearer",
+    "session",
+    "hmac",
+    "jwt",
+    "tls",
+    "ssl",
+    "gpg",
+    "pgp",
+    "oauth",
+    "webhook",
+    "credential",
+    "credentials",
+))
 _PEM_BLOCK_RE = re.compile(
     r"-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----",
     re.DOTALL,
 )
-_BEARER_RE = re.compile(r"(Bearer\s+)\S+", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(Bearer\s+[\"']?)[^\s\"']+", re.IGNORECASE)
 _API_KEY_ASSIGN_RE = re.compile(
-    r"((?:api[_-]?key|access[_-]?token|secret[_-]?key)\s*[:=]\s*)\S+",
+    r"((?:api[_-]?key|access[_-]?token|secret[_-]?key)\s*[:=]\s*[\"']?)[^\s\"']+",
     re.IGNORECASE,
 )
 # Split prefixes so source literals never trip the repo privacy-leak grep gate.
@@ -118,11 +176,34 @@ def scrub_plain_text(text):
     return scrubbed
 
 
+def _split_key_tokens(key):
+    """Split a camelCase, PascalCase, snake_case, or kebab-case key into lowercase word tokens."""
+    text = _CAMEL_ACRONYM_RE.sub(r"\1_\2", str(key))
+    text = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", text)
+    return [tok.lower() for tok in _KEY_SPLIT_RE.split(text) if tok]
+
+
+def is_secret_key(key):
+    """True when a JSON key name denotes a credential across camelCase, snake_case, or kebab-case."""
+    tokens = _split_key_tokens(key)
+    if not tokens:
+        return False
+    if len(tokens) == 1:
+        return tokens[0] in _EXACT_SECRET_KEYS
+    if tokens[-1] in _SECRET_SUFFIX_TOKENS:
+        return True
+    if tokens[-2:] == ["proxy", "authorization"]:
+        return True
+    if tokens[-1] == "key" and tokens[-2] in _CREDENTIAL_KEY_MODIFIERS:
+        return True
+    return False
+
+
 def scrub_json_value(value):
-    """Recursively redact values whose dict key matches _SECRET_KEY_RE."""
+    """Recursively redact values whose dict key denotes a credential; scrub surviving strings."""
     if isinstance(value, dict):
         return {
-            k: ("[REDACTED]" if _SECRET_KEY_RE.search(str(k)) else scrub_json_value(v))
+            k: ("[REDACTED]" if is_secret_key(k) else scrub_json_value(v))
             for k, v in value.items()
         }
     if isinstance(value, list):
