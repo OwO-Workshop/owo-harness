@@ -20,7 +20,16 @@ find_tomllib_python() {
 find_non_tomllib_python() {
     local candidate
     for candidate in /usr/bin/python3 python3.10 python3.9 python3.8 python3; do
-        if command -v "$candidate" >/dev/null 2>&1 && ! "$candidate" -c 'import tomllib' >/dev/null 2>&1; then
+        if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c '
+import sys
+if sys.version_info < (3, 7):
+    sys.exit(1)
+try:
+    import tomllib
+except ModuleNotFoundError:
+    sys.exit(0)
+sys.exit(1)
+' >/dev/null 2>&1; then
             printf '%s\n' "$candidate"
             return 0
         fi
@@ -682,6 +691,21 @@ run_checker --root "$excl" --exclude-dir vendor
 check "exclude-dir: --exclude-dir vendor exits 0" [ "$rc" -eq 0 ]
 
 # 17. Python < 3.11 (missing tomllib) fails closed without raw traceback
+is_valid_unsupported_python_json() {
+    "$python_bin" -c '
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+assert data["ok"] is False
+assert len(data["violations"]) == 1
+item = data["violations"][0]
+assert item["code"] == "unsupported_python"
+assert 1 <= len(item["summary"]) <= 120
+assert "3.11" in item["remediation_hint"]
+assert item["cause"]
+assert item["retryable"] is False
+' "$1"
+}
+
 sim_help_out="$("$python_bin" -c '
 import runpy, sys
 script = sys.argv[1]
@@ -721,20 +745,7 @@ runpy.run_path(script, run_name="__main__")
 out="$(cat "$sim_json_stdout")"
 check "missing-tomllib (simulated): --json exits 2" [ "$rc" -eq 2 ]
 check "missing-tomllib (simulated): --json leaves stderr empty" [ ! -s "$sim_json_stderr" ]
-json_ok=0
-"$python_bin" -c '
-import json, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-assert data["ok"] is False
-assert len(data["violations"]) == 1
-item = data["violations"][0]
-assert item["code"] == "unsupported_python"
-assert 1 <= len(item["summary"]) <= 120
-assert "3.11" in item["remediation_hint"]
-assert item["cause"]
-assert item["retryable"] is False
-' "$sim_json_stdout" && json_ok=1 || json_ok=0
-check "missing-tomllib (simulated): --json emits one valid PROG-012 JSON error object" [ "$json_ok" -eq 1 ]
+check "missing-tomllib (simulated): --json emits one valid PROG-012 JSON error object" is_valid_unsupported_python_json "$sim_json_stdout"
 
 if old_python="$(find_non_tomllib_python)"; then
     old_help_out="$("$old_python" "$checker" --help 2>&1)" && rc=0 || rc=$?
@@ -759,20 +770,7 @@ if old_python="$(find_non_tomllib_python)"; then
     out="$(cat "$old_json_stdout")"
     check "python<3.11 ($old_python): --json exits 2" [ "$rc" -eq 2 ]
     check "python<3.11 ($old_python): --json leaves stderr empty" [ ! -s "$old_json_stderr" ]
-    json_ok=0
-    "$python_bin" -c '
-import json, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-assert data["ok"] is False
-assert len(data["violations"]) == 1
-item = data["violations"][0]
-assert item["code"] == "unsupported_python"
-assert 1 <= len(item["summary"]) <= 120
-assert "3.11" in item["remediation_hint"]
-assert item["cause"]
-assert item["retryable"] is False
-' "$old_json_stdout" && json_ok=1 || json_ok=0
-    check "python<3.11 ($old_python): --json emits one valid PROG-012 JSON error object" [ "$json_ok" -eq 1 ]
+    check "python<3.11 ($old_python): --json emits one valid PROG-012 JSON error object" is_valid_unsupported_python_json "$old_json_stdout"
 
     old_bad_stdout="$scratch_dir/old-bad.stdout"
     old_bad_stderr="$scratch_dir/old-bad.stderr"

@@ -246,6 +246,11 @@ cu_override_null_out="$(printf '%s' '{"model":{"display_name":"OverrideNull"},"c
 check_eq "custom OWO_STATUSLINE_FIELDS_JSON context_tokens=null disables tokens" \
     "OverrideNull │ ctx 27% │ plan n/a" "$cu_override_null_out"
 
+cu_override_explicit_cu_out="$(printf '%s' '{"model":{"display_name":"ExplicitCU"},"context_window":{"used_percentage":27,"total_input_tokens":950000}}' \
+    | env -i PATH="$PATH" HOME="$scratch_folder/no-home" OWO_HOME="$basic_owo" OWO_STATUSLINE_FIELDS_JSON='{"context_tokens":"context_window.current_usage"}' NO_COLOR=1 python3 "$statusline_path")"
+check_eq "explicit OWO_STATUSLINE_FIELDS_JSON context_tokens=current_usage does not fall back to total_input_tokens" \
+    "ExplicitCU │ ctx 27% │ plan n/a" "$cu_override_explicit_cu_out"
+
 if [ "$failure_count" -ne 0 ]; then
     echo "$failure_count check(s) failed"
     exit 1

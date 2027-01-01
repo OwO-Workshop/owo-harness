@@ -25,38 +25,6 @@ SETUP_FAILURE_EXIT_CODES = frozenset((126, 127))
 _CAMEL_ACRONYM_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 _KEY_SPLIT_RE = re.compile(r"[^A-Za-z0-9]+")
-_EXACT_SECRET_KEYS = frozenset((
-    "key",
-    "token",
-    "password",
-    "passwd",
-    "passphrase",
-    "authorization",
-    "secret",
-    "apikey",
-    "accesstoken",
-    "authtoken",
-    "refreshtoken",
-    "bearertoken",
-    "clientsecret",
-    "secretkey",
-    "privatekey",
-    "accesskey",
-    "signingkey",
-    "encryptionkey",
-    "authkey",
-    "sshkey",
-    "masterkey",
-    "clientkey",
-    "proxyauthorization",
-))
-_SECRET_SUFFIX_TOKENS = frozenset((
-    "token",
-    "password",
-    "passwd",
-    "passphrase",
-    "secret",
-))
 _CREDENTIAL_KEY_MODIFIERS = frozenset((
     "api",
     "access",
@@ -81,13 +49,43 @@ _CREDENTIAL_KEY_MODIFIERS = frozenset((
     "credential",
     "credentials",
 ))
+_ALWAYS_SECRET_SUFFIXES = (
+    "password",
+    "passwords",
+    "passwd",
+    "passphrase",
+    "passphrases",
+    "secret",
+    "secrets",
+)
+_TRAILING_SECRET_SUFFIXES = (
+    "token",
+    "authorization",
+    "cookie",
+    "cookies",
+    "bearer",
+)
+_MODIFIED_CREDENTIAL_NOUNS = frozenset(("key", "keys", "token", "tokens"))
+_CREDENTIAL_VALUE_QUALIFIERS = frozenset((
+    "value",
+    "values",
+    "raw",
+    "header",
+    "string",
+    "data",
+    "hash",
+    "digest",
+))
+_COMPOUND_KEY_SUFFIXES = tuple(
+    mod + suffix for mod in sorted(_CREDENTIAL_KEY_MODIFIERS) for suffix in ("key", "keys")
+)
 _PEM_BLOCK_RE = re.compile(
     r"-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----",
     re.DOTALL,
 )
-_BEARER_RE = re.compile(r"(Bearer\s+[\"']?)[^\s\"']+", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(Bearer\s+)\S+", re.IGNORECASE)
 _API_KEY_ASSIGN_RE = re.compile(
-    r"((?:api[_-]?key|access[_-]?token|secret[_-]?key)\s*[:=]\s*[\"']?)[^\s\"']+",
+    r"((?:api[_-]?key|access[_-]?token|secret[_-]?key)\s*[:=]\s*)\S+",
     re.IGNORECASE,
 )
 # Split prefixes so source literals never trip the repo privacy-leak grep gate.
@@ -188,22 +186,31 @@ def is_secret_key(key):
     tokens = _split_key_tokens(key)
     if not tokens:
         return False
-    if len(tokens) == 1:
-        return tokens[0] in _EXACT_SECRET_KEYS
-    if tokens[-1] in _SECRET_SUFFIX_TOKENS:
+    bases = [tok.rstrip("0123456789") or tok for tok in tokens]
+    if bases == ["key"]:
         return True
-    if tokens[-2:] == ["proxy", "authorization"]:
+    if any(
+        base.endswith(_ALWAYS_SECRET_SUFFIXES) or base.endswith(_COMPOUND_KEY_SUFFIXES)
+        for base in bases
+    ):
         return True
-    if tokens[-1] == "key" and tokens[-2] in _CREDENTIAL_KEY_MODIFIERS:
+    if bases[-1].endswith(_TRAILING_SECRET_SUFFIXES):
         return True
-    return False
+    return any(
+        (left in _CREDENTIAL_KEY_MODIFIERS and right in _MODIFIED_CREDENTIAL_NOUNS)
+        or (left in ("token", "authorization") and right in _CREDENTIAL_VALUE_QUALIFIERS)
+        or (left == "key" and right in ("pem", "material"))
+        for left, right in zip(bases, bases[1:])
+    )
 
 
 def scrub_json_value(value):
-    """Recursively redact values whose dict key denotes a credential; scrub surviving strings."""
+    """Recursively redact values whose dict key denotes a credential; scrub surviving strings and keys."""
     if isinstance(value, dict):
         return {
-            k: ("[REDACTED]" if is_secret_key(k) else scrub_json_value(v))
+            (scrub_plain_text(k) if isinstance(k, str) else k): (
+                "[REDACTED]" if is_secret_key(k) else scrub_json_value(v)
+            )
             for k, v in value.items()
         }
     if isinstance(value, list):
@@ -214,33 +221,44 @@ def scrub_json_value(value):
 
 
 def maybe_scrub_json_text(text):
-    """Scrub JSON/NDJSON secret keys, then apply plain-text secret scrubbing."""
+    """Scrub JSON/NDJSON secret keys and values, applying plain-text scrubbing to non-JSON runs."""
     stripped = text.lstrip("\ufeff").strip()
     if not stripped:
         return text
     if stripped[0] in ("{", "["):
         try:
             parsed = json.loads(stripped)
-            return scrub_plain_text(json.dumps(scrub_json_value(parsed), indent=2))
+            return json.dumps(scrub_json_value(parsed), indent=2)
         except ValueError:
             pass
     lines = text.splitlines()
     if len(lines) <= 1:
         return scrub_plain_text(text)
-    scrubbed_lines = []
+    out_lines = []
+    plain_run = []
     changed = False
+
+    def flush_plain():
+        if plain_run:
+            out_lines.append(scrub_plain_text("\n".join(plain_run)))
+            plain_run.clear()
+
     for line in lines:
         s = line.lstrip("\ufeff").strip()
         if s and s[0] in ("{", "["):
             try:
-                scrubbed_lines.append(json.dumps(scrub_json_value(json.loads(s))))
+                parsed_line = json.loads(s)
+                flush_plain()
+                out_lines.append(json.dumps(scrub_json_value(parsed_line)))
                 changed = True
                 continue
             except ValueError:
                 pass
-        scrubbed_lines.append(line)
-    joined = "\n".join(scrubbed_lines) if changed else text
-    return scrub_plain_text(joined)
+        plain_run.append(line)
+    if not changed:
+        return scrub_plain_text(text)
+    flush_plain()
+    return "\n".join(out_lines)
 
 
 def looks_like_zero_tests(text):
@@ -409,7 +427,7 @@ def load_attachment(label, path):
             "label": label,
             "path": path,
             "kind": "text",
-            "content": scrub_plain_text(json.dumps(scrub_json_value(parsed), indent=2)),
+            "content": json.dumps(scrub_json_value(parsed), indent=2),
         }
     return {"label": label, "path": path, "kind": "text", "content": scrub_plain_text(raw)}
 

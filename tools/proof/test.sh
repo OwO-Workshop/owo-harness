@@ -399,21 +399,35 @@ cat > "$scratch/cred-keys.json" <<EOF
   "authorizationModel": "abac-v1",
   "client_request_key": "client-req-77",
   "ssh_public_key": "pub-label-ok",
+  "key_value": "benign-kv-ok",
+  "cookie_policy": "lax-policy-ok",
+  "test_pass": "all-green-ok",
   "nested_benign": {
     "token_budget": 4096,
     "api_key": "nested-api-secret"
   },
   "key": "raw-key-val",
+  "key1": "raw-key1-val",
   "token": "raw-tok-val",
+  "token1": "raw-tok1-val",
   "password": "raw-pw-val",
+  "password_hash": "pw-hash-val",
+  "passwords": ["pw-list-val"],
   "passwd": "raw-passwd-val",
   "passphrase": "raw-passphrase-val",
   "authorization": "raw-authz-val",
+  "http_authorization": "http-authz-val",
+  "authorization_header": "authz-hdr-val",
+  "Set-Cookie": "session-cookie-val",
   "secret": {"nested": "raw-secret-nested"},
+  "secret_key_base": "rails-secret-base",
+  "secrets": ["multi-sec-val"],
   "proxy-authorization": "proxy-auth-kebab",
   "proxy_authorization": "proxy-auth-snake",
   "proxyAuthorization": "proxy-auth-camel",
   "bearer_token": "bearer-tok-val",
+  "access_tokens": ["acc-toks-val"],
+  "token_value": "tok-value-val",
   "refreshToken": "refresh-tok-val",
   "db_password": "db-pw-val",
   "userPassword": "user-pw-val",
@@ -423,6 +437,15 @@ cat > "$scratch/cred-keys.json" <<EOF
   "clientSecret": "cli-sec-val",
   "x-api-key": "xapi-kebab-val",
   "X-API-Key": "xapi-upper-val",
+  "X-APIKEY": "xapikey-prefixed-val",
+  "aws_secretkey": "aws-secretkey-val",
+  "aws_access_key_id": "aws-akid-val",
+  "private_key_pem": "priv-pem-val",
+  "private_key_jwk": {"d": "jwk-d-secret"},
+  "api_keys": ["multi-apikey-val"],
+  "api_key1": "apikey-digit-val",
+  "oauth2_key": "oauth2-key-val",
+  "key_material": "raw-key-mat-val",
   "api_key": "api-key-val",
   "apiKey": "api-key-camel",
   "access_key": "access-key-val",
@@ -483,6 +506,9 @@ for benign_val in \
     "abac-v1" \
     "client-req-77" \
     "pub-label-ok" \
+    "benign-kv-ok" \
+    "lax-policy-ok" \
+    "all-green-ok" \
     "4096"
 do
     check "benign JSON field value preserved ($benign_val)" file_contains "$cred_html" "$benign_val"
@@ -490,16 +516,27 @@ done
 for secret_val in \
     "nested-api-secret" \
     "raw-key-val" \
+    "raw-key1-val" \
     "raw-tok-val" \
+    "raw-tok1-val" \
     "raw-pw-val" \
+    "pw-hash-val" \
+    "pw-list-val" \
     "raw-passwd-val" \
     "raw-passphrase-val" \
     "raw-authz-val" \
+    "http-authz-val" \
+    "authz-hdr-val" \
+    "session-cookie-val" \
     "raw-secret-nested" \
+    "rails-secret-base" \
+    "multi-sec-val" \
     "proxy-auth-kebab" \
     "proxy-auth-snake" \
     "proxy-auth-camel" \
     "bearer-tok-val" \
+    "acc-toks-val" \
+    "tok-value-val" \
     "refresh-tok-val" \
     "db-pw-val" \
     "user-pw-val" \
@@ -509,6 +546,15 @@ for secret_val in \
     "cli-sec-val" \
     "xapi-kebab-val" \
     "xapi-upper-val" \
+    "xapikey-prefixed-val" \
+    "aws-secretkey-val" \
+    "aws-akid-val" \
+    "priv-pem-val" \
+    "jwk-d-secret" \
+    "multi-apikey-val" \
+    "apikey-digit-val" \
+    "oauth2-key-val" \
+    "raw-key-mat-val" \
     "api-key-val" \
     "api-key-camel" \
     "access-key-val" \
@@ -540,6 +586,55 @@ do
 done
 check "Bearer scrub inside benign JSON preserves closing quote" file_contains "$cred_html" "Bearer [REDACTED]&quot;"
 check "api_key scrub inside benign JSON preserves closing quote" file_contains "$cred_html" "api_key=[REDACTED]&quot;"
+
+# 6d3. No JSON double-scrub corruption and full plain-text scrubbing on embedded quotes / mixed NDJSON+PEM
+check "maybe_scrub_json_text keeps valid JSON on escaped quotes, trailing Bearer, and scrubs plain-text quotes & mixed NDJSON+PEM" "$py_bin" -c '
+import importlib.util, json, sys
+proof_path, tok_prefix, pem_b, pem_e = sys.argv[1:5]
+spec = importlib.util.spec_from_file_location("proof_mod", proof_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+# Escaped quotes and trailing Bearer/api_key= must stay valid JSON without secret leaks.
+for payload in (
+    {"decision_key": "Authorization: Bearer \"my-secret\"", "request_key": "api_key=\"sec123\""},
+    {"note": "Bearer ", "other": "val"},
+    {"note": "api_key=", "other": "val"},
+    {"note": "api_key:\nnot-a-key"},
+):
+    scrubbed = mod.maybe_scrub_json_text(json.dumps(payload))
+    parsed = json.loads(scrubbed)
+    assert isinstance(parsed, dict), scrubbed
+    assert "my-secret" not in scrubbed and "sec123" not in scrubbed, scrubbed
+
+# Plain-text secrets containing mixed quotes must redact completely (no post-quote suffix leak).
+for raw_line, leak in (
+    ("api_key=\"abc\x27def\"", "def"),
+    ("api_key=\x27abc\"def\x27", "def"),
+    ("Authorization: Bearer tok\x27en123", "en123"),
+    ("Bearer \"\"secret123", "secret123"),
+):
+    out = mod.scrub_plain_text(raw_line)
+    assert leak not in out and "[REDACTED]" in out, (raw_line, out)
+
+# Mixed NDJSON + multi-line PEM scrubs both without corrupting JSON lines.
+mixed = "\n".join([
+    json.dumps({"decision_key": "Bearer \"nd-sec\"", "api_key": "nd-key"}),
+    pem_b,
+    "mixed-pem-body",
+    pem_e,
+    json.dumps({"note": "Bearer ", "ok": True}),
+])
+mixed_out = mod.maybe_scrub_json_text(mixed)
+assert "nd-sec" not in mixed_out and "nd-key" not in mixed_out and "mixed-pem-body" not in mixed_out, mixed_out
+lines = mixed_out.splitlines()
+assert json.loads(lines[0])["api_key"] == "[REDACTED]"
+assert json.loads(lines[-1]) == {"note": "Bearer ", "ok": True}
+
+# Secret prefix in a JSON dict key itself is scrubbed without corrupting JSON.
+key_leak = mod.maybe_scrub_json_text(json.dumps({tok_prefix + "KEYLEAK99": "ok"}))
+assert "KEYLEAK99" not in key_leak and json.loads(key_leak) == {"[REDACTED]": "ok"}
+' "$proof_py" "$token_prefix" "$pem_begin" "$pem_end"
 
 # 6e. Provenance header and dossier cards
 prov_html="$scratch/provenance.html"
