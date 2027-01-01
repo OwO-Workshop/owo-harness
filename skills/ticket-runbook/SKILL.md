@@ -27,7 +27,7 @@ Read with `gh issue view <n> --comments`. Run mechanical `gh` updates through `t
 - **Needs human:** `tools/ticket/ticket.sh needs-human <n> "<plain-English ask>"` (swaps labels, posts comment, and auto-releases `refs/owo/claims/<n>`) and stop with the step unticked. The ask is conversation-free: sourced facts vs assumptions, the exact missing observation, and the decision owner.
 - **Research before asking:** try up to three logged rounds from code, data, docs, and prior logs before flagging **Needs human**. Still open after three, `RULE-011` wins: decide, log evidence, continue. Flag a human only for system-wide design changes, approvals, deploys, prod writes, spend, human-gated merges (`RULE-013`), unprovable requester intent, or step 6 still failing after three rounds.
 - **Blocked:** start only once every blocker is closed. Link with `tools/ticket/ticket.sh block <n> <blocker>`.
-- **Closing:** PR body says `Refs #<n>`; step 13 closes via `tools/ticket-close/ticket-close.sh <n>`.
+- **Closing:** PR body says `Refs #<n>`; step 13 closes via `tools/ticket/ticket.sh close <n>`.
 - **Scratch:** keep local scripts, data, reviews, and notes in `<scratchpad>/<NN-slug>/` (`guides/workflow.md`). Step 11 deletes it.
 - **Local tracker overrides:** if `docs/agents/issue-tracker.md` or `docs/agents/triage-labels.md` exists, its commands, file conventions, and label names win.
 
@@ -56,15 +56,15 @@ Cells below override the default step and its done-line; `n/a` marks `- [-]`. Fo
 | 10 Monitor | as written | as written | also verify intended live state/rows/config | n/a |
 | 11 Teardown | as written | as written | also delete one-off scripts | findings comment stands in for "live" |
 | 12 Comments | as written | as written | n/a unless script committed | n/a |
-| 13 Review | as written | as written | as written | no review (step 8 was it); close via `ticket-close.sh` |
+| 13 Review | as written | as written | as written | no review (step 8 was it); close via `tools/ticket/ticket.sh close` |
 
 ## Steps
 
 ### 1. Research and plan - `runbook:01-plan`
 
-Claim the ticket and find the root cause with evidence from code, data, and live systems (`diagnosing-bugs` for layered symptoms). Before takeover, check merged PRs plus review and release/deploy history. Post `## Plan` covering: problem, proven cause, what's still inferred, smallest fix, blast radius, test plan, deploy/monitoring plan, open-question links, and tier + reason. Record the Plan triple (`starting state -> action -> expected effect`), 3-way scope (`change / preserve / leave to owner`), a fool-a-reviewer counterexample paired with the nearest valid passing neighbor, and the lost-reply contract from `guides/workflow.md` (inspect the source of truth, retry only with proof of non-execution, else stop `unresolved`). For user-facing flows, state transitions, or security boundaries, add **Intent & Invariants** (`## Invariants` in `guides/programming.md`) and the target step 6 **Proof Artifact**. Bug fixes that touch persisted state assess retroactive side-effect remediation (earlier damaged state, safe reversibility, repair approver per golden rule 7). Replacement/migration/reseed tickets pair the `PROG-106` parallel baseline with a disposable return-trip (`write A v1 -> upgrade -> read A & write B v2 -> rollback -> read/update A & B v1`; backup restore is not proof) or a named point-of-no-return authorizer plus forward-repair demo. Operational / prod-mutating tickets add a pre-rollout release contract: target improvement signal, steady guardrail, stop conditions, and pause/reverse owner.
+Claim the ticket and find the root cause with evidence from code, data, and live systems (`diagnosing-bugs` for layered symptoms). Before takeover, check merged PRs plus review and release/deploy history. Check repo `project-brief.md` ranked principles/goals (when present, per `RULE-010`) and tag reversibility (`Two-way` vs `VOICE-025` `One-way door`) in `## Plan`. Post `## Plan` covering: problem, proven cause, what's still inferred, smallest fix, blast radius, test plan, deploy/monitoring plan, open-question links, and tier + reason. Record the Plan triple (`starting state -> action -> expected effect`), 3-way scope (`change / preserve / leave to owner`), a fool-a-reviewer counterexample paired with the nearest valid passing neighbor, and the lost-reply contract from `guides/workflow.md` (inspect the source of truth, retry only with proof of non-execution, else stop `unresolved`). For user-facing flows, state transitions, or security boundaries, add **Intent & Invariants** (`## Invariants` in `guides/programming.md`) and the target step 6 **Proof Artifact**. Bug fixes that touch persisted state assess retroactive side-effect remediation (earlier damaged state, safe reversibility, repair approver per golden rule 7). Replacement/migration/reseed tickets pair the `PROG-106` parallel baseline with a disposable return-trip (`write A v1 -> upgrade -> read A & write B v2 -> rollback -> read/update A & B v1`; backup restore is not proof) or a named point-of-no-return authorizer plus forward-repair demo. Operational / prod-mutating tickets add a pre-rollout release contract: target improvement signal, steady guardrail, stop conditions, and pause/reverse owner.
 
-Done when every plan section is filled, cause is proven or marked inferred, tier is named, the Plan triple, counterexample, nearest neighbor, and lost-reply contract are recorded, and affected flows/states/security tickets record Intent & Invariants + target Proof Artifact.
+Done when every plan section is filled, cause is proven or marked inferred, tier and reversibility are named, the Plan triple, counterexample, nearest neighbor, and lost-reply contract are recorded, and affected flows/states/security tickets record Intent & Invariants + target Proof Artifact.
 
 ### 2. Workspace - `runbook:02-workspace`
 
@@ -82,7 +82,7 @@ Done when the fix is committed and the regression test, full suite, and linter p
 
 Run independent diff reviews and save raw output to `<scratchpad>/<NN-slug>/reviews/` (only findings/answers go to the issue log). Standard uses three distinct non-overlapping lenses:
 
-- **Spec & oracle:** `code-review` against ticket and plan, plus an independent audit of test-oracle, expected-result, and golden-fixture edits in the same diff.
+- **Spec & oracle:** `code-review` against ticket and plan, plus an independent audit of test-oracle, expected-result, and golden-fixture edits in the same diff. Under Free rein, audit `VOICE-025` `One-way door` classifications (`RULE-013`).
 - **Correctness, CAS & blast radius:** bugs, edge cases, concurrency CAS, callers, real data, live state.
 - **Ponytail, security & standards:** `ponytail-review` for the smallest fix, plus security and repo standards.
 
@@ -162,7 +162,7 @@ Done when the primary PR's CI comment/suppression ratchet passed, the log links 
 
 Review proof, not code: direct the human to step 6's **Proof Artifact** first, plus any cleanup PR, issue plan/log, and clean disk.
 
-Merge any cleanup PR per `RULE-013` once checks pass. Close the issue via `tools/ticket-close/ticket-close.sh <n>` (never by hand): it verifies steps 1–12 are ticked and logged, harvests `ratchet-candidate:` and step-6 bounce lines into `$OWO_HOME/audits/<project>.md`, and removes `runbook:` labels. Unless project settings override it, flag **Needs human** pointing to the Proof Artifact (`ready-for-human` on the closed issue marks review owed). Any human catch opens a new ticket with a `PROG-100` `ratchet-candidate:` line and audits the input spec/direction plus the accepted Proof Artifact.
+Merge any cleanup PR per `RULE-013` once checks pass. Close the issue via `tools/ticket/ticket.sh close <n>` (never by hand): it verifies steps 1–12 are ticked and logged, harvests `ratchet-candidate:` and step-6 bounce lines into `$OWO_HOME/audits/<project>.md`, and removes `runbook:` labels. Unless project settings override it, flag **Needs human** pointing to the Proof Artifact (`ready-for-human` on the closed issue marks review owed). Any human catch opens a new ticket with a `PROG-100` `ratchet-candidate:` line and audits the input spec/direction plus the accepted Proof Artifact.
 
 Done when any cleanup PR is merged/closed, the issue is closed with no `runbook:` label, and human review is logged or flagged owed.
 
@@ -172,7 +172,7 @@ Exceptions require explicit human say-so.
 
 1. **One ticket, one fix.** Change only what the ticket needs; log secondary findings instead of bundling refactors, and open new issues only on go-ahead.
 2. **Smallest possible fix.** Enforced by step 4's `ponytail-review`.
-3. **Prove it breaks nothing.** Grep callers of every touched function, including scheduled jobs, older deployed clients, and recovery runbooks; run tests/linters for every touched package; and log why other services/integrations/stored rows stay safe. Before deleting a dormant control or endpoint, rehearse outage recovery without it. Critical-path PRs prefix `[critical]` and wait for human diff review under Restrictive/Branch dominion (under Free rein, agents merge once reviews and checks pass).
+3. **Prove it breaks nothing.** Grep callers of every touched function, including scheduled jobs, older deployed clients, and recovery runbooks; run tests/linters for every touched package; and log why other services/integrations/stored rows stay safe. Before deleting a dormant control or endpoint, rehearse outage recovery without it. Critical-path PRs prefix `[critical]` and wait for human diff review under Restrictive/Branch dominion (under Free rein, agents merge reversible PRs once reviews and checks pass; `VOICE-025` `One-way door` changes still require human approval).
 4. **Deploy one at a time.** Start the next deploy only after the last is verified healthy.
 5. **Deploy inside the window.** Clear of freezes and never late Friday.
 6. **Monitor after every deploy.** Record rollback target and baseline beforehand; any regression below baseline (except confirmed expected outages) blocks step 10 until restored. Report trigger-exposure with the defect count; a `0` live-trigger window is `INCONCLUSIVE`, stays open with bounded exposure, and is never "verified healthy". After a rollback, re-verify the outcome and the steady guardrail from the same starting point.

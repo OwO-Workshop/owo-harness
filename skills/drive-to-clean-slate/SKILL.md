@@ -11,7 +11,7 @@ You are the **driver** (RULE-009, RULE-052): you survey, dispatch non-colliding 
 
 **A ticket is a go-ahead.** Humans shape tickets before they are filed; after that, agents finish them with no further input (RULE-010). Open questions are answered by research, then by making the call and logging it (RULE-011, `ticket-runbook`'s research-before-asking rule).
 
-**Merge & deploy authority.** Follow `RULE-013` and `Merge vs. deploy authority` in `guides/workflow.md`: under **Free rein**, land PRs continuously once reviews and checks pass; deploys remain human-gated (golden rule 7) unless repo `## Ticket runbook` settings explicitly opt in with `- Autonomous deploy: yes`. Park a ticket only when the user, `RULE-013`, or deploy authority reserves its next step for a human; the drive continues around parked items.
+**Merge & deploy authority.** Follow `RULE-013` and `Merge vs. deploy authority` in `guides/workflow.md`: under **Free rein**, land reversible PRs continuously once reviews and checks pass (`VOICE-025` `One-way door` PRs still require human approval); deploys remain human-gated (golden rule 7) unless repo `## Ticket runbook` settings explicitly opt in with `- Autonomous deploy: yes`. Park a ticket only when the user, `RULE-013`, or deploy authority reserves its next step for a human; the drive continues around parked items.
 
 ## 1. Survey
 
@@ -66,7 +66,7 @@ Print the progress bar after the dispatch batch.
 
 Process each subagent completion immediately — keep dispatching around slow tickets instead of waiting for a full wave barrier (`RULE-053`):
 
-1. **PR-ready handoff (Mode 2):** recheck PR author and assignees, transfer ownership via `ticket.sh handoff <n> --driver <driver-actor> --to <driver-actor> --reason "merge train"` (incrementing `lease_epoch` to fence the subagent), rebase/update and merge the PR serially per `RULE-013` (hand back to the subagent on merge conflicts), then complete teardown/close (`ticket-close.sh` auto-releases `refs/owo/claims/<n>`).
+1. **PR-ready handoff (Mode 2):** recheck PR author and assignees, transfer ownership via `ticket.sh handoff <n> --driver <driver-actor> --to <driver-actor> --reason "merge train"` (incrementing `lease_epoch` to fence the subagent), rebase/update and merge the PR serially per `RULE-013` (hand back to the subagent on merge conflicts), then complete teardown/close (`tools/ticket/ticket.sh close` auto-releases `refs/owo/claims/<n>`).
 2. **Release slot:** once a ticket is merged/closed or parked, remove its worktree and owned file set from **Active**.
 3. **Re-survey & refill:** immediately re-run steps 1–3 so newly unblocked or non-colliding tickets (including any tickets filed mid-run) dispatch as soon as their slot opens.
 4. **Assembled-system check:** after a wave lands, run an integration check on the combined state before declaring the wave clear. Do this whenever parallel tickets implemented opposite sides of an interface behind test doubles.
