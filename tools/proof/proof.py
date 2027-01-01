@@ -16,6 +16,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 DEFAULT_TIMEOUT_SECS = 60
@@ -791,7 +792,7 @@ def build_parser():
         help="Record an unverified gap (repeatable)",
     )
     parser.add_argument("--attach", action="append", default=[], metavar="LABEL=PATH", help="File to embed")
-    parser.add_argument("--out", default=None, help="Output HTML path (default: $OWO_HOME/artifacts/<slug>.html)")
+    parser.add_argument("--out", default=None, help="Output HTML path (default: $OWO_HOME/artifacts/<slug>/index.html)")
     parser.add_argument("--no-open", action="store_true", help="Write HTML only; do not invoke artifact.sh")
     return parser
 
@@ -911,6 +912,7 @@ def main(argv=None):
             sys.stderr.write("proof: attachment not found: {}\n".format(path))
             return 2
 
+    temp_stage = None
     if args.out:
         out_path = args.out
     else:
@@ -918,80 +920,94 @@ def main(argv=None):
         if not owo_home:
             sys.stderr.write("proof: cannot determine output path (OWO_HOME and HOME unset); pass --out\n")
             return 2
-        out_path = os.path.join(owo_home, "artifacts", "{}.html".format(safe_name(title)))
+        if args.no_open:
+            out_path = os.path.join(owo_home, "artifacts", safe_name(title), "index.html")
+        else:
+            temp_stage = tempfile.TemporaryDirectory(prefix="owo-proof-")
+            out_path = os.path.join(temp_stage.name, "index.html")
 
     try:
-        summary_text = scrub_plain_text(resolve_summary(args.summary))
-    except OSError as exc:
-        sys.stderr.write("proof: failed to read --summary: {}\n".format(exc))
-        return 1
+        try:
+            summary_text = scrub_plain_text(resolve_summary(args.summary))
+        except OSError as exc:
+            sys.stderr.write("proof: failed to read --summary: {}\n".format(exc))
+            return 1
 
-    provenance = get_git_provenance()
-    generated_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        provenance = get_git_provenance()
+        generated_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    results = []
-    for label, cmd in run_specs:
-        results.append(
-            apply_output_guards(
-                run_command(label, cmd, expect_fail=False),
-                allow_zero_labels,
-                expect_matches,
+        results = []
+        for label, cmd in run_specs:
+            results.append(
+                apply_output_guards(
+                    run_command(label, cmd, expect_fail=False),
+                    allow_zero_labels,
+                    expect_matches,
+                )
             )
-        )
-    for label, cmd in fail_specs:
-        results.append(
-            apply_output_guards(
-                run_command(
-                    label,
-                    cmd,
-                    expect_fail=True,
-                    expected_status=expected_status_by_label.get(label),
-                ),
-                allow_zero_labels,
-                expect_matches,
+        for label, cmd in fail_specs:
+            results.append(
+                apply_output_guards(
+                    run_command(
+                        label,
+                        cmd,
+                        expect_fail=True,
+                        expected_status=expected_status_by_label.get(label),
+                    ),
+                    allow_zero_labels,
+                    expect_matches,
+                )
             )
+
+        attachments = []
+        try:
+            for label, path in attach_specs:
+                attachments.append(load_attachment(label, path))
+        except (OSError, ValueError) as exc:
+            sys.stderr.write("proof: failed to load attachment: {}\n".format(exc))
+            return 1
+
+        doc = render_html(
+            title,
+            summary_text,
+            provenance,
+            generated_at,
+            results,
+            attachments,
+            dossier_entries,
         )
 
-    attachments = []
-    try:
-        for label, path in attach_specs:
-            attachments.append(load_attachment(label, path))
-    except (OSError, ValueError) as exc:
-        sys.stderr.write("proof: failed to load attachment: {}\n".format(exc))
-        return 1
+        try:
+            parent = os.path.dirname(out_path)
+            if parent:
+                if os.path.islink(parent):
+                    raise OSError("refusing to write through symlinked directory: {}".format(parent))
+                os.makedirs(parent, exist_ok=True)
+            if os.path.islink(out_path):
+                raise OSError("refusing to overwrite symlinked file: {}".format(out_path))
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(out_path, flags, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(doc)
+        except OSError as exc:
+            sys.stderr.write("proof: failed to write {}: {}\n".format(out_path, exc))
+            return 1
 
-    doc = render_html(
-        title,
-        summary_text,
-        provenance,
-        generated_at,
-        results,
-        attachments,
-        dossier_entries,
-    )
+        all_passed = bool(results) and all(r["passed"] for r in results)
+        if not results:
+            sys.stderr.write("proof: at least one --run or --expect-fail check is required\n")
 
-    try:
-        parent = os.path.dirname(out_path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(out_path, "w", encoding="utf-8") as fh:
-            fh.write(doc)
-    except OSError as exc:
-        sys.stderr.write("proof: failed to write {}: {}\n".format(out_path, exc))
-        return 1
+        if args.no_open:
+            sys.stdout.write("{}\n".format(out_path))
+            return 0 if all_passed else 1
 
-    all_passed = bool(results) and all(r["passed"] for r in results)
-    if not results:
-        sys.stderr.write("proof: at least one --run or --expect-fail check is required\n")
-
-    if args.no_open:
-        sys.stdout.write("{}\n".format(out_path))
+        open_rc = open_via_artifact_sh(title, out_path)
+        if open_rc != 0:
+            return open_rc
         return 0 if all_passed else 1
-
-    open_rc = open_via_artifact_sh(title, out_path)
-    if open_rc != 0:
-        return open_rc
-    return 0 if all_passed else 1
+    finally:
+        if temp_stage is not None:
+            temp_stage.cleanup()
 
 
 if __name__ == "__main__":

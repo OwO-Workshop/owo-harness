@@ -26,7 +26,7 @@ tools/proof/proof.py \
 
 | Flag | Required | What it does |
 |---|---|---|
-| `--title <text>` | yes | Artifact title (also used to derive the default filename under `$OWO_HOME/artifacts/`) |
+| `--title <text>` | yes | Artifact title (also used to derive the default subfolder under `$OWO_HOME/artifacts/`) |
 | `--summary <text-or-file>` | no | Summary sticky note; if the value is an existing regular file, reads UTF-8 text from it, otherwise uses the literal string |
 | `--run "<label>=<cmd>"` | no (repeatable) | Runs `<cmd>` (60s timeout), records command, exit code, duration, git provenance, and escaped stdout/stderr; exit `0` is `PASS`, nonzero or timeout is `FAIL`. At least one `--run` or `--expect-fail` is required. Zero-executed test output fails closed unless `--allow-zero-tests` names the label. |
 | `--expect-fail "<label>=<cmd>"` | no (repeatable) | Planted-fault negative control: a real nonzero exit is `PASS`. Exit `0`, timeout, `126`, `127`, or a signal crash is `FAIL`. Use this to prove a boundary still rejects the fault (empty title, missing command, leaked secret). |
@@ -39,7 +39,7 @@ tools/proof/proof.py \
 | `--substitution "<SIM>=<REAL>"` | no (repeatable) | Records that `SIM` replaced the real boundary `REAL`. |
 | `--unverified "<text>"` | no (repeatable) | Records a remaining gap and the missing observation. |
 | `--attach "<label>=<path>"` | no (repeatable) | Embeds a file by extension: `.json` pretty-printed and secret-scrubbed, `.png`/`.jpg`/`.jpeg`/`.webp` as base64 `data:` URI, `.svg` as a sandboxed `<img src="data:image/svg+xml;base64,...">`, other files escaped in `<pre>` |
-| `--out <html-path>` | no | Explicit output HTML path (defaults to `$OWO_HOME/artifacts/<safe-name>.html`) |
+| `--out <html-path>` | no | Explicit output HTML path (defaults to `$OWO_HOME/artifacts/<safe-name>/index.html`) |
 | `--no-open` | no | Writes the HTML file and prints its path without invoking `tools/artifact/artifact.sh` |
 
 ## Secret scrubbing & safety

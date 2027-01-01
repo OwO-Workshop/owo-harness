@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -126,10 +127,166 @@ class OpenInControlTests(unittest.TestCase):
 
 
 class FindTomllibTests(unittest.TestCase):
-    def test_returns_candidate_or_none(self):
+    def test_returns_resolved_candidate_or_none(self):
         found = artifact_lib.find_tomllib_python()
         if found is not None:
-            self.assertTrue(found == "python3" or os.path.isabs(found) or os.path.exists(found))
+            self.assertTrue(os.path.isabs(found) and os.path.isfile(found))
+
+    def test_falls_back_from_python39_to_versioned_homebrew(self):
+        fake_39 = "/usr/bin/python3"
+        fake_314 = "/opt/homebrew/bin/python3.14"
+
+        def fake_run(cmd, **_kwargs):
+            return mock.Mock(returncode=0 if cmd[0] == fake_314 else 1)
+
+        with (
+            mock.patch.object(artifact_lib, "_tomllib_candidates", return_value=["python3", fake_314]),
+            mock.patch("artifact_lib.shutil.which", return_value=fake_39),
+            mock.patch("artifact_lib.os.path.isfile", return_value=True),
+            mock.patch("artifact_lib.subprocess.run", side_effect=fake_run),
+        ):
+            self.assertEqual(artifact_lib.find_tomllib_python(), fake_314)
+
+
+class StrictCspTests(unittest.TestCase):
+    def _write_bytes(self, name: str, data: bytes) -> str:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = os.path.join(directory.name, name)
+        with open(path, "wb") as handle:
+            handle.write(data)
+        return path
+
+    def test_rejects_html_css_svg_and_non_utf8_bypasses(self):
+        bad_cases = (
+            ("base.html", b'<html><head><base href="https://cdn.example.com/"></head></html>'),
+            ("adj.html", b'<html><script type="text/javascript"src="https://cdn.example.com/a.js"></script></html>'),
+            ("gt.html", b'<html><img alt="a > b" src="https://cdn.example.com/x.png"></html>'),
+            ("space.html", b'<html><script src=" https://cdn.example.com/a.js"></script></html>'),
+            ("nonutf8.html", b'\xff<script src="https://cdn.example.com/a.js"></script>'),
+            ("entity.html", b'<html><script src="&#x68;ttps://cdn.example.com/a.js"></script></html>'),
+            ("obj.html", b'<html><object data="https://cdn.example.com/a.swf"></object></html>'),
+            ("video.html", b'<html><video poster="https://cdn.example.com/p.jpg"></video></html>'),
+            ("refresh.html", b'<html><meta http-equiv="refresh" content="0;url=https://evil.example/"></html>'),
+            ("inline_style.html", b'<html><div style="background:url(//cdn.example.com/a.png)"></div></html>'),
+            ("nospace.css", b'@import"https://cdn.example.com/a.css";'),
+            ("comment.css", b'@import/*c*/"https://cdn.example.com/a.css";'),
+            ("urlcomment.css", b'body { background: url(/**/"https://cdn.example.com/bg.png"); }'),
+            ("escape.css", b'body { background: url("\\68 ttps://cdn.example.com/bg.png"); }'),
+            ("img.svg", b'<svg xmlns="http://www.w3.org/2000/svg"><image href="https://cdn.example.com/a.png"/></svg>'),
+            ("pi.svg", b'<?xml-stylesheet type="text/css" href="https://cdn.example.com/a.css"?><svg/>'),
+        )
+        for name, data in bad_cases:
+            path = self._write_bytes(name, data)
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                rc = artifact_lib.check_strict_csp_file(path)
+            self.assertEqual(rc, 1, f"expected strict_csp failure for {name}")
+            self.assertIn("strict_csp", err.getvalue())
+
+    def test_allows_local_relative_assets_and_links(self):
+        good_cases = (
+            (
+                "index.html",
+                b'<html><head><link rel="stylesheet" href="./css/style.css">'
+                b'<script src="./js/app.js"></script></head>'
+                b'<body><img src="assets/logo.png"><div data-src="https://example.com/x"></div>'
+                b'<a href="https://example.com/?src=https://a">ok</a></body></html>',
+            ),
+            (
+                "style.css",
+                b'@import "./tokens.css"; body { background: url("../assets/bg.png"); } '
+                b'/* https://example.com comment */',
+            ),
+            (
+                "icon.svg",
+                b'<svg xmlns="http://www.w3.org/2000/svg"><circle cx="4" cy="4" r="3"/></svg>',
+            ),
+        )
+        for name, data in good_cases:
+            path = self._write_bytes(name, data)
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                rc = artifact_lib.check_strict_csp_file(path)
+            self.assertEqual(rc, 0, f"unexpected strict_csp failure for {name}: {err.getvalue()}")
+
+    def test_unreadable_file_fails_closed(self):
+        path = self._write_bytes("secret.html", b"<html></html>")
+        os.chmod(path, 0o000)
+        self.addCleanup(lambda: os.chmod(path, 0o600))
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            rc = artifact_lib.check_strict_csp_file(path)
+        if os.geteuid() != 0:
+            self.assertEqual(rc, 1)
+
+
+class ValidateBundleAndInstallTests(unittest.TestCase):
+    def test_operator_named_dir_and_fifo_and_dir_index_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # Directory literally named '!' (BSD/GNU find operator) must still be validated.
+            bang_dir = os.path.join(tmp, "!")
+            os.mkdir(bang_dir)
+            with open(os.path.join(bang_dir, "index.html"), "w", encoding="utf-8") as fh:
+                fh.write('<script src="https://cdn.example.com/a.js"></script>')
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                self.assertEqual(artifact_lib.validate_bundle(bang_dir, True), 1)
+            self.assertIn("strict_csp", err.getvalue())
+
+            # FIFO special file refused fail-closed.
+            fifo_dir = os.path.join(tmp, "fifo-bundle")
+            os.mkdir(fifo_dir)
+            with open(os.path.join(fifo_dir, "index.html"), "w", encoding="utf-8") as fh:
+                fh.write("<html></html>")
+            os.mkfifo(os.path.join(fifo_dir, "pipe"))
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                self.assertEqual(artifact_lib.validate_bundle(fifo_dir, True), 1)
+            self.assertIn("non-regular", err.getvalue())
+
+            # Directory named index.html refused fail-closed.
+            dir_idx = os.path.join(tmp, "dir-index")
+            os.makedirs(os.path.join(dir_idx, "index.html"))
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                self.assertEqual(artifact_lib.validate_bundle(dir_idx, True), 1)
+            self.assertIn("index.html", err.getvalue())
+
+    def test_install_normalizes_readonly_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage_root = os.path.join(tmp, ".stage.1")
+            staged = os.path.join(stage_root, "bundle")
+            os.makedirs(staged)
+            idx = os.path.join(staged, "index.html")
+            with open(idx, "w", encoding="utf-8") as fh:
+                fh.write("<html></html>")
+            os.chmod(idx, 0o444)
+            os.chmod(staged, 0o555)
+            dest = os.path.join(tmp, "ro-bundle")
+            self.assertEqual(artifact_lib.install_staged_dir(staged, dest, stage_root), 0)
+            self.assertTrue(bool(os.stat(dest).st_mode & stat.S_IWUSR))
+            self.assertTrue(bool(os.stat(os.path.join(dest, "index.html")).st_mode & stat.S_IWUSR))
+
+    def test_write_url_index_escapes_brackets_and_preserves_index_html(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "critical-doc")
+            os.mkdir(dest)
+            idx_html = os.path.join(dest, "index.html")
+            with open(idx_html, "w", encoding="utf-8") as fh:
+                fh.write("<html>keep me</html>")
+            rc = artifact_lib.write_url_index(
+                dest,
+                "[critical] Fix",
+                "2027-01-01T00:00:00Z",
+                "https://en.wikipedia.org/wiki/Foo_(bar)",
+            )
+            self.assertEqual(rc, 0)
+            with open(os.path.join(dest, "index.md"), encoding="utf-8") as fh:
+                md = fh.read()
+            self.assertIn("# [critical] Fix", md)
+            self.assertIn(r"[\[critical\] Fix](<https://en.wikipedia.org/wiki/Foo_(bar)>)", md)
+            self.assertTrue(os.path.isfile(idx_html))
 
 
 if __name__ == "__main__":

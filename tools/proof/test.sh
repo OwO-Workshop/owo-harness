@@ -113,9 +113,24 @@ open_rc=$?
 set -e
 check "default open run exits 0 under strict_csp=true" [ "$open_rc" -eq 0 ]
 check "default open echoes canonical artifact block" contains "$open_out" "📄 Artifact - Strict CSP Proof"
-check "default open stores HTML under OWO_HOME/artifacts" [ -f "$fake_home/.owo/artifacts/strict-csp-proof.html" ]
-check "default open invokes fake opener via artifact.sh" [ "$(cat "$opened_record" 2>/dev/null || true)" = "$fake_home/.owo/artifacts/strict-csp-proof.html" ]
-check "literal summary rendered in HTML" file_contains "$fake_home/.owo/artifacts/strict-csp-proof.html" "Literal summary line"
+check "default open stores HTML under OWO_HOME/artifacts/<slug>/index.html" [ -f "$fake_home/.owo/artifacts/strict-csp-proof/index.html" ]
+check "default open invokes fake opener via artifact.sh" [ "$(cat "$opened_record" 2>/dev/null || true)" = "$fake_home/.owo/artifacts/strict-csp-proof/index.html" ]
+check "literal summary rendered in HTML" file_contains "$fake_home/.owo/artifacts/strict-csp-proof/index.html" "Literal summary line"
+
+# 3b. Symlinked artifact slug directory is refused fail-closed in both open and --no-open modes
+sym_outside="$scratch/sym-outside"
+mkdir -p "$sym_outside"
+ln -s "$sym_outside" "$fake_home/.owo/artifacts/sym-proof"
+set +e
+run_proof --title "Sym Proof" --run "ok=echo ok" >/dev/null
+sym_open_rc=$?
+run_proof --title "Sym Proof" --run "ok=echo ok" --no-open >/dev/null
+sym_noopen_rc=$?
+set -e
+check "default open refuses symlinked slug dir" [ "$sym_open_rc" -ne 0 ]
+check "--no-open refuses symlinked slug dir" [ "$sym_noopen_rc" -ne 0 ]
+check "symlinked slug target directory stays empty" [ ! -e "$sym_outside/index.html" ]
+rm -f "$fake_home/.owo/artifacts/sym-proof"
 
 # Also verify real artifact.sh accepts the full proof HTML (with PNG, SVG, JSON, escaped text) under strict_csp=true
 rm -f "$opened_record"
