@@ -212,6 +212,42 @@ check "guides/workflow.md holds relocated \$OWO_HOME machine-local paths and rep
     grep -qF "pull -q --ff-only" "$1" &&
     grep -qF "\$OWO_HOME/extensions/" "$1"
 ' _ "$workflow_md"
+check_workflow_rule_010_stage0() {
+    local section
+    section="$(rule_section "$workflow_md" "RULE-010")"
+    [ -n "$section" ] || return 1
+    grep -qi "stage-0" <<< "$section" &&
+    grep -qF "project-brief.md" <<< "$section" &&
+    grep -qi "ranked" <<< "$section" &&
+    grep -qi "principles" <<< "$section" &&
+    grep -qi "goals" <<< "$section" &&
+    grep -qi "guardrails" <<< "$section"
+}
+check "guides/workflow.md RULE-010 adds Stage-0 project-brief.md ranked principles and goals check" check_workflow_rule_010_stage0
+check_workflow_rule_013_one_way_door() {
+    local section
+    section="$(awk '/^\*\*RULE-013 - /{flag=1; next} /^\*\*RULE-|^## |^### /{flag=0} flag' "$workflow_md")"
+    [ -n "$section" ] || return 1
+    grep -qF "VOICE-025" <<< "$section" &&
+    grep -qi "one-way door" <<< "$section" &&
+    grep -qi "free rein" <<< "$section" &&
+    grep -qi "contract" <<< "$section" &&
+    grep -qi "schema" <<< "$section" &&
+    grep -qi "trust boundar" <<< "$section" &&
+    grep -qi "data-loss" <<< "$section" &&
+    grep -qi "human approval" <<< "$section" &&
+    grep -qi "two-way" <<< "$section"
+}
+check "guides/workflow.md RULE-013 adds scoped VOICE-025 One-way door human gate under Free rein" check_workflow_rule_013_one_way_door
+check_workflow_rule_034_cwd_safe() {
+    local section
+    section="$(rule_section "$workflow_md" "RULE-034")"
+    [ -n "$section" ] || return 1
+    grep -qF "git -C" <<< "$section" &&
+    grep -qi "subshells" <<< "$section" &&
+    grep -qiE "never bare \`?cd\`? into a worktree" <<< "$section"
+}
+check "guides/workflow.md RULE-034 requires CWD-safe git -C or subshells and bans bare cd into a worktree" check_workflow_rule_034_cwd_safe
 
 # 5b. guides/audits.md
 for rule_id in RULE-020 RULE-022 RULE-023 RULE-046; do
@@ -241,6 +277,20 @@ check "guides/programming.md names two-change sketch and reason-to-change owners
 check "guides/programming.md drops duplicate ### Design & Figma MCP section" bash -c '
     ! grep -q "^### Design & Figma MCP$" "$1"
 ' _ "$programming_md"
+check_programming_prog_103() {
+    local section
+    section="$(awk '/^\*\*PROG-103 - /{flag=1; next} /^\*\*PROG-|^## |^### /{flag=0} flag' "$programming_md")"
+    [ -n "$section" ] || return 1
+    grep -qi "vacuous" <<< "$section" &&
+    grep -qi "nonzero" <<< "$section" &&
+    grep -qi "reachability" <<< "$section" &&
+    grep -qi "planted-fault" <<< "$section" &&
+    grep -q "CI" <<< "$section" &&
+    grep -qiE "stateful[- ]PBT" <<< "$section" &&
+    grep -qi "trace" <<< "$section" &&
+    grep -qi "drift" <<< "$section"
+}
+check "guides/programming.md PROG-103 requires nonzero reachability witnesses, planted-fault check, and CI drift binding" check_programming_prog_103
 
 # 5d. guides/voice.md
 check "guides/voice.md defines RULE-043" has_rule_header "$voice_md" "RULE-043"
@@ -851,6 +901,15 @@ if os.path.isfile(brief):
     for token in ("Greenfield", "Existing", "Reseed", "Authority", "Fresh-agent"):
         if token not in text:
             errors.append(f"templates/repo/project-brief.md missing {token}")
+    if "Reseed parity" in text:
+        errors.append("templates/repo/project-brief.md still duplicates Reseed parity")
+    if "Ranked tradeoff principles" not in text or "tie-breaker" not in text.lower():
+        errors.append("templates/repo/project-brief.md missing Ranked tradeoff principles tie-breaker slot")
+    if "Subsystem goals & guardrails" not in text:
+        errors.append("templates/repo/project-brief.md missing Subsystem goals & guardrails section")
+    for col in ("Goal", "Metric", "Baseline", "Guardrail", "Check"):
+        if col not in text:
+            errors.append(f"templates/repo/project-brief.md missing Subsystem goals column {col}")
 
 voice = os.path.join(root, "guides", "voice.md")
 if os.path.isfile(voice):

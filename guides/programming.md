@@ -4,7 +4,7 @@ The patterns behind the Code rules in `rules/AGENTS.md`, which also explains Rul
 
 **PROG-096 - Existing code sets the style (anti-contagion)**
 
-This guide is written for greenfield projects. Examples are Rust; on another stack, use that language's nearest equivalent. In an existing codebase, match its clean style as a strong default, not a hard rule. Correctness and security outweigh style: Handle every error (RULE-025), Test first (RULE-030), TDD, Checks, Errors, money (PROG-057) and secrets (PROG-049, PROG-081, PROG-092). Match only active patterns; treat `#[deprecated]`, `shortcut:` / `ponytail:` workarounds, lint-suppressed code, and banned-pattern entries as anti-patterns. Fix touched anti-patterns in ticket reach, and log remaining findings with a one-line lint or grep rule (PROG-100).
+Written for greenfield Rust; on other stacks use the nearest equivalent. In existing code, match clean local style as a default, not a hard rule. Correctness and security outweigh style: Handle every error (RULE-025), Test first (RULE-030), TDD, Checks, Errors, money (PROG-057) and secrets (PROG-049, PROG-081, PROG-092). Match only active patterns; treat `#[deprecated]`, `shortcut:` / `ponytail:` workarounds, lint-suppressed code, and banned-pattern entries as anti-patterns. Fix touched anti-patterns in ticket reach, and log remaining findings with a one-line lint or grep rule (PROG-100).
 
 ## Structure and naming
 
@@ -44,15 +44,15 @@ A lower tier proves the parts; a higher one proves the whole and finds what the 
 
 **PROG-005 - 1. Unit**
 
-This tier proves one function or type keeps its contract, and runs every save. In memory, with a sim value at every seam (see Layout). Parsers, state machines, and critical-path modules (PROG-099) include property-based tests that assert their invariants across generated inputs and shrink any failure into a saved regression case. Commit-time races belong to PROG-105, not to a pure unit check alone.
+Proves one function or type keeps its contract; runs every save in memory with a sim value at every seam (see Layout). Parsers, state machines, and critical-path modules (PROG-099) include property-based tests that assert their invariants across generated inputs and shrink any failure into a saved regression case. Commit-time races belong to PROG-105, not to a pure unit check alone.
 
 **PROG-006 - 2. Integration**
 
-This tier proves the real build works against the real systems around it, and runs every PR. Run the build you ship. It's also the drift check: send the calls of each saved sim case that crosses an adapter to the real system and assert the same answers. Where they disagree, the sim adapter has drifted - fix the sim. Read committed effects back on an independent path. After a wave, check the assembled system: two doubles can agree on an interface neither real component implements. Test local-only guarantees across offline -> reconnect and interrupted online runs.
+Proves the real build works against real dependencies; runs every PR on the shipped build. It also checks drift: replay each saved sim adapter call against the real system and assert identical answers. Where they disagree, fix the sim. Read committed effects back on an independent path. After a wave, check the assembled system: two doubles can agree on an interface neither real component implements. Test local-only guarantees across offline -> reconnect and interrupted online runs.
 
 **PROG-007 - 3. Sim**
 
-This tier proves the whole system holds up on sim adapters, through faults and recorded or generated data. Saved cases run every PR, long runs before every release - a tagged version, not every ticket deploy. A sim adapter sits at every seam, driven through the entry points. One seed drives every random choice and the sim clock; every run prints it, and seed plus commit replays the run exactly. Each run injects faults from the seed, runs a calm phase with faults off, then asserts every invariant in each unit's `## Invariants` section (PROG-036). Parsers, state machines, and critical-path modules (PROG-099) run property-based generators over seeded action sequences and record every failing seed as a saved case. Declare each substitution (`substitutes X for Y -> establishes Z`). Sim-clock time proves order, never real-device latency. Count attempts separately from destination effects. Save the PROG-105 last-slot race.
+Proves the whole system on sim adapters under faults and recorded or generated data. Saved cases run every PR; long runs run before each release (a tagged version, not every ticket deploy). A sim adapter sits at every seam, driven through the entry points. One seed drives every random choice and the sim clock; every run prints it, and seed plus commit replays the run exactly. Each run injects faults from the seed, runs a calm phase with faults off, then asserts every invariant in each unit's `## Invariants` section (PROG-036). Parsers, state machines, and critical-path modules (PROG-099) run property-based generators over seeded action sequences and record every failing seed as a saved case. Declare each substitution (`substitutes X for Y -> establishes Z`). Sim-clock time proves order, never real-device latency. Count attempts separately from destination effects. Save the PROG-105 last-slot race.
 
 **PROG-008 - 4. Agent fuzzing**
 
@@ -129,7 +129,7 @@ Test the boundary on both sides, including the nearest contrasting pair (authori
 
 **PROG-023 - Rust by default**
 
-Rust for anything that ships as a service, a library or a binary people run. All compiled code is Rust - one toolchain, one dependency tree to audit. A second language is allowed only for a platform-required native UI or SDK.
+Use Rust for shipped services, libraries, and binaries: one toolchain and dependency tree to audit. Allow another language only for a platform-required native UI or SDK.
 
 **PROG-095 - Hand-written assembly**
 
@@ -137,7 +137,7 @@ Write assembly only when measured end-to-end latency needs it, and only for ship
 
 **PROG-024 - Bash and Python**
 
-Scripts are Bash or Python. Bash glues commands. Python takes over once the logic outgrows bash, standard library only. A greenfield CLI people run stays a Python script while it's stdlib-only, and becomes Rust (PROG-023) once it needs a package or ships to other people.
+Scripts use Bash to glue commands and stdlib-only Python once logic outgrows Bash. A greenfield CLI stays stdlib Python until it needs a package or ships broadly, then moves to Rust (PROG-023).
 
 **PROG-025 - Plain HTML, CSS and JS**
 
@@ -163,7 +163,7 @@ A new dependency is a supply-chain call worth stopping a ticket for. Inspect sou
 
 **PROG-030 - Exact version pins**
 
-Pin every dependency to an exact version: `"=1.0.100"` in Cargo, `"1.98.4"` in `package.json`, `==2.32.3` for pip. An update is then a reviewed diff. Pin CI tools and the toolchain too. Pin CI actions to 40-char immutable SHAs. Make upgrades routine, and keep a running-build record that can name every build that consumed a compromised release.
+Pin every dependency to an exact version (`"=1.0.100"` Cargo, `"1.98.4"` npm, `==2.32.3` pip) so updates are reviewed diffs. Pin toolchains, CI tools, and CI actions (40-char SHAs). Make upgrades routine, and keep a running-build record naming every build that consumed a compromised release.
 
 **PROG-034 - One manager, one lockfile**
 
@@ -209,7 +209,7 @@ Raw APIs whose safe use depends on caller discipline (system clocks, raw HTTP/DB
 
 **PROG-103 - Opt-in formal check on critical paths**
 
-Use a formal check only on a `PROG-099` module that lists `## Invariants` (`PROG-036`). Other modules stop at Tier 1/3 PBT and sims. Triggers: money or overflow bounds (`PROG-057`, `PROG-072`); hard-limit or auth gates (`PROG-064`, `PROG-099`); concurrent retry or idempotency schedules. Rust defaults: `#[cfg(kani)]` bounded checks, or pinned dev-only `stateright`. Keep harnesses out of shipped builds (`PROG-045`); pin tools (`PROG-030`); run them off the unit-test path. Record a Proof Artifact (`RULE-042`) with the command, pinned tool and bound, and pass output mapped to each invariant.
+Use a formal check only on a `PROG-099` module listing `## Invariants` (`PROG-036`); other modules stop at Tier 1/3 PBT and sims. Triggers: money/overflow bounds (`PROG-057`, `PROG-072`), hard-limit/auth gates (`PROG-064`, `PROG-099`), or concurrent retry/idempotency schedules. Rust defaults: `#[cfg(kani)]` bounded checks or pinned dev-only `stateright`. Keep harnesses out of shipped builds (`PROG-045`), pin tools (`PROG-030`), and run off the unit-test path. Guard against vacuous proofs: require nonzero reachability witnesses for guarded states plus 1 planted-fault check that fails the model. Bind any standalone model to the implementation in CI via stateful-PBT or trace-replay drift checks so model and code stay aligned. Record a Proof Artifact (`RULE-042`) with command, pinned tool/bound, reachability + planted-fault output, and pass output mapped to each invariant.
 
 **PROG-039 - Sim ships with its seam**
 
@@ -283,7 +283,7 @@ With fixed-width integers, use `checked_add(quantity).ok_or(OrderError::Arithmet
 
 **PROG-075 - Config is checked first**
 
-A program checks all configuration first: every required value present, parsed, and valid, before any connection or work. A bad or missing value stops it with the key and the fault. A required value has no fallback: `DATABASE_URL || LOCAL_DATABASE_URL` writes to the wrong database.
+Validate all config before any connection or work: every required key present, parsed, and valid, else fail with key and fault. Never fall back on required keys (`DATABASE_URL || LOCAL_DATABASE_URL` writes to the wrong database).
 
 ## Logging and observability
 
@@ -309,8 +309,7 @@ Which comments stay, and what every docstring states, live in `skills/cleanup-co
 
 **PROG-084 - One CI script**
 
-One CI script, run locally and in CI. It runs the formatter, the linter with warnings as errors, and the tests, over every part of the repo. Local mode fixes, CI mode checks. Green locally means green in CI.
-It also runs the unit-graph dependency check (PROG-037) so sibling-unit imports and cycles fail CI.
+One CI script runs locally (fix mode) and in CI (check mode): formatter, linter with warnings as errors, all tests, and the unit-graph dependency check (PROG-037) so sibling imports and cycles fail CI. Green locally means green in CI.
 
 **PROG-100 - Ratchet corrections into code**
 

@@ -32,11 +32,13 @@ Once per repo, by step 8 (Each repo) of `INSTALL.md`. Done when the repo has a t
 
 **RULE-010 - Humans shape tickets**
 
-Humans shape tickets; agents finish them. The human agrees on what each ticket is before it's filed, and each one is small enough that an agent can run every step alone. After that, agents take tickets with no further input until code lands, which a human reviews.
+Humans shape tickets; agents finish them. Agree on each ticket before filing, sized so an agent runs every step alone without further input until human review after landing.
+
+**Stage-0 brief check.** Before cutting or starting a non-trivial ticket, check the repo's `project-brief.md` ranked tradeoff principles and measurable subsystem goals/guardrails; any conflict with a higher-ranked principle or guardrail requires an explicit owner decision before coding.
 
 **Pre-ticket spec bar.** Before non-trivial tickets, write `templates/repo/spec.md` (`to-spec`): example, fool-a-reviewer counterexample, and lost-reply contract (inspect the source of truth, retry only with proof of non-execution, else stop `unresolved`). A fresh agent names one rejected result and why. Record `Preserve X; leave Y to its owner`. Keep open questions beside their decision, with a named resolver. A superseding decision records what changed and why.
 
-**Vertical-slice first ticket.** Ask "what could another agent demonstrate?" Recut horizontal interface/service/storage tickets that only add one more piece. Size tickets to the smart zone and leave room for a failed attempt. A bug ticket attaches the first failing observation and a full-record retrieval handle.
+**Vertical-slice first ticket.** Ask "what can another agent demonstrate?" Recut horizontal layer-only tickets. Size to the smart zone with room for a retry. Bug tickets attach the first failing observation and a full-record retrieval handle.
 
 ## Driver & subagent delegation
 
@@ -51,13 +53,13 @@ Protect the driver's context. Split large or multi-part prompts into scoped suba
 
 **RULE-053 - Plan in waves**
 
-Plan and ticket in waves, then work them in parallel. When cutting tickets (`RULE-006`), sort them by what each one depends on:
+Cut tickets (`RULE-006`) in dependency-ordered waves and work each wave in parallel:
 
 - **Wave 1**: tickets with no open dependencies. Waves 2, 3, ... each depend only on earlier waves.
-- Tickets running concurrently must not touch the same files; if two collide, merge them or keep the lower number active and hold the other until the colliding worktree closes.
-- **Reverse-order commutativity:** parallelize only when landing in reverse order still holds. If the second needs a new guarantee from the first, make that dependency explicit.
-- After a wave lands, run an assembled-system check. Two test doubles can agree on an interface neither working component provides.
-- Write the waves into the plan and label each ticket with its wave, so any driver can resume.
+- Concurrent tickets must not overlap files; on collision, merge them or hold the higher number until the lower worktree closes.
+- **Reverse-order commutativity:** parallelize only if reverse landing holds; otherwise declare the dependency.
+- After each wave, run an assembled-system check (two doubles can agree on an unimplemented interface).
+- Record waves in the plan and ticket labels so any driver can resume.
 - **Continuous DAG dispatch:** dispatch every ready, unblocked, non-colliding ticket (`RULE-007`, `RULE-034`). When a subagent finishes and releases its slot, re-survey and dispatch newly ready tickets.
 - Planning parallelizes too: split independent research or grilling questions into parallel subagents (`RULE-052`).
 
@@ -73,27 +75,29 @@ Use `tools/ticket/ticket.sh file` to assign new issues to that identity and veri
 
 **RULE-034 - One agent per worktree**
 
-One agent per worktree. Each agent's brief names the other agents in the same repo, with their branches and the files they own.
+One agent per worktree. Each agent's brief names concurrent agents in the same repo, their branches, and owned files. Stay CWD-safe across worktree teardown: use `git -C` or subshells; never bare `cd` into a worktree.
 
 ## Merge levels
 
 **RULE-013 - Merge level**
 
-Each repo has a merge level: how far you merge your own PRs once their reviews and checks pass.
+Merge level sets how far you merge reviewed, green PRs:
 
-- **Restrictive** - push your own branches and open PRs; a human presses merge on every PR.
-- **Branch dominion** - merge and rebase on any branch except `main` (or `master`). A PR into `main` merges when a human presses merge, or when I tell you in this session to merge it.
+- **Restrictive** - push branches and open PRs; human merges every PR.
+- **Branch dominion** - merge/rebase non-`main` branches; `main` PRs need human merge or explicit session approval.
 - **Free rein** - merge into any branch, `main` included.
 
-Look for the level in two places: the repo's agent rules file, under Ticket runbook (`- Merge level: Branch dominion`), and my machine rules in `$OWO_HOME/extensions/rules.md`, which may name one for a group of repos. Where both name one, the stricter holds. Where neither does, ask me which level, say it back to me to confirm, and write it into the repo's agent rules file. Until I answer, it's Restrictive. The host's branch protection outranks every level. Every level keeps RULE-037 and golden rules 3 and 7 of `ticket-runbook`, except Free rein: under Free rein, `[critical]` PRs still keep golden rule 3's `[critical]` title and blast-radius checks, but do not need a human to read the diff before merging.
+Check both the repo rules file (`## Ticket runbook`) and `$OWO_HOME/extensions/rules.md`; stricter wins, default is Restrictive until confirmed and recorded. Host branch protection outranks all levels. Every level keeps `RULE-037` and `ticket-runbook` golden rules 3 and 7, except **Free rein** skips human diff review on `[critical]` PRs (still requiring `[critical]` titles and blast-radius checks).
+
+- **One-way door gate (`VOICE-025`):** Even under **Free rein**, irreversible shifts - breaking public contracts, non-reversible schema/migration changes, weakening trust boundaries, or destructive data-loss paths - require human approval before merge (audit the two-way vs `One-way door` tag in review). Reversible two-way changes merge autonomously under Free rein.
 
 ### Merge vs. deploy authority
 
-Merging and deploying are decoupled (single source of truth for `drive-to-clean-slate` and `ticket-runbook`):
+Merging and deploying are decoupled (source of truth for `drive-to-clean-slate` and `ticket-runbook`):
 
 - **Merging** follows `RULE-013`. Under **Free rein**, agents merge PRs continuously once reviews and checks pass.
-- **Deploying** defaults to human approval (golden rule 7 in `skills/ticket-runbook/SKILL.md`): batch or schedule deploys and flag **Needs human** at step 8/9 unless the repo's `## Ticket runbook` settings explicitly opt in with `- Autonomous deploy: yes` (still enforcing rollback target, baseline, deploy window, and monitoring).
-- When `Merge deploys: yes` and `Autonomous deploy` is not `yes`, merging itself deploys and therefore requires a human deploy yes before merge (step 8). When `Merge deploys: no` (or `no deploy`), **Free rein** lands PRs continuously while deploys remain batched for human approval.
+- **Deploying** requires human approval (`ticket-runbook` golden rule 7): batch/schedule deploys and flag **Needs human** at step 8/9 unless `## Ticket runbook` sets `- Autonomous deploy: yes` (still keeping rollback, baseline, window, and monitoring).
+- When `Merge deploys: yes` without `Autonomous deploy: yes`, merge needs a human deploy yes (step 8). When `Merge deploys: no` (or `no deploy`), **Free rein** merges continuously while deploys stay batched for human approval.
 
 ### Release authority & evaluation
 
