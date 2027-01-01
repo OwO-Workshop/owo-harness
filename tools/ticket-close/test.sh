@@ -210,6 +210,8 @@ OWNERS=other expect "close refuses reassignment (exit 5)" 5 "reassigned" -- 7 --
 closed && { echo "FAIL closed after reassignment"; failures=$((failures + 1)); }
 
 fixture
+clear_claims
+(cd "$tmp/work" && bash "$ticket_sh" claim 7 --driver "drv@host/00000001" --repo o/r >/dev/null)
 (cd "$tmp/work" && bash "$ticket_sh" handoff 7 --driver "drv@host/00000001" --to "drv@host/00000001" --reason "merge train" --repo o/r >/dev/null)
 : > "$FAKE_LOG"
 expect "close refuses fenced old actor (exit 5)" 5 "claim lost" -- 7 --repo o/r

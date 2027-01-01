@@ -672,6 +672,11 @@ impl HarnessContext {
                             "default": false,
                             "description": "Include non-authored issues/PRs in survey (--include-others)."
                         },
+                        "include_review_owed": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Include closed ready-for-human issues in survey (--include-review-owed)."
+                        },
                         "title": {
                             "type": "string",
                             "minLength": 1,
@@ -1580,6 +1585,10 @@ impl HarnessContext {
             }
         };
 
+        if subcommand != "survey" && args.contains_key("include_review_owed") {
+            return Err("'include_review_owed' is only valid for ticket survey".to_string());
+        }
+
         match subcommand {
             "file" => {
                 let title = args
@@ -1605,6 +1614,9 @@ impl HarnessContext {
             "survey" => {
                 if parse_bool("include_others")? {
                     cli_args.push("--include-others".to_string());
+                }
+                if parse_bool("include_review_owed")? {
+                    cli_args.push("--include-review-owed".to_string());
                 }
             }
             "claim" => {
@@ -1661,6 +1673,10 @@ impl HarnessContext {
                 if let Some(ttl) = parse_ttl("ttl")? {
                     cli_args.push("--ttl".to_string());
                     cli_args.push(ttl.to_string());
+                }
+                if let Some(actor) = parse_actor_opt("actor")? {
+                    cli_args.push("--actor".to_string());
+                    cli_args.push(actor);
                 }
             }
             "renew" => {
@@ -3082,6 +3098,7 @@ const ACTION_SPECS: &[ActionSpec] = &[
             "force_reason",
             "adopt_existing",
             "include_others",
+            "include_review_owed",
             "gc",
             "json",
             "repo",

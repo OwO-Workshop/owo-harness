@@ -329,11 +329,26 @@ def flatten_pages(raw, context):
 
 
 def owners(issue_row):
-    return [person["login"] for person in issue_row.get("assignees", []) if isinstance(person, dict) and person.get("login")]
+    return [
+        person["login"]
+        for person in (issue_row.get("assignees") or [])
+        if isinstance(person, dict) and isinstance(person.get("login"), str) and person.get("login")
+    ]
 
 
 def label_names(issue_row):
-    return [lbl["name"] for lbl in issue_row.get("labels", []) if isinstance(lbl, dict) and lbl.get("name")]
+    return [
+        lbl["name"]
+        for lbl in (issue_row.get("labels") or [])
+        if isinstance(lbl, dict) and isinstance(lbl.get("name"), str) and lbl.get("name")
+    ]
+
+
+def issue_author(issue_row):
+    user = issue_row.get("user")
+    if isinstance(user, dict) and isinstance(user.get("login"), str):
+        return user["login"]
+    return ""
 
 
 def is_claim_expired(claim, now=None):
@@ -341,7 +356,7 @@ def is_claim_expired(claim, now=None):
         return False
     exp_raw = claim.get("expires_at")
     if exp_raw is None:
-        return False
+        return True
     exp_dt = parse_iso(exp_raw)
     if exp_dt is None:
         return True
@@ -487,6 +502,10 @@ class GitClaimStore:
             if "couldn't find remote ref" in fetch.stderr.lower():
                 return None, None
             raise TicketError(EXIT_TRANSPORT, f"git fetch {ref} failed: {fetch.stderr.strip()}")
+        rev = self._git("rev-parse", "--verify", ref)
+        if rev.returncode != 0 or not rev.stdout.strip():
+            raise TicketError(EXIT_TRANSPORT, f"git rev-parse {ref} failed: {rev.stderr.strip()}")
+        oid = rev.stdout.strip()
         payload = self.read_payload(oid)
         if payload is None:
             raise TicketError(EXIT_TRANSPORT, f"corrupt claim payload at {ref} ({oid})")
@@ -729,11 +748,20 @@ def cmd_survey(args, explicit_repo, root):
         raise TicketError(EXIT_TRANSPORT, "missing issue pages from GitHub")
     rows = flatten_pages(raw, "open issues")
 
-    open_issue_nums = {row["number"] for row in rows if "pull_request" not in row and isinstance(row.get("number"), int)}
+    review_owed_rows = None
+    if args.include_review_owed:
+        raw_review = gh_api(
+            f"{root}/issues?state=closed&labels=ready-for-human&per_page=100",
+            "--paginate",
+            "--slurp",
+        )
+        if not isinstance(raw_review, list) or not raw_review:
+            raise TicketError(EXIT_TRANSPORT, "missing closed ready-for-human issue pages from GitHub")
+        review_owed_rows = flatten_pages(raw_review, "closed ready-for-human issues")
+
     now = utc_now()
     with GitClaimStore(explicit_repo) as store:
         claims = store.fetch_all_claims()
-        pruned = gc_closed_claims(store, claims, open_issue_nums)
 
     result = {
         "login": login,
@@ -741,15 +769,18 @@ def cmd_survey(args, explicit_repo, root):
         "scope": "all" if args.include_others else "authored",
         "issues": [],
         "prs": [],
-        "pruned_claims": pruned,
+        # survey stays strictly read-only to match MCP read-only policy; closed-claim GC lives in `who --gc`.
+        "pruned_claims": [],
     }
     for row in rows:
-        author = (row.get("user") or {}).get("login", "")
+        author = issue_author(row)
         if not args.include_others and author != login:
             continue
         assigned = owners(row)
         labels = label_names(row)
-        num = row["number"]
+        num = row.get("number")
+        if isinstance(num, bool) or not isinstance(num, int) or num <= 0:
+            raise TicketError(EXIT_TRANSPORT, "invalid issue number in open issues")
         kind = "prs" if "pull_request" in row else "issues"
         claim_info = None
         active_foreign_claim = False
@@ -776,6 +807,29 @@ def cmd_survey(args, explicit_repo, root):
         if kind == "issues":
             entry["claim"] = claim_info
         result[kind].append(entry)
+    if review_owed_rows is not None:
+        review_owed = []
+        for row in review_owed_rows:
+            if "pull_request" in row:
+                continue
+            author = issue_author(row)
+            if not args.include_others and author != login:
+                continue
+            num = row.get("number")
+            if isinstance(num, bool) or not isinstance(num, int) or num <= 0:
+                raise TicketError(EXIT_TRANSPORT, "invalid issue number in closed ready-for-human issues")
+            review_owed.append(
+                {
+                    "number": num,
+                    "title": row.get("title", ""),
+                    "url": row.get("html_url", ""),
+                    "author": author,
+                    "assignees": owners(row),
+                    "labels": label_names(row),
+                    "closed_at": row.get("closed_at"),
+                }
+            )
+        result["review_owed"] = review_owed
     print(json.dumps(result))
 
 
@@ -991,7 +1045,7 @@ def cmd_claim(args, explicit_repo, flags, root):
     print(f"claimed #{issue} actor={my_actor} type={actor_type} epoch={lease_epoch} expires={exp_label}")
 
 
-def cmd_handoff(args, explicit_repo):
+def cmd_handoff(args, explicit_repo, root):
     issue = validate_issue(args.issue)
     check_local_markdown_tracker(explicit_repo)
     driver = validate_actor(args.driver, "--driver")
@@ -1010,6 +1064,12 @@ def cmd_handoff(args, explicit_repo):
     ttl = resolve_ttl(args.ttl, "agent")
     caller_actor = resolve_actor(args.actor) if args.actor is not None else None
 
+    row = get_issue(root, issue)
+    if "pull_request" in row:
+        raise TicketError(EXIT_INVALID, f"#{issue} is a pull request, not an issue")
+    if str(row.get("state", "")).lower() != "open":
+        raise TicketError(EXIT_INVALID, f"#{issue} is closed")
+
     now = utc_now()
     with GitClaimStore(explicit_repo) as store:
         observed_oid, existing = store.fetch_claim(issue)
@@ -1018,13 +1078,35 @@ def cmd_handoff(args, explicit_repo):
         if existing.get("actor_type") == "human":
             raise TicketError(EXIT_CONFLICT, f"#{issue} is claimed by a human ({existing.get('actor')}); use --force on claim")
         recorded_driver = existing.get("driver")
+        has_driver = isinstance(recorded_driver, str) and bool(recorded_driver.strip())
         current_actor = existing.get("actor")
-        if recorded_driver and recorded_driver != driver and current_actor != driver and current_actor != caller_actor:
+        if not isinstance(current_actor, str) or not current_actor.strip():
+            raise TicketError(EXIT_TRANSPORT, f"corrupt claim payload for #{issue}: missing actor")
+        raw_epoch = existing.get("lease_epoch", 1)
+        if isinstance(raw_epoch, bool) or not isinstance(raw_epoch, int) or raw_epoch < 1:
+            raise TicketError(EXIT_TRANSPORT, f"corrupt claim payload for #{issue}: invalid lease_epoch")
+        authorized = (
+            (has_driver and recorded_driver == driver)
+            or current_actor == driver
+            or (caller_actor is not None and current_actor == caller_actor)
+        )
+        if not authorized:
+            if not has_driver:
+                raise TicketError(
+                    EXIT_CONFLICT,
+                    f"#{issue} has no recorded driver (claimed by '{current_actor}'); "
+                    "only the current owner may hand it off, or use claim --force --reason",
+                )
             raise TicketError(
                 EXIT_CONFLICT,
                 f"#{issue} is managed by driver '{recorded_driver}', not '{driver}'",
             )
-        new_epoch = int(existing.get("lease_epoch", 1)) + 1
+        if is_claim_expired(existing, now):
+            raise TicketError(
+                EXIT_LOST,
+                f"claim lost: lease on #{issue} expired at {existing.get('expires_at')}; re-claim first",
+            )
+        new_epoch = raw_epoch + 1
         claimed_at_iso = format_iso(now)
         expires_at_iso = format_iso(now + timedelta(minutes=ttl))
         payload = {
@@ -1332,6 +1414,7 @@ def build_parser():
 
     p_survey = sub.add_parser("survey")
     p_survey.add_argument("--include-others", action="store_true")
+    p_survey.add_argument("--include-review-owed", action="store_true")
     p_survey.add_argument("--repo", default=None)
 
     p_file = sub.add_parser("file")
@@ -1421,7 +1504,7 @@ def main():
     elif args.command == "claim":
         cmd_claim(args, explicit_repo, flags, root)
     elif args.command == "handoff":
-        cmd_handoff(args, explicit_repo)
+        cmd_handoff(args, explicit_repo, root)
     elif args.command == "renew":
         cmd_renew(args, explicit_repo)
     elif args.command == "release":

@@ -23,10 +23,10 @@ STEP_LABELS=(
 usage() {
   cat >&2 <<'EOF'
 usage:
-  ticket.sh survey [--include-others] [--repo <owner/repo>]
+  ticket.sh survey [--include-others] [--include-review-owed] [--repo <owner/repo>]
   ticket.sh file --title <title> --body <body> [--check-contract] [--idempotency-key <key>] [--repo <owner/repo>]
   ticket.sh claim <issue> [--ttl <5..480>] [--human] [--actor <id>] [--driver <id>] [--force --reason <why>] [--adopt-existing] [--json] [--repo <owner/repo>]
-  ticket.sh handoff <issue> --driver <id> --to <actor> --reason <why> [--check <cmd>] [--decision <text>] [--summary <text>] [--verify-cmd <cmd>] [--ttl <5..480>] [--json] [--repo <owner/repo>]
+  ticket.sh handoff <issue> --driver <id> --to <actor> --reason <why> [--actor <id>] [--check <cmd>] [--decision <text>] [--summary <text>] [--verify-cmd <cmd>] [--ttl <5..480>] [--json] [--repo <owner/repo>]
   ticket.sh renew <issue> [--ttl <5..480>] [--actor <id>] [--json] [--repo <owner/repo>]
   ticket.sh release <issue> [--actor <id>] [--force --reason <why>] [--json] [--repo <owner/repo>]
   ticket.sh verify <issue> [--actor <id>] [--json] [--repo <owner/repo>]

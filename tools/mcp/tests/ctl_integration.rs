@@ -6,6 +6,8 @@
 //!    `update.drain`, and `hub.draining` over a real `0600` `AF_UNIX` mock `owod.sock`
 //! 4. Broker reconnect, lifecycle shutdown and fail-closed security behavior
 
+mod common;
+
 use std::error::Error;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -3686,5 +3688,127 @@ fn command_invoke_emits_metadata_only_audit_log() -> Result<(), Box<dyn Error>> 
     assert!(log_text.contains("policy_tier"));
     assert!(log_text.contains("peer_pid"));
     assert!(!log_text.contains("arguments"));
+    Ok(())
+}
+
+#[test]
+fn command_invoke_ticket_survey_read_only_real_origin_zero_ref_mutations_and_review_owed_parity()
+-> Result<(), Box<dyn Error>> {
+    let tmp = TempDir::new("ctl-survey-ro")?;
+    let (owo_home, config_dir, approvals_dir) = setup_harness_fixture(
+        tmp.path(),
+        Some("schema_version = 1\n[services.harness]\nmode = \"read-only\"\n"),
+    )?;
+    let fixture = common::setup_real_ticket_fixture(tmp.path(), &owo_home)?;
+    let refs_before = common::list_claim_refs(&fixture.bare)?;
+    assert!(refs_before.contains("refs/owo/claims/99 "));
+
+    let ctx = Arc::new(
+        HarnessContext::new(owo_home, config_dir, None).with_command_runner(fixture.runner),
+    );
+    let mut state = HarnessCtlState::new(ctx, Some(approvals_dir));
+    let peer = mock_peer(CallerOrigin::AgentMcp);
+
+    let default_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 1,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.ticket",
+                    "arguments": { "subcommand": "survey", "repo": "o/r" }
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing default survey reply")?;
+    match default_reply {
+        Envelope::ResOk { result, .. } => {
+            let stdout = result
+                .get("output")
+                .and_then(|o| o.get("stdout"))
+                .and_then(Value::as_str)
+                .ok_or("missing survey stdout")?;
+            let parsed: Value = serde_json::from_str(stdout)?;
+            assert_eq!(parsed.get("pruned_claims"), Some(&json!([])));
+            assert!(parsed.get("review_owed").is_none());
+        }
+        other => return Err(format!("expected ResOk for read-only survey, got {other:?}").into()),
+    }
+    assert!(!fs::read_to_string(&fixture.fake_log)?.contains("state=closed"));
+
+    let rev_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 2,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.ticket",
+                    "arguments": { "subcommand": "survey", "include_review_owed": true, "repo": "o/r" }
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing review_owed survey reply")?;
+    match rev_reply {
+        Envelope::ResOk { result, .. } => {
+            let stdout = result
+                .get("output")
+                .and_then(|o| o.get("stdout"))
+                .and_then(Value::as_str)
+                .ok_or("missing review_owed stdout")?;
+            let parsed: Value = serde_json::from_str(stdout)?;
+            assert_eq!(parsed.get("pruned_claims"), Some(&json!([])));
+            assert_eq!(parsed["review_owed"].as_array().map(Vec::len), Some(1));
+            assert_eq!(parsed["review_owed"][0]["number"], json!(90));
+        }
+        other => return Err(format!("expected ResOk for include_review_owed survey, got {other:?}").into()),
+    }
+
+    let gc_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 3,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.ticket",
+                    "arguments": { "subcommand": "who", "gc": true, "repo": "o/r" }
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing who --gc reply")?;
+    match gc_reply {
+        Envelope::ResErr { error, .. } => assert_eq!(error.code, ErrorCode::PolicyDenied),
+        other => return Err(format!("expected PolicyDenied for who --gc under read-only, got {other:?}").into()),
+    }
+
+    fs::write(fixture.fixture_dir.join("fail_review_owed"), "1")?;
+    let err_reply = state
+        .handle_envelope(
+            Envelope::Req {
+                id: 4,
+                method: "command.invoke".to_string(),
+                params: json_map(json!({
+                    "command": "harness.ticket",
+                    "arguments": { "subcommand": "survey", "include_review_owed": true, "repo": "o/r" }
+                })),
+            },
+            &peer,
+        )
+        .ok_or("missing fail-closed survey reply")?;
+    match err_reply {
+        Envelope::ResOk { result, .. } => {
+            assert_eq!(result.get("output").and_then(|o| o.get("ok")), Some(&Value::Bool(false)));
+            assert_eq!(result.get("output").and_then(|o| o.get("exit_code")), Some(&json!(4)));
+        }
+        other => return Err(format!("expected fail-closed ResOk output for survey error, got {other:?}").into()),
+    }
+
+    assert_eq!(
+        common::list_claim_refs(&fixture.bare)?,
+        refs_before,
+        "read-only survey mutated remote refs"
+    );
     Ok(())
 }
