@@ -1282,8 +1282,24 @@ for token in (
     "tools/artifact/artifact.sh",
     "Never execute fetched external scripts",
     "zero `<script>`",
+    "handles, repositories, and feeds",
+    "`owo-harness` improvements",
+    "`owo-whitepapers` improvements",
+    "Suggested improvements for `owo-harness` & `owo-whitepapers`",
+    "New tools & products to try",
+    "`Try`",
+    "`Watch`",
+    "`Skip`",
+    "safe manual trial step",
+    "improvement proposals",
 ):
     assert token in skill_text, f"research-leaders/SKILL.md missing required token: {token}"
+assert skill_text.count("handles, repositories, and feeds") >= 2, (
+    "research-leaders/SKILL.md must align both Invariants and Fetch whitelisted deltas to 'handles, repositories, and feeds'"
+)
+assert skill_text.count("New tools & products to try") >= 2, (
+    "research-leaders/SKILL.md must include 'New tools & products to try' in both Stage 3 and Stage 4"
+)
 
 wl_path = os.path.join(root, "skills", "research-leaders", "whitelist.md")
 assert os.path.isfile(wl_path), f"missing {wl_path}"
