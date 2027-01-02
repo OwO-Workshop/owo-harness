@@ -1272,9 +1272,9 @@ for skill in ("wipe-agent-context", "harness-setup", "research-leaders"):
 PY
 
 check "research-leaders ships seeded thoughtleader whitelist and RULE-038 safety boundaries" python3 - "$repo_root" <<'PY'
-import os, sys
+import os, re, sys
 root = sys.argv[1]
-skill_text = open(os.path.join(root, "skills", "research-leaders", "SKILL.md"), encoding="utf-8").read()
+skill_text = open(os.path.join(root, "skills", "research-leaders", "SKILL.md"), encoding="utf-8").read().replace("\r\n", "\n")
 for token in (
     "$OWO_HOME/extensions/research-leaders.md",
     "$OWO_HOME/audits/research-leaders.md",
@@ -1282,24 +1282,45 @@ for token in (
     "tools/artifact/artifact.sh",
     "Never execute fetched external scripts",
     "zero `<script>`",
-    "handles, repositories, and feeds",
-    "`owo-harness` improvements",
-    "`owo-whitepapers` improvements",
-    "Suggested improvements for `owo-harness` & `owo-whitepapers`",
-    "New tools & products to try",
-    "`Try`",
-    "`Watch`",
-    "`Skip`",
-    "safe manual trial step",
-    "improvement proposals",
 ):
     assert token in skill_text, f"research-leaders/SKILL.md missing required token: {token}"
-assert skill_text.count("handles, repositories, and feeds") >= 2, (
-    "research-leaders/SKILL.md must align both Invariants and Fetch whitelisted deltas to 'handles, repositories, and feeds'"
-)
-assert skill_text.count("New tools & products to try") >= 2, (
-    "research-leaders/SKILL.md must include 'New tools & products to try' in both Stage 3 and Stage 4"
-)
+
+sections = [
+    (part.split("\n", 1)[0].strip(), part)
+    for part in re.split(r"(?m)^## ", skill_text)[1:]
+]
+for prefix, tokens in (
+    ("Invariants", ("handles, repositories, and feeds",)),
+    ("1.", ("handles, repositories, and feeds",)),
+    ("3.", (
+        "`owo-harness` improvements",
+        "`owo-whitepapers` improvements",
+        "New tools & products to try",
+        "`Try`",
+        "`Watch`",
+        "`Skip`",
+        "safe manual trial step",
+    )),
+    ("4.", (
+        "Suggested improvements for `owo-harness` & `owo-whitepapers`",
+        "New tools & products to try",
+        "`Try`",
+        "`Watch`",
+        "`Skip`",
+        "verified whitelisted `https://` source links",
+        "never follow off-whitelist URLs",
+        "safe manual trial step",
+    )),
+    ("5.", (
+        "improvement proposals",
+        "top `Try` tools/products",
+        "manual tool trial",
+    )),
+):
+    matches = [body for heading, body in sections if heading.startswith(prefix)]
+    assert len(matches) == 1, f"research-leaders/SKILL.md expected 1 section matching {prefix!r}, found {len(matches)}"
+    for token in tokens:
+        assert token in matches[0], f"research-leaders/SKILL.md section {prefix!r} missing required token: {token}"
 
 wl_path = os.path.join(root, "skills", "research-leaders", "whitelist.md")
 assert os.path.isfile(wl_path), f"missing {wl_path}"
